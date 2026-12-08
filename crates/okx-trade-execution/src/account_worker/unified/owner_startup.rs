@@ -1,6 +1,8 @@
 //! Startup of the SAME bounded SQL owner. No import on the new Native path.
 use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease};
-use crate::{AccountStore, NewFinanceInstallation, StoreError, StoreResult};
+use crate::{
+    AccountStore, FinanceInstallationReceipt, NewFinanceInstallation, StoreError, StoreResult,
+};
 use rusqlite::{Connection, OpenFlags};
 use std::io::Read;
 use std::{
@@ -76,20 +78,31 @@ fn no_old_state(root: &Path) -> StoreResult<()> {
     Ok(())
 }
 
-fn verify_existing(db: &Connection, installation: &str, mode: &Startup) -> StoreResult<()> {
+fn verify_existing(
+    db: &Connection,
+    installation: &str,
+    mode: &Startup,
+    upgrade_source: bool,
+) -> StoreResult<Option<FinanceInstallationReceipt>> {
+    let inspect = |db: &Connection| {
+        if upgrade_source {
+            AccountStore::inspect_finance_upgrade_source(db, installation)
+        } else {
+            AccountStore::inspect_finance_installation(db, installation)
+        }
+    };
     match mode {
         Startup::Initialize(request) => {
-            let receipt = AccountStore::inspect_finance_installation(db, installation)?;
+            let receipt = inspect(db)?;
             if receipt.initialize_request_id != request.initialize_request_id
                 || receipt.source_tree != request.source_tree
                 || receipt.request_sha256 != request.request_sha256()?
             {
                 return Err(StoreError::Invalid("FINANCE_INITIALIZE_CONFLICT"));
             }
+            Ok(Some(receipt))
         }
-        Startup::Native => {
-            AccountStore::inspect_finance_installation(db, installation)?;
-        }
+        Startup::Native => inspect(db).map(Some),
         Startup::StoppedImport {
             accounts,
             campaigns,
@@ -100,9 +113,9 @@ fn verify_existing(db: &Connection, installation: &str, mode: &Startup) -> Store
                 &accounts.iter().map(String::as_str).collect::<Vec<_>>(),
                 &campaigns.iter().map(String::as_str).collect::<Vec<_>>(),
             )?;
+            Ok(None)
         }
     }
-    Ok(())
 }
 
 fn verify_file_format(path: &Path) -> StoreResult<()> {
@@ -179,7 +192,7 @@ pub(super) fn open(
             .create_new(true)
             .open(&path)?;
     }
-    if !creating {
+    let verified = if !creating {
         if !matches!(mode, Startup::StoppedImport { .. }) {
             verify_file_format(&path)?;
         }
@@ -187,8 +200,10 @@ pub(super) fn open(
         // READ_ONLY observes committed WAL; immutable=1 is deliberately not used.
         let readonly = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         readonly.pragma_update(None, "foreign_keys", "ON")?;
-        verify_existing(&readonly, installation, &mode)?;
-    }
+        verify_existing(&readonly, installation, &mode, true)?
+    } else {
+        None
+    };
     let mut db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_millis(250))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
@@ -203,7 +218,14 @@ pub(super) fn open(
             db.pragma_update(None, "synchronous", "FULL")?;
             AccountStore::initialize_finance_installation(&mut db, request)?;
         }
-        _ => verify_existing(&db, installation, &mode)?,
+        _ => {
+            if let Some(receipt) = verified.as_ref()
+                && receipt.storage_schema_version == 8
+            {
+                AccountStore::migrate_finance_installation(&mut db, installation, receipt)?;
+            }
+            verify_existing(&db, installation, &mode, false)?;
+        }
     }
     Ok((db, writer, mode_lease))
 }

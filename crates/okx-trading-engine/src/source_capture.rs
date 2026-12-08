@@ -701,6 +701,21 @@ async fn capture_bills(
         if time < t0 {
             continue;
         }
+        let futures_source =
+            matches!(row.bill_sub_type.as_str(), "355" | "112" | "113").then(|| {
+                okx_trade_execution::FuturesBillSource {
+                    instrument_type: row.instrument_type,
+                    margin_mode: row.margin_mode,
+                    reported_size: row.sz,
+                    reported_price: row.px,
+                    reported_pnl: row.pnl.clone(),
+                    reported_fee: row.fee.clone(),
+                    reported_balance_change: row.balance_change.clone(),
+                    reported_position_balance_change: row.position_balance_change,
+                    reported_position_balance: row.position_balance,
+                    reported_balance: row.bal,
+                }
+            });
         parsed.push(okx_trade_execution::CapturedBill {
             bill_id: row.bill_id,
             client_order_id: row.client_order_id,
@@ -714,6 +729,7 @@ async fn capture_bills(
             fee: source_optional_decimal(&row.fee)?,
             pnl: source_optional_decimal(&row.pnl)?,
             balance_change: source_optional_decimal(&row.balance_change)?,
+            futures_source,
         });
     }
     execution

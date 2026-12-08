@@ -209,6 +209,13 @@ fn apply_original_unified_finance_inner(
                 count: events.len(),
             })
         }
+        UnifiedFinanceWrite::RecordFuturesEventPrice { account, source } => {
+            let receipt =
+                AccountStore::record_futures_event_price_sql(tx, installation, &account, &source)?;
+            Ok(UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(
+                receipt,
+            ))
+        }
         UnifiedFinanceWrite::IngestCapturedBills {
             account,
             input,
@@ -216,15 +223,19 @@ fn apply_original_unified_finance_inner(
         } => {
             let page =
                 AccountStore::bind_captured_bills_sql(tx, Some((installation, &account)), &input)?;
-            apply_original_unified_finance_inner(
+            let receipt = apply_original_unified_finance_inner(
                 tx,
                 installation,
                 UnifiedFinanceWrite::IngestSourcePageUsd {
-                    account,
+                    account: account.clone(),
                     page,
                     conversion,
                 },
-            )
+            )?;
+            if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
+                AccountStore::record_futures_bill_sources_sql(tx, installation, &account, &input)?;
+            }
+            Ok(receipt)
         }
         UnifiedFinanceWrite::IngestCapturedFills {
             account,

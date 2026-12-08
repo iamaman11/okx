@@ -227,6 +227,10 @@ pub(crate) enum UnifiedFinanceWrite {
         conversion: crate::UsdConversionEvidence,
         limit: usize,
     },
+    RecordFuturesEventPrice {
+        account: String,
+        source: crate::FuturesEventPriceSource,
+    },
     IngestCapturedBills {
         account: String,
         input: crate::CapturedBillPage,
@@ -344,6 +348,7 @@ pub(crate) enum UnifiedFinanceWriteReceipt {
     OutcomeRecorded,
     SourceFillsRecorded,
     SourceBillsRecorded,
+    FuturesEventPriceRecorded(crate::FuturesEventPriceReceipt),
     SourcePageIngested,
     FundingAttributed { count: usize },
     FillsProjected { count: usize },

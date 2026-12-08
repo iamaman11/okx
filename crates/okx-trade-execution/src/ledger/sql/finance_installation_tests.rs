@@ -28,6 +28,7 @@ fn risk_book_contract_new_installation_creation_and_current_reopen_are_not_an_im
     let first = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(first.initialize_request_id, "initialize_test_0001");
     assert_eq!(first.schema_version, 8);
+    assert_eq!(first.storage_schema_version, 9);
     assert!(first.created_at_ms > 0);
     assert_eq!(
         db.query_row::<i64, _, _>(
@@ -81,6 +82,7 @@ fn risk_book_contract_new_installation_fee_and_late_guards_exist_before_first_re
     let (path, mut db) = database();
     let initialized = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(initialized.schema_version, 8);
+    assert_eq!(initialized.storage_schema_version, 9);
     let before = schema_digest(&db).unwrap();
     let guards: i64 = db
         .query_row(
@@ -207,4 +209,180 @@ fn risk_book_contract_new_installation_rejects_bad_request_without_schema_side_e
     );
     drop(db);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+// This fixture constructs only the exact old native schema and original
+// creation receipt. No new runtime path can create a v8 installation.
+fn original_v8(db: &mut Connection) -> FinanceInstallationReceipt {
+    let r = request();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute_batch(DOMAIN_SCHEMA).unwrap();
+    tx.execute_batch(INSTALLATION_SCHEMA).unwrap();
+    tx.pragma_update(None, "application_id", FINANCE_APPLICATION_ID)
+        .unwrap();
+    tx.execute(
+        "INSERT INTO finance_installation VALUES(1,?1,?2,?3,?4,1,8)",
+        params![
+            r.installation_id,
+            r.initialize_request_id,
+            r.request_sha256().unwrap(),
+            r.source_tree
+        ],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO account_meta VALUES(1,'okx:real:test','installation_test',2,1,'verified-source','connect_0001','release')", []).unwrap();
+    tx.execute("INSERT INTO bills VALUES('installation_test','okx:real:test','old-bill','34:355',2,'1','USDT','bill:old-bill')", []).unwrap();
+    let original = AccountStore::inspect_finance_schema(&tx, "installation_test", 8).unwrap();
+    tx.commit().unwrap();
+    original
+}
+
+#[test]
+fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
+    let (path, mut db) = database();
+    let original = original_v8(&mut db);
+    assert_eq!(original.storage_schema_version, 8);
+    assert!(AccountStore::inspect_finance_installation(&db, "installation_test").is_err());
+    let verified = AccountStore::inspect_finance_upgrade_source(&db, "installation_test").unwrap();
+    assert_eq!(original, verified);
+    AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).unwrap();
+    let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
+    assert_eq!(current.storage_schema_version, 9);
+    assert_eq!(current.schema_version, original.schema_version);
+    assert_eq!(current.request_sha256, original.request_sha256);
+    assert_eq!(current.created_at_ms, original.created_at_ms);
+    assert_eq!(
+        db.query_row::<String, _, _>(
+            "SELECT amount FROM bills WHERE bill_id='old-bill'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "1"
+    );
+    for table in ["futures_bill_sources", "futures_event_prices"] {
+        assert_eq!(
+            db.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert!(
+        AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified)
+            .is_err()
+    );
+    drop(db);
+    let reopened = Connection::open(&path).unwrap();
+    reopened.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(
+        AccountStore::inspect_finance_installation(&reopened, "installation_test").unwrap(),
+        current
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn interrupted_upgrade_and_unknown_schema_never_change_original_data() {
+    let (path, mut db) = database();
+    let original = original_v8(&mut db);
+    {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(V9_SCHEMA).unwrap();
+        // An uncommitted DDL transaction is dropped before publication.
+        assert_eq!(schema_digest(&tx).unwrap(), EXPECTED_SCHEMA_SHA256);
+    }
+    assert_eq!(
+        AccountStore::inspect_finance_upgrade_source(&db, "installation_test").unwrap(),
+        original
+    );
+    db.execute("CREATE TABLE unknown_state(value TEXT)", [])
+        .unwrap();
+    assert!(AccountStore::inspect_finance_upgrade_source(&db, "installation_test").is_err());
+    assert!(
+        AccountStore::migrate_finance_installation(&mut db, "installation_test", &original)
+            .is_err()
+    );
+    assert_eq!(
+        db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        db.query_row::<String, _, _>(
+            "SELECT amount FROM bills WHERE bill_id='old-bill'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        db.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='futures_bill_sources'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        0
+    );
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
+    use crate::account_worker::UnifiedFinanceHandle;
+    use std::time::{Duration, Instant};
+
+    let (path, mut db) = database();
+    let original = original_v8(&mut db);
+    drop(db);
+    let root = path.parent().unwrap().to_path_buf();
+    let directory = root.join("finance");
+    std::fs::create_dir(&directory).unwrap();
+    let native_path = directory.join("finance.sqlite");
+    std::fs::rename(&path, &native_path).unwrap();
+
+    let owner = UnifiedFinanceHandle::open_native(root.clone(), "installation_test".into())
+        .await
+        .unwrap();
+    let current = owner
+        .installation_receipt(Instant::now() + Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(current.storage_schema_version, 9);
+    assert_eq!(current.request_sha256, original.request_sha256);
+    assert_eq!(current.created_at_ms, original.created_at_ms);
+    let mut terminated = owner.termination_signal();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(3), terminated.wait_for(|done| *done))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let reopened =
+        Connection::open_with_flags(&native_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    reopened.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(
+        AccountStore::inspect_finance_installation(&reopened, "installation_test").unwrap(),
+        current
+    );
+    assert_eq!(
+        reopened
+            .query_row::<String, _, _>(
+                "SELECT amount FROM bills WHERE bill_id='old-bill'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+        "1"
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
 }
