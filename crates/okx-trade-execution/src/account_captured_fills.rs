@@ -41,6 +41,16 @@ impl AccountStore {
         if input.cursor.source != "fills" || input.cursor.stream_partition != input.partition {
             return Err(StoreError::Invalid("SOURCE_CAPTURE_CURSOR_MISMATCH"));
         }
+        // A completed cursor certifies the requested product partition, not
+        // merely the size of the returned page. Reject the whole mixed page
+        // before any ownership, fee or watermark mutation.
+        if input
+            .rows
+            .iter()
+            .any(|row| row.instrument_type != input.partition)
+        {
+            return Err(StoreError::Invalid("FILL_HISTORY_SOURCE_TYPE_MISMATCH"));
+        }
         let initialized_at = Self::source_capture_state_sql(db, scope)?.initialized_at;
         let mut page = IngestPage {
             cursor: Some(input.cursor.clone()),
@@ -70,6 +80,12 @@ impl AccountStore {
                 &row.client_order_id,
                 &fill.exchange_order_id,
             )?;
+            if owner
+                .as_ref()
+                .is_some_and(|intent| intent.instrument_id != fill.instrument_id)
+            {
+                return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+            }
             let key = if row.bill_id.is_empty() {
                 format!("fill:{id}")
             } else {
@@ -90,9 +106,6 @@ impl AccountStore {
                 });
             }
             if input.partition == "SWAP" {
-                if row.instrument_type != "SWAP" {
-                    return Err(StoreError::Invalid("SWAP_FILL_SOURCE_TYPE_MISMATCH"));
-                }
                 let direction = swap_fill_direction(&row.sub_type, &fill.side, &row.position_side)?;
                 page.swap_fill_sources.push(SwapFillSource {
                     fill_id: id,

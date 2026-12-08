@@ -132,6 +132,43 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
         apply(wrong_cursor, fx.clone()),
         Err(StoreError::Invalid("SOURCE_CAPTURE_CURSOR_MISMATCH"))
     ));
+    // Every requested product must agree with the authenticated response.
+    // Include a foreign row before the installation boundary: even a
+    // discarded row must not allow a mixed page to certify its cursor.
+    for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
+        let scope = Some(("installation", "captured-B"));
+        let read_cursor = || {
+            AccountStore::entry_settlement_cursor_sql(&tx, scope, "fills", partition)
+                .unwrap()
+                .map(|c| (c.cursor, c.watermark, c.generation, c.coverage_gaps))
+        };
+        let before = read_cursor();
+        let mut mixed = captured("order-B", "mixed-partition");
+        mixed.partition = partition.into();
+        mixed.cursor.stream_partition = partition.into();
+        mixed.cursor.watermark = 11;
+        mixed.rows[0].instrument_type = partition.into();
+        let mut foreign = mixed.rows[0].clone();
+        foreign.instrument_type = if partition == "SWAP" {
+            "FUTURES".into()
+        } else {
+            "SWAP".into()
+        };
+        foreign.fill.time = 0;
+        mixed.rows.push(foreign);
+        assert!(matches!(
+            apply(mixed, fx.clone()),
+            Err(StoreError::Invalid("FILL_HISTORY_SOURCE_TYPE_MISMATCH"))
+        ));
+        assert_eq!(read_cursor(), before);
+    }
+    let mut wrong_instrument = captured("order-B", "wrong-instrument");
+    wrong_instrument.rows[0].fill.instrument_id = "ETH-USDT-SWAP".into();
+    wrong_instrument.rows[0].fill.fill_id = "ETH-USDT-SWAP:wrong-instrument:order-B".into();
+    assert!(matches!(
+        apply(wrong_instrument, fx.clone()),
+        Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"))
+    ));
     let mut unlinked = captured("order-B", "unlinked");
     unlinked.rows[0].bill_id.clear();
     apply(unlinked, fx.clone()).unwrap();
@@ -146,7 +183,7 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
             reason: "USD_CONVERSION_SOURCE_UNAVAILABLE"
         }
     ));
-    assert_eq!(tx.query_row::<i64,_,_>("SELECT COUNT(*) FROM fills WHERE trade_id IN ('injected','foreign','wrong-id','wrong-cursor','missing-fx')",[],|r|r.get(0)).unwrap(),0);
+    assert_eq!(tx.query_row::<i64,_,_>("SELECT COUNT(*) FROM fills WHERE trade_id IN ('injected','foreign','wrong-id','wrong-cursor','missing-fx','mixed-partition','wrong-instrument')",[],|r|r.get(0)).unwrap(),0);
     tx.commit().unwrap();
     drop(db);
     let reopened = Connection::open(file).unwrap();
