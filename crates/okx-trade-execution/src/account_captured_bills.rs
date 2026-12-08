@@ -393,17 +393,18 @@ impl AccountStore {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PRICE_CONFLICT"));
         }
         // Both streams must cover the later posting as well as the event.
-        // Reject intervening executions rather than guessing which position
-        // the balance update describes.
+        // Reject intervening executions and other instrument bills rather
+        // than guessing which position the balance update describes.
         let state = Self::source_capture_state_sql(db, Some((installation, account)))?;
         super::captured_fills::futures_history_frontier(&state, bill.posted_at)?;
         let ambiguous: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1 AND account_key=?2
                  AND instrument_id=?3 AND time BETWEEN ?4 AND ?5)
-             OR EXISTS(SELECT 1 FROM futures_bill_sources s
-                 JOIN bills b USING(installation_id,account_key,bill_id)
-                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
-                 AND b.kind IN ('34:355','3:112','3:113')
+             OR EXISTS(SELECT 1 FROM bills b
+                 LEFT JOIN futures_bill_sources s USING(installation_id,account_key,bill_id)
+                 LEFT JOIN bill_order_sources o USING(installation_id,account_key,bill_id)
+                 WHERE b.installation_id=?1 AND b.account_key=?2
+                 AND (s.instrument_id=?3 OR o.instrument_id=?3)
                  AND b.time BETWEEN ?4 AND ?5 AND b.bill_id<>?6)",
             params![
                 installation,

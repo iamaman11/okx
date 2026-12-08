@@ -1318,6 +1318,9 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
     unclassified.bill_type = "99".into();
     unclassified.bill_sub_type = "999".into();
     unclassified.time = 159;
+    let mut during_posting = unclassified.clone();
+    during_posting.bill_id = "unclassified-during-posting".into();
+    during_posting.time = 161;
     owner
         .ingest_captured_bills(key('a'), page, conversion())
         .await
@@ -1464,6 +1467,24 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
     assert!(matches!(
         read().await,
         Err(StoreError::Invalid("FUTURES_HISTORY_UNMATCHED_BILL"))
+    ));
+    let mut next = cursor("bills", "account");
+    next.cursor.clear();
+    next.watermark = 202;
+    owner
+        .ingest_captured_bills(
+            key('a'),
+            CapturedBillPage {
+                cursor: next,
+                rows: vec![during_posting],
+            },
+            conversion(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        read().await,
+        Err(StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_AMBIGUOUS"))
     ));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
