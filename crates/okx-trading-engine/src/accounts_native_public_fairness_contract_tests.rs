@@ -2,7 +2,8 @@
 //! A's inventory remains available to the original whole-cohort census; this
 //! witnesses that single HTTP boundary, not an unavailable account or venue.
 use super::filled_fixture::{
-    INSTRUMENT, keep_captured_readiness_current, opened_market, stop_captured_readiness,
+    INSTRUMENT, keep_captured_readiness_current, opened_market, opened_market_with_public_client,
+    stop_captured_readiness,
 };
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
@@ -233,13 +234,18 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
 #[tokio::test]
 async fn risk_book_contract_native_public_b_executes_and_keeps_reserve_while_a_source_blocked() {
     let mut fixture = fixture_for_accounts(&["a", "b"]).await;
-    let (stop, market, _socket, _public) = opened_market(&mut fixture).await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, market, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
     let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     // A pre-reserve plus B pre-reserve and post-HELD each read both accounts.
-    fixture
-        .market_boundary
-        .market_updates_expected
-        .store(6, Ordering::SeqCst);
+    // The raw venue stream is independent of all six inventory scans.
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let gate = Arc::new(PlanningFeeGate::default());
     *fixture
         .market_boundary
@@ -263,7 +269,13 @@ async fn risk_book_contract_native_public_b_executes_and_keeps_reserve_while_a_s
     tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
         .await
         .expect("A must block in its real third tariff GET after HELD");
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
     let b = fixture.registry.resolve("fixture-b").await.unwrap();
     let key_a = a.configuration.account_key.wire();
@@ -353,7 +365,17 @@ async fn risk_book_contract_native_public_b_executes_and_keeps_reserve_while_a_s
     );
     assert!(!pending_a.is_finished(), "A gate was never released");
     assert!(fixture.feed.lost_create_ack_was_consumed());
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 6);
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        6
+    );
     {
         let posts = fixture.feed.outbound_posts.lock().unwrap();
         assert_eq!(posts.len(), 1);

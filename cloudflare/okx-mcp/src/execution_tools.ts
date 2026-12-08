@@ -53,7 +53,15 @@ const closedPricePlan=object({
   object({long_if:planRef,short_if:planRef,flat_if:planRef}),
  ]},
 });
-const liveStrategyParams={oneOf:[ema,closedPricePlan]};
+const strategyRule={oneOf:[ema,closedPricePlan]};
+const strategyExecutionPolicy=object({
+ entry_order:choice('fok'),exit_order:choice('ioc'),
+ entry_slippage_bps:integer(0,10000),exit_slippage_bps:integer(0,10000),
+ stop_distance_bps:integer(1,10000),expires_in_ms:integer(1,30000),
+});
+const liveStrategyParams={oneOf:[ema,closedPricePlan,object({
+ rule:strategyRule,execution_policy:strategyExecutionPolicy,
+})]};
 const researchParameters={oneOf:[ema,object({lookback:integer(2,1000)})]};
 const costs=object({maker_fee_bps:{type:'number',minimum:0,maximum:1000},taker_fee_bps:{type:'number',minimum:0,maximum:1000},slippage_bps:{type:'number',minimum:0,maximum:1000},funding_mode:choice('observed','zero_assumption')});
 const range={instruments:array(text(64),100),timeframe_ms:timeframe,start_ms:integer(0),end_ms:integer(1)};
@@ -1603,9 +1611,10 @@ export function validTool(name:string,args:unknown):boolean {
   return validCapturedNamedGraphSignalRequest(action,request);
  }
  if(name==='research'&&isObject(args)&&!validGraphSignalObservation(args))return false;
- if(name==='strategies'&&isObject(args)&&args.action==='create'&&
-    isObject(args.parameters)&&
-    (args.definition_id==='closed_price_plan_v1')!==Object.hasOwn(args.parameters,'steps'))return false;
+ if(name==='strategies'&&isObject(args)&&args.action==='create'&&isObject(args.parameters)){
+  const rule=Object.hasOwn(args.parameters,'rule')?args.parameters.rule:args.parameters;
+  if(!isObject(rule)||(args.definition_id==='closed_price_plan_v1')!==Object.hasOwn(rule,'steps'))return false;
+ }
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
      typeof args.expected_revision!=='number'||args.source_revision>=args.expected_revision))return false;

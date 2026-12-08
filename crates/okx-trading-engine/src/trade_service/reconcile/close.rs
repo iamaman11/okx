@@ -9,8 +9,17 @@ impl TradeService {
         reference: &str,
         expires: u64,
         governance: Option<&CentralGovernanceSnapshot>,
-        activation: Option<okx_trade_execution::account_worker::StrategyCloseOrigin>,
+        activation: Option<(
+            okx_trade_execution::account_worker::StrategyCloseOrigin,
+            okx_ipc_contracts::trading::StrategyExecutionPolicy,
+        )>,
     ) -> Result<TradeOutcome, String> {
+        if activation
+            .as_ref()
+            .is_some_and(|(_, policy)| !policy.valid() || expires != policy.expires_in_ms)
+        {
+            return Err("STRATEGY_EXECUTION_POLICY_INVALID".into());
+        }
         let public = TradeRequest::Close {
             idempotency_key: key.into(),
             reference: reference.into(),
@@ -39,7 +48,7 @@ impl TradeService {
                 .await;
         }
         let original = self.find_intent(r, reference).await?;
-        if activation.as_ref().is_some_and(|origin| {
+        if activation.as_ref().is_some_and(|(origin, _)| {
             origin.claim.instance_id != original.plan.strategy_instance
                 || origin.original_intent_id != original.intent_id
         }) {
@@ -70,21 +79,29 @@ impl TradeService {
                 contracts: exact(quantity),
             },
             order: OrderConstraints {
-                order_type: "ioc".into(),
+                order_type: activation
+                    .as_ref()
+                    .map_or("ioc", |(_, policy)| policy.exit_order_type())
+                    .into(),
                 limit_price: None,
                 reference: None,
                 max_entry_usd: None,
-                max_slippage_bps: 10,
+                max_slippage_bps: activation
+                    .as_ref()
+                    .map_or(10, |(_, policy)| policy.exit_slippage_bps),
             },
             protection: None,
             expires_in_ms: expires,
         };
-        let strategy = activation.map(|origin| crate::trade_service::execute::StrategyDispatch {
-            revision: origin.claim.activation_revision,
-            definition_version: origin.claim.expected_version.clone(),
-            opening_claim: None,
-            close_origin: Some(origin),
-        });
+        let strategy =
+            activation.map(
+                |(origin, _)| crate::trade_service::execute::StrategyDispatch {
+                    revision: origin.claim.activation_revision,
+                    definition_version: origin.claim.expected_version.clone(),
+                    opening_claim: None,
+                    close_origin: Some(origin),
+                },
+            );
         self.execute_inner(r, &command, governance, Some(bound_hash), strategy, None)
             .await
     }

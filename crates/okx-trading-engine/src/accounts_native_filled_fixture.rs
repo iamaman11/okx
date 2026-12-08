@@ -682,15 +682,23 @@ pub(super) async fn publish_original_instrument_reference(
 /// Execute. Every observation passes through the production owners; no
 /// readiness, reference timestamp or book sequence is fabricated.
 pub(crate) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
+    let capture_started = Instant::now();
     capture(fixture).await;
+    let capture_elapsed_ms = capture_started.elapsed().as_millis();
+    let refresh_started = Instant::now();
     fixture
         .trade
         .install_captured_empty_campaign_opening(
             &fixture.authority,
-            Instant::now() + Duration::from_secs(4),
+            refresh_started + Duration::from_secs(4),
         )
         .await
-        .expect("original captured campaign readiness before first Execute");
+        .unwrap_or_else(|reason| {
+            panic!(
+                "original campaign readiness before first Execute: {reason}; capture_ms={capture_elapsed_ms} refresh_ms={}",
+                refresh_started.elapsed().as_millis()
+            )
+        });
     let (socket, public) = fixture
         .market_boundary
         .market

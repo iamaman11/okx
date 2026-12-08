@@ -1,14 +1,16 @@
 //! Finite raw venue inputs and fresh Native composition; no alternate ledger.
 use super::*;
 
-// Finite external market observations, causally delivered after each of the
-// two Execute inventory scans. No periodic publisher or source freshness bypass.
+// Raw market observations use a finite transcript or a scoped independent
+// source cadence. Both pass through the original WS parser and freshness gate.
 pub(super) struct ExecuteMarketBoundary {
     pub(crate) feed: Arc<RecordedAccountHttp>,
     pub(super) market:
         Mutex<Option<(Arc<RecordedWsConnector>, okx_market_runtime::PublicWsHandle)>>,
     pub(super) market_quote: Mutex<Option<ExecuteMarketQuote>>,
     pub(super) updates: AtomicUsize,
+    pub(super) independent_inventory_scans: AtomicUsize,
+    independent_market: std::sync::atomic::AtomicBool,
     // Hold one real planner before intent preparation. Other public callers
     // must return their actual no-send result, not consume spare HTTP pages.
     pub(super) planning_fee_gate: Mutex<Option<Arc<PlanningFeeGate>>>,
@@ -40,6 +42,49 @@ impl ExecuteMarketBoundary {
     pub(super) async fn publish_market_observation(&self, deadline: Instant) {
         let _delivery = self.market_delivery.lock().await;
         self.publish_market_observation_locked(deadline).await;
+    }
+
+    /// Scoped raw venue stream, independent of signed account HTTP. The
+    /// bounded source cadence is not a trading delay or a freshness override.
+    pub(super) async fn start_independent_market(
+        self: &Arc<Self>,
+    ) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+        assert!(!self.independent_market.swap(true, Ordering::SeqCst));
+        self.independent_inventory_scans.store(0, Ordering::SeqCst);
+        self.market_updates_expected
+            .store(self.updates.load(Ordering::SeqCst) + 128, Ordering::SeqCst);
+        self.publish_market_observation(Instant::now() + Duration::from_secs(3))
+            .await;
+        let source = self.clone();
+        let (stop, mut stopped) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            let cadence = Duration::from_millis(500);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + cadence, cadence);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    _ = tick.tick() => {
+                        source.publish_market_observation(Instant::now() + Duration::from_secs(3)).await;
+                    }
+                }
+            }
+        });
+        (stop, task)
+    }
+
+    pub(super) async fn stop_independent_market(
+        &self,
+        stop: watch::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+    ) {
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(4), task)
+            .await
+            .expect("independent recorded market shutdown")
+            .expect("independent recorded market task");
+        assert!(self.independent_market.swap(false, Ordering::SeqCst));
     }
 
     // Caller holds market_delivery, including across the inventory GET when
@@ -87,10 +132,6 @@ impl ExecuteMarketBoundary {
         );
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
             loop {
-                parsed
-                    .changed()
-                    .await
-                    .expect("market task must remain running");
                 if public
                     .risk_fresh_snapshot(
                         quote.instrument,
@@ -106,6 +147,10 @@ impl ExecuteMarketBoundary {
                 {
                     break;
                 }
+                parsed
+                    .changed()
+                    .await
+                    .expect("market task must remain running");
             }
         })
         .await
@@ -158,7 +203,8 @@ impl HttpTransport for ExecuteMarketBoundary {
                 request.method() == "POST" && request.url().path() == "/api/v5/trade/order";
             // Different accounts may complete inventory concurrently; raw
             // sequence frames still have one ordered physical delivery lane.
-            let _delivery = if last_inventory {
+            let independent = self.independent_market.load(Ordering::SeqCst);
+            let _delivery = if last_inventory && !independent {
                 Some(self.market_delivery.lock().await)
             } else {
                 None
@@ -204,7 +250,12 @@ impl HttpTransport for ExecuteMarketBoundary {
                 response.body = serde_json::to_vec(&raw).unwrap();
             }
             if last_inventory {
-                self.publish_market_observation_locked(deadline).await;
+                if independent {
+                    self.independent_inventory_scans
+                        .fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.publish_market_observation_locked(deadline).await;
+                }
             }
             Ok(response)
         })
@@ -449,6 +500,8 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
         market: Mutex::new(None),
         market_quote: Mutex::new(None),
         updates: AtomicUsize::new(0),
+        independent_inventory_scans: AtomicUsize::new(0),
+        independent_market: std::sync::atomic::AtomicBool::new(false),
         planning_fee_gate: Mutex::new(None),
         planning_fee_gate_actor: Mutex::new(None),
         planning_fee_skip: AtomicUsize::new(0),
@@ -583,7 +636,7 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             }
         })
         .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY");
         // Finish the in-flight production source turn and keep subsequent
         // timer turns outside this explicit fixture setup boundary. The
         // manual capture below still uses the original venue and SQL owners.

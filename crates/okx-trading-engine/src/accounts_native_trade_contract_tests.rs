@@ -86,7 +86,7 @@ async fn risk_book_contract_native_maintenance_installs_original_opening_before_
         }
     })
     .await
-    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING");
     let request = execute();
     let result = fixture
         .trade
@@ -232,7 +232,7 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         }
     })
     .await
-    .expect("production opening receipt before raw market publication");
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING");
     maintenance_stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(5), maintenance)
         .await

@@ -409,15 +409,23 @@ async fn refresh_held_cohort_readiness(
     let _capture_b = tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
         .await
         .expect("B source capture boundary");
-    for account in [a, b] {
+    // The accounts have distinct authenticated sources and account-local
+    // capture admission. Start both real captures together; the same native
+    // SQL owner still serializes its transactions. Sequential whole-account
+    // captures unnecessarily consume the first account's freshness budget.
+    tokio::try_join!(
         crate::source_capture::capture_account_sources_measured(
-            &account.observer,
-            &account.private_ws,
-            &account.execution,
-        )
-        .await
-        .expect("original signed cohort source capture");
-    }
+            &a.observer,
+            &a.private_ws,
+            &a.execution,
+        ),
+        crate::source_capture::capture_account_sources_measured(
+            &b.observer,
+            &b.private_ws,
+            &b.execution,
+        ),
+    )
+    .expect("original signed cohort source captures");
 
     // Use one closed event-time cutoff for the cohort, based on every actual
     // cursor, rather than a sliding now-minus-two-seconds target that may
@@ -425,14 +433,19 @@ async fn refresh_held_cohort_readiness(
     let mut through = jiff::Timestamp::now()
         .as_millisecond()
         .saturating_sub(2_000);
-    for account in [a, b] {
-        let key = account.configuration.account_key.wire();
-        let state = fixture
+    let key_a = a.configuration.account_key.wire();
+    let key_b = b.configuration.account_key.wire();
+    let (state_a, state_b) = tokio::try_join!(
+        fixture
             .owner
-            .source_capture_state(key.clone(), deadline())
-            .await
-            .unwrap();
-        assert_eq!(state.account_key, key);
+            .source_capture_state(key_a.clone(), deadline()),
+        fixture
+            .owner
+            .source_capture_state(key_b.clone(), deadline()),
+    )
+    .unwrap();
+    for (state, key) in [(state_a, &key_a), (state_b, &key_b)] {
+        assert_eq!(&state.account_key, key);
         for cursor in [
             state.cursors.spot,
             state.cursors.margin,
@@ -448,24 +461,29 @@ async fn refresh_held_cohort_readiness(
         }
     }
     assert!(through > campaign_started_at);
-    for account in [a, b] {
-        let key = account.configuration.account_key.wire();
-        fixture
-            .owner
-            .refresh_campaign_entry_readiness(
-                deadline(),
-                key.clone(),
-                fixture.campaign.clone(),
-                campaign_started_at,
-                through,
-            )
-            .await
-            .expect("original owner refreshes the captured cohort readiness");
-        let (risk, stops) = fixture
-            .owner
-            .financial_readiness(key, None, deadline())
-            .await
-            .unwrap();
+    tokio::try_join!(
+        fixture.owner.refresh_campaign_entry_readiness(
+            deadline(),
+            key_a.clone(),
+            fixture.campaign.clone(),
+            campaign_started_at,
+            through,
+        ),
+        fixture.owner.refresh_campaign_entry_readiness(
+            deadline(),
+            key_b.clone(),
+            fixture.campaign.clone(),
+            campaign_started_at,
+            through,
+        ),
+    )
+    .expect("original owner refreshes both captured cohort readiness records");
+    let (risk_a, risk_b) = tokio::try_join!(
+        fixture.owner.financial_readiness(key_a, None, deadline()),
+        fixture.owner.financial_readiness(key_b, None, deadline()),
+    )
+    .unwrap();
+    for (risk, stops) in [risk_a, risk_b] {
         assert!(
             risk.nav_complete,
             "cohort NAV incomplete: source_as_of={} observed_at={}",

@@ -163,6 +163,18 @@ impl RecoverySchedule {
         true
     }
 
+    fn observe_campaign_opening(&mut self, campaign: &str, result: &Result<(), String>) {
+        // The next original source capture may complete a normal pending
+        // window. Exponential backoff is for failures, not a moving frontier.
+        // This changes scheduling only: every turn must prove fresh SQL
+        // coverage and identity before it can install or refresh readiness.
+        if result.is_ok()
+            || matches!(result, Err(reason) if reason == "ENTRY_BASELINE_CAPTURE_PENDING")
+        {
+            self.finish("campaign-opening", campaign);
+        }
+    }
+
     fn finish(&mut self, account: &str, intent: &str) {
         self.attempts
             .remove(&(account.to_owned(), intent.to_owned()));
@@ -194,6 +206,31 @@ impl RecoverySchedule {
 #[cfg(test)]
 mod recovery_schedule_tests {
     use super::*;
+    #[test]
+    fn pending_campaign_capture_keeps_next_turn_due_but_failures_back_off() {
+        let mut schedule = RecoverySchedule::default();
+        let start = Instant::now();
+        let campaign = "campaign";
+        for turn in 0..8 {
+            let at = start + Duration::from_secs(turn);
+            assert!(schedule.due("campaign-opening", campaign, at));
+            schedule
+                .observe_campaign_opening(campaign, &Err("ENTRY_BASELINE_CAPTURE_PENDING".into()));
+        }
+
+        let at = start + Duration::from_secs(8);
+        assert!(schedule.due("campaign-opening", campaign, at));
+        schedule.observe_campaign_opening(
+            campaign,
+            &Err("ENTRY_OPENING_FINANCE_PROVENANCE_UNSEALED".into()),
+        );
+        assert!(!schedule.due("campaign-opening", campaign, at));
+        let next = at + Duration::from_secs(2);
+        assert!(schedule.due("campaign-opening", campaign, next));
+        schedule.observe_campaign_opening(campaign, &Ok(()));
+        assert!(schedule.due("campaign-opening", campaign, next));
+    }
+
     #[test]
     fn bounded_exponential_backoff_and_one_incident() {
         let mut r = RecoverySchedule::default();
@@ -764,6 +801,73 @@ fn trace_trade<'a, F: std::future::Future + Send + 'a>(
 }
 
 impl TradeService {
+    /// Final reads remain fail-closed. On refusal only, collect the existing
+    /// owner diagnostic; its subsequent observation never authorizes a send.
+    async fn market_at_execution_boundary(
+        &self,
+        instrument: &str,
+        stage: &'static str,
+        until: Instant,
+    ) -> Result<okx_observation::LiveMarketSnapshot, String> {
+        let checked_at = now() as u64;
+        let result = self
+            .public_ws
+            .risk_fresh_snapshot(
+                instrument,
+                checked_at,
+                crate::config::QUOTE_MAX_AGE_MS,
+                crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+                Timestamp::now().to_string(),
+            )
+            .await;
+        if let Err(ref failure) = result {
+            let observed_at = now() as u64;
+            // Diagnostics must not wait on a busy coordinator or spend
+            // any remaining admission deadline.
+            let shared = self.public_ws.state();
+            let quality = shared.try_read().ok().and_then(|state| {
+                state
+                    .risk_quality_snapshot(
+                        instrument,
+                        observed_at,
+                        crate::config::QUOTE_MAX_AGE_MS,
+                        crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+                    )
+                    .ok()
+            });
+            if let Some(quality) = quality {
+                tracing::warn!(
+                    owner = "execution.market",
+                    stage,
+                    instrument,
+                    checked_at,
+                    observed_at,
+                    remaining_ms = until.saturating_duration_since(Instant::now()).as_millis() as u64,
+                    reason = %quality.reason,
+                    readiness = ?quality.quality,
+                    connection_generation = quality.connection_generation,
+                    reference_generation = %quality.reference_generation,
+                    reference_received_at = %quality.reference_source_received_at,
+                    oldest_receive_ms = ?quality.oldest_required_receive_ms,
+                    sequence_continuity = quality.sequence_continuity_proven,
+                    book_seq = ?quality.order_book_seq_id,
+                    error = %failure,
+                    "market admission refused; subsequent source diagnostic"
+                );
+            } else {
+                tracing::warn!(
+                    owner = "execution.market",
+                    stage,
+                    instrument,
+                    checked_at,
+                    error = %failure,
+                    "market admission refused; source diagnostic unavailable"
+                );
+            }
+        }
+        result.map_err(err)
+    }
+
     pub fn new(
         accounts: Arc<AccountRuntimeRegistry>,
         public_ws: PublicWsHandle,

@@ -420,6 +420,11 @@ pub(super) struct AddReferenceHttp {
 
 impl AddReferenceHttp {
     pub(super) fn new() -> Self {
+        Self::with_refreshes(1)
+    }
+
+    pub(super) fn with_refreshes(count: usize) -> Self {
+        assert!((1..=4).contains(&count));
         let instrument = json!({"instType":"SWAP","instId":INSTRUMENT,
             "instFamily":"BTC-USDT","uly":"BTC-USDT","state":"live","ruleType":"normal",
             "settleCcy":"USDT","tickSz":"0.1","lotSz":"0.01","minSz":"0.01",
@@ -427,11 +432,14 @@ impl AddReferenceHttp {
             "ctValCcy":"BTC","groupId":"4","lever":"20"});
         Self {
             pages: Mutex::new(
-                [
-                    ("SWAP", envelope(json!([instrument]))),
-                    ("FUTURES", envelope(json!([]))),
-                ]
-                .into(),
+                (0..count)
+                    .flat_map(|_| {
+                        [
+                            ("SWAP", envelope(json!([instrument.clone()]))),
+                            ("FUTURES", envelope(json!([]))),
+                        ]
+                    })
+                    .collect(),
             ),
             delivered: AtomicUsize::new(0),
         }
@@ -444,16 +452,17 @@ impl HttpTransport for AddReferenceHttp {
             assert_eq!(request.method(), "GET");
             assert_eq!(request.url().path(), "/api/v5/public/instruments");
             assert!(request.headers().get("OK-ACCESS-KEY").is_none());
-            let (partition, body) = self
-                .pages
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("only one named complete public reference refresh");
-            assert_eq!(
-                request.url().query_pairs().collect::<Vec<_>>(),
-                vec![("instType".into(), partition.into())]
-            );
+            let query = request.url().query_pairs().collect::<Vec<_>>();
+            assert_eq!(query.len(), 1);
+            assert_eq!(query[0].0, "instType");
+            let body = {
+                let mut pages = self.pages.lock().unwrap();
+                let index = pages
+                    .iter()
+                    .position(|(partition, _)| query[0].1.as_ref() == *partition)
+                    .expect("only explicitly budgeted complete public reference refreshes");
+                pages.remove(index).unwrap().1
+            };
             self.delivered.fetch_add(1, Ordering::SeqCst);
             Ok(okx_api::RawHttpResponse {
                 status: okx_api::HttpStatusCode::OK,

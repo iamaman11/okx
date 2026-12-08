@@ -2,6 +2,7 @@ use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{
     CapitalDirection, StrategyExecutionConfiguration, StrategyExecutionParameters,
+    StrategyExecutionPolicy,
 };
 use okx_trade_execution::account_worker::{
     StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
@@ -21,6 +22,10 @@ struct StrategyStatusResponse {
     #[serde(flatten)]
     owner: okx_trade_execution::StrategyStatusResult,
     runtime_observation: StrategyRuntimeObservation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_policy: Option<StrategyExecutionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_policy_error: Option<&'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -61,6 +66,7 @@ impl StrategyResult {
         let partial = match &self.0 {
             StrategyResultBody::Status(report) => {
                 report.data.owner.positions_partial
+                    || report.data.execution_policy_error.is_some()
                     || !report.data.owner.risk.nav_complete
                     || report.data.owner.nav.iter().any(|window| {
                         window.coverage != "COMPLETE"
@@ -367,7 +373,22 @@ impl TradeService {
                         .strategy_status(deadline(), instance_id.clone(), now())
                         .await
                         .map_err(err)?;
+                    let (execution_policy, execution_policy_error) = if instance_id == "manual" {
+                        (None, None)
+                    } else {
+                        match serde_json::from_str::<StrategyExecutionConfiguration>(
+                            &status.instance.parameters,
+                        ) {
+                            Ok(config) if config.valid_for(&status.instance.definition_id) => {
+                                (Some(config.parameters.policy()), None)
+                            }
+                            Ok(_) => (None, Some("STRATEGY_CONFIGURATION_INVALID")),
+                            Err(_) => (None, Some("STRATEGY_CONFIGURATION_CORRUPT")),
+                        }
+                    };
                     let report = StrategyStatusResponse {
+                        execution_policy,
+                        execution_policy_error,
                         owner: status,
                         runtime_observation: self
                             .strategy_runtime_observation(&account_key, &instance_id)
@@ -560,9 +581,15 @@ impl TradeService {
                                 "STRATEGY_CONFIGURATION_CORRUPT",
                             )
                         })?;
-                    config.parameters = StrategyExecutionParameters::parse(parameters).ok_or(
+                    let updated = StrategyExecutionParameters::parse(parameters).ok_or(
                         okx_trade_execution::StoreError::Invalid("STRATEGY_PARAMETERS_INVALID"),
                     )?;
+                    if config.parameters.explicit_policy() && !updated.explicit_policy() {
+                        return Err(okx_trade_execution::StoreError::Invalid(
+                            "STRATEGY_EXECUTION_POLICY_REQUIRED",
+                        ));
+                    }
+                    config.parameters = updated;
                     if let Some(instruments) = instruments {
                         config.instruments.clone_from(instruments);
                     }
@@ -817,17 +844,14 @@ impl TradeService {
                 })
                 .await;
                 match result {
-                    Ok(Ok(())) => {
-                        // A successfully reconciled source needs a fresh
-                        // cheap readiness read on the next maintenance turn.
-                        // Do not back off into 30s windows of stale admission.
+                    Ok(result) => {
                         self.recovery_schedule
                             .lock()
                             .await
-                            .finish("campaign-opening", &authority.state.campaign_id);
-                    }
-                    Ok(Err(reason)) => {
-                        eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason={reason}");
+                            .observe_campaign_opening(&authority.state.campaign_id, &result);
+                        if let Err(reason) = result {
+                            eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason={reason}");
+                        }
                     }
                     Err(_) => {
                         eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason=TIMEOUT");
@@ -989,6 +1013,7 @@ impl TradeService {
             return Err("STRATEGY_CONFIGURATION_INVALID".into());
         }
         let timeframe = config.timeframe_ms;
+        let policy = config.parameters.policy();
         let history_limit = strategy_signal::configuration_history(&config.parameters)?;
         for instrument in &config.instruments {
             let bars = live_source
@@ -1150,10 +1175,17 @@ impl TradeService {
                         .await
                         .map_err(err)?;
                     let close_key = origin.close_key().map_err(err)?;
-                    self.close(r, &close_key, reference, 10000, Some(&state), Some(origin))
-                        .await
-                        .map_err(StrategyTurnFailure::unknown_dispatch)?
-                        .require_strategy_dispatch_completion()?;
+                    self.close(
+                        r,
+                        &close_key,
+                        reference,
+                        policy.expires_in_ms,
+                        Some(&state),
+                        Some((origin, policy)),
+                    )
+                    .await
+                    .map_err(StrategyTurnFailure::unknown_dispatch)?
+                    .require_strategy_dispatch_completion()?;
                 }
                 // A close receipt is not a target-position receipt. Re-read
                 // actual exposure on the next turn before any new opening.
@@ -1195,17 +1227,9 @@ impl TradeService {
                             .min(dec(&state.state.campaign_loss_limit_usd)?),
                     ),
                 },
-                order: OrderConstraints {
-                    order_type: "fok".into(),
-                    limit_price: None,
-                    reference: None,
-                    max_entry_usd: None,
-                    max_slippage_bps: 5,
-                },
-                protection: Some(Protection::Distance {
-                    stop_distance_bps: 50,
-                }),
-                expires_in_ms: 10000,
+                order: policy.entry_constraints(),
+                protection: Some(policy.protection()),
+                expires_in_ms: policy.expires_in_ms,
             };
             strategy_signal::require_fresh_close(last, timeframe, now())?;
             self.execute_inner(

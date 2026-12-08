@@ -672,7 +672,7 @@ fn bounded_native_secret_input(
         // The child already received the secret. Even a failed native wait or
         // exit-status read leaves the external outcome unknown.
         let status = wait_owned_child(&mut child, &job, timeout)?;
-        if !status.is_some_and(|status| status.success()) || !job.is_empty().unwrap_or(false) {
+        if !status.is_some_and(|status| status.success()) || !native_job_empty_after_exit(&job) {
             terminate_owned_child(&mut child, &job);
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
@@ -2046,7 +2046,7 @@ fn run_logged_child(
 
     let status = wait_owned_child(&mut child, &job, timeout)?;
     #[cfg(windows)]
-    let quiescent = job.is_empty().unwrap_or(false);
+    let quiescent = status.is_some() && native_job_empty_after_exit(&job);
     #[cfg(not(windows))]
     let quiescent = true;
     if !quiescent {
@@ -3879,16 +3879,23 @@ mod tests {
     fn logged_child_bounded_completion_and_failure_codes() {
         let root =
             std::env::temp_dir().join(format!("okx-logged-child-test-{}", std::process::id()));
-        let mut success = Command::new("cmd");
-        success.arg("/C").arg("echo completed");
-        run_logged_child(
-            &mut success,
-            okx_host_launcher::logging::RotatingLog::open(root.join("pass.log")).unwrap(),
-            okx_host_launcher::logging::RotatingLog::open(root.join("pass.err")).unwrap(),
-            Duration::from_secs(15),
-            "test fixture",
-        )
-        .expect("completed child has terminal status and drained logs");
+        // A fast process exit can precede the kernel's Job accounting update.
+        // Each run still requires zero owned processes and both actual EOFs.
+        for index in 0..8 {
+            let mut success = Command::new("cmd");
+            success.arg("/C").arg("echo completed");
+            let out = root.join(format!("pass-{index}.log"));
+            let err = root.join(format!("pass-{index}.err"));
+            run_logged_child(
+                &mut success,
+                okx_host_launcher::logging::RotatingLog::open(&out).unwrap(),
+                okx_host_launcher::logging::RotatingLog::open(err).unwrap(),
+                Duration::from_secs(15),
+                "test fixture",
+            )
+            .expect("completed child has terminal status and drained logs");
+            assert!(fs::read_to_string(out).unwrap().contains("completed"));
+        }
 
         let mut failed = Command::new("cmd");
         failed.arg("/C").arg("exit /b 7");

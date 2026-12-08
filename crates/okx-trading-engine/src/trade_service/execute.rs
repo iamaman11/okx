@@ -762,6 +762,12 @@ impl TradeService {
             return Err("ENTRY_OPENING_COHORT_UNAVAILABLE".into());
         }
         let through = now().saturating_sub(2_000);
+        if through <= from {
+            // A newly configured campaign has not yet reached the existing
+            // completed-history cutoff. Keep this normal state pending;
+            // do not send an invalid interval to the financial SQL owner.
+            return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
+        }
         for account in cohort {
             if Instant::now() >= until {
                 return Err("COMMAND_EXPIRED".into());
@@ -1633,16 +1639,8 @@ impl TradeService {
             return Err("POLICY_CHANGED".into());
         }
         let market = self
-            .public_ws
-            .risk_fresh_snapshot(
-                instrument,
-                now() as u64,
-                crate::config::QUOTE_MAX_AGE_MS,
-                crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
-                Timestamp::now().to_string(),
-            )
-            .await
-            .map_err(err)?;
+            .market_at_execution_boundary(instrument, "before_venue_send", until)
+            .await?;
         validate_generation(plan.source_generation, market.generation as i64)?;
         if increase
             && (!r.source_identity_ready().await

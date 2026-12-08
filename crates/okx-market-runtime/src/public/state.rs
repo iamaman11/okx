@@ -239,7 +239,11 @@ impl PublicRuntimeState {
             instrument_id: instrument_id.to_owned(),
             quality: readiness.quality,
             reference_generation: self.reference.generation().as_str().to_owned(),
-            reference_source_received_at: self.reference.source_received_at().to_owned(),
+            reference_source_received_at: self
+                .reference
+                .instrument_source_received_at(instrument_id)
+                .unwrap_or(self.reference.source_received_at())
+                .to_owned(),
             market_mode: "websocket".to_owned(),
             persistent_ws_connected: self.connection_state == PublicConnectionState::Connected,
             connection_state: self.connection_state,

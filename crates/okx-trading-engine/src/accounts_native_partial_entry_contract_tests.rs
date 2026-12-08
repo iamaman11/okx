@@ -235,6 +235,22 @@ async fn risk_book_contract_native_partial_sources_missing_bill_then_terminal_st
     capture(&fixture).await;
     let replay = terminal_status(&fixture, &entry, &stop_client, final_at).await;
     assert_entry_settled(&replay);
+    assert_eq!(
+        fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap(),
+        all_spend,
+        "the exact replay cannot debit capacity twice"
+    );
+    // Settlement replay and current NAV are distinct observations. The
+    // preceding signed snapshot can age while Status reconciles the order.
+    // Obtain a new signed snapshot and all six history streams, not a
+    // rewritten timestamp or a relaxed source age, for the current NAV proof.
+    snapshot(&fixture.feed, "99.9995", "0.1");
+    history(&fixture.feed, None);
+    capture(&fixture).await;
     let (risk, stops) = fixture
         .owner
         .financial_readiness(

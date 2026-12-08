@@ -1,17 +1,24 @@
 //! A stale authenticated tariff is rejected by the actual post-HELD producer;
 //! the durable read-only explanation neither queries the venue nor retries it.
-use super::filled_fixture::opened_market;
+use super::filled_fixture::{
+    keep_captured_readiness_current, opened_market_with_public_client, stop_captured_readiness,
+};
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 
 #[tokio::test]
 async fn risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only() {
     let mut fixture = fixture().await;
-    let (stop, market, _socket, _public) = opened_market(&mut fixture).await;
-    fixture
-        .market_boundary
-        .market_updates_expected
-        .store(2, Ordering::SeqCst);
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, market, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let gate = Arc::new(PlanningFeeGate::default());
     *fixture
         .market_boundary
@@ -48,7 +55,7 @@ async fn risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_an
         }
     })
         .await
-        .unwrap();
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
     let deadline = || Instant::now() + Duration::from_secs(3);
     let account = fixture.config.account_key.wire();
     let held = fixture
@@ -93,9 +100,14 @@ async fn risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_an
     gate.release.notify_one();
     let rejected = tokio::time::timeout(Duration::from_secs(8), pending)
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .unwrap();
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
     assert_eq!(
         rejected["data"]["primary_reason"], "ENTRY_FEE_EXCHANGE_TIME_STALE",
         "{rejected}"

@@ -205,6 +205,111 @@ fn composed_parameters(period: usize) -> Value {
     })
 }
 
+fn configured_parameters(rule: Value, entry_bps: u32) -> Value {
+    json!({
+        "rule":rule,
+        "execution_policy":{
+            "entry_order":"fok","exit_order":"ioc","entry_slippage_bps":entry_bps,
+            "exit_slippage_bps":8,"stop_distance_bps":50,"expires_in_ms":15000
+        }
+    })
+}
+
+#[tokio::test]
+async fn explicit_policy_only_update_requires_new_activation_and_cannot_disappear() {
+    let fixture = Fixture::new().await;
+    let capture = fixture.owner.recorded_capture_gate.write().await;
+    let baseline = money(&fixture).await;
+    let posts = fixture.feed.outbound_posts.lock().unwrap().clone();
+    let mut request = create("policy_create");
+    let rule = json!({"fast":10,"slow":20});
+    if let StrategyRequest::Create { parameters, .. } = &mut request {
+        *parameters = configured_parameters(rule.clone(), 4);
+    }
+    let initial = completed_data(fixture.request(request).await);
+    let status = completed_data(
+        fixture
+            .request(StrategyRequest::Status {
+                instance_id: INSTANCE.into(),
+            })
+            .await,
+    );
+    assert_eq!(
+        status["execution_policy"],
+        configured_parameters(rule.clone(), 4)["execution_policy"]
+    );
+    rejected(
+        fixture.request(update("policy_missing", 1)).await,
+        "STRATEGY_EXECUTION_POLICY_REQUIRED",
+    );
+    let mut next = update("policy_update", 1);
+    if let StrategyRequest::Update {
+        parameters,
+        budget_usd,
+        ..
+    } = &mut next
+    {
+        *parameters = configured_parameters(rule.clone(), 3);
+        *budget_usd = "2".into();
+    }
+    let updated = completed_data(fixture.request(next.clone()).await);
+    assert_ne!(
+        initial["instance"]["definition_version"],
+        updated["instance"]["definition_version"]
+    );
+    assert_ne!(
+        initial["configuration_digest"],
+        updated["configuration_digest"]
+    );
+    let mut start = StrategyRequest::Start {
+        idempotency_key: "policy_start".into(),
+        instance_id: INSTANCE.into(),
+        expected_revision: 2,
+        configuration_digest: initial["configuration_digest"].as_str().unwrap().into(),
+    };
+    rejected(
+        fixture.request(start.clone()).await,
+        "STRATEGY_CONFIGURATION_DIGEST_MISMATCH",
+    );
+    if let StrategyRequest::Start {
+        configuration_digest,
+        ..
+    } = &mut start
+    {
+        *configuration_digest = updated["configuration_digest"].as_str().unwrap().into();
+    }
+    let started = completed_data(fixture.request(start).await);
+    assert_eq!(started["instance"]["enabled"], true);
+    if let StrategyRequest::Update {
+        expected_revision,
+        idempotency_key,
+        ..
+    } = &mut next
+    {
+        *expected_revision = 3;
+        *idempotency_key = "policy_active_update".into();
+    }
+    rejected(
+        fixture.request(next).await,
+        "STRATEGY_UPDATE_REQUIRES_STOPPED",
+    );
+    let status = completed_data(
+        fixture
+            .request(StrategyRequest::Status {
+                instance_id: INSTANCE.into(),
+            })
+            .await,
+    );
+    assert_eq!(
+        status["execution_policy"],
+        configured_parameters(rule, 3)["execution_policy"]
+    );
+    assert_eq!(money(&fixture).await, baseline);
+    assert_eq!(*fixture.feed.outbound_posts.lock().unwrap(), posts);
+    drop(capture);
+    fixture.finish().await;
+}
+
 async fn strategy_lifecycle_witness(composed: bool) {
     let create_request = |key| {
         let mut request = create(key);
@@ -861,6 +966,12 @@ async fn composed_return_event_opens_long_once_and_cold_owner_recovers_original_
     Box::pin(automatic_open_witness(false, Some(parameters))).await;
 }
 
+#[tokio::test]
+async fn explicit_execution_policy_reaches_recorded_order_and_cold_owner() {
+    let parameters = configured_parameters(composed_parameters(2), 4);
+    Box::pin(automatic_open_witness(false, Some(parameters))).await;
+}
+
 async fn automatic_open_witness(short: bool, composition: Option<Value>) {
     use crate::accounts::native_trade_contracts::filled_fixture::{
         opened_market, refresh_flat_entry_evidence,
@@ -918,6 +1029,14 @@ async fn automatic_open_witness(short: bool, composition: Option<Value>) {
         }
     }
 
+    let explicit_policy = composition
+        .as_ref()
+        .and_then(|value| value.get("execution_policy"));
+    let (price, stop) = if explicit_policy.is_some() {
+        ("1000.4", "995.3")
+    } else {
+        ("1000.5", "995.4")
+    };
     let mut fixture = native::fixture().await;
     let mut create_request = create("automatic_open_create");
     if let StrategyRequest::Create {
@@ -1053,17 +1172,18 @@ async fn automatic_open_witness(short: bool, composition: Option<Value>) {
         native::record_leverage(&fixture.feed);
         // Independent arithmetic for this transcript: ask 1000, 5 bps cap,
         // tick 0.1 => 1000.5; 50 bps stop => 995.4; loss budget .008
-        // and 0.01 contract lot => 0.10 contracts.
+        // and 0.01 contract lot => 0.10 contracts. Explicit 4 bps
+        // changes price to 1000.4 and rounded stop to 995.3, same size.
         fixture.feed.expect_post(recorded_support::RecordedPost {
             access_key: "fixture-executor-a".into(),
             path: "/api/v5/trade/order".into(),
             expected_body: json!({
                 "instId":"BTC-USDT-SWAP","tdMode":"cross",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-                "ordType":"fok","sz":"0.1","px":"1000.5",
+                "ordType":"fok","sz":"0.1","px":price,
                 "attachAlgoOrds":[{
                     "attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
-                    "tpTriggerPxType":"mark","slTriggerPx":"995.4",
+                    "tpTriggerPxType":"mark","slTriggerPx":stop,
                     "slTriggerPxType":"mark","slOrdPx":"-1"
                 }]
             }),
@@ -1131,6 +1251,9 @@ async fn automatic_open_witness(short: bool, composition: Option<Value>) {
         .expect("shipping turn's durable opening intent");
     assert_eq!(stored.state, expected_state);
     assert_eq!(stored.plan.strategy_instance, INSTANCE);
+    if let Some(policy) = explicit_policy {
+        assert_eq!(&observed["data"]["execution_policy"], policy);
+    }
     if let Some(plan) = &composition {
         let definition = fixture
             .owner
