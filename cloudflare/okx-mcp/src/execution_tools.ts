@@ -32,10 +32,24 @@ const sizing={oneOf:[object({contracts:money}),object({max_loss_usd:money}),obje
 const constraints=object({type:choice('limit','market','post_only','ioc','fok'),limit_price:money,reference:text(),max_entry_usd:money,max_slippage_bps:integer(0,10000)},['type','max_slippage_bps']);
 const protection={oneOf:[object({stop_price:money}),object({stop_distance_bps:integer(1,10000)})]};
 const trade={operation:choice('open','add','reduce','close','replace'),strategy_instance:text(64),instrument:text(64),side:choice('long','short'),sizing,order:constraints,protection};
-// The live Engine supports only StrategyParametersV1 and definition version 1.
-// Research shares the same supported EMA period bounds.
-const liveStrategyParams=object({fast:integer(1,999),slow:integer(2,1000)});
-const ema=liveStrategyParams;
+// Native Engine composes only its own closed-price and predicate operations.
+// Structural admission here is transport-only; the Rust owner verifies the
+// ordered references, units and cumulative history budget.
+const ema=object({fast:integer(1,999),slow:integer(2,1000)});
+const planRef=integer(0,31);
+const pricePlanStep={oneOf:[
+ object({op:choice('close')}),
+ object({op:choice('lag'),input:planRef,bars:integer(1,999)}),
+ object({op:choice('rolling_mean'),input:planRef,period:integer(1,1000)}),
+ object({op:choice('greater','less','and','or'),left:planRef,right:planRef}),
+ object({op:choice('not'),input:planRef}),
+]};
+const planTarget=choice('hold','flat','long','short');
+const closedPricePlan=object({
+ steps:{type:'array',items:pricePlanStep,minItems:1,maxItems:32},
+ decision:object({condition:planRef,when_true:planTarget,when_false:planTarget}),
+});
+const liveStrategyParams={oneOf:[ema,closedPricePlan]};
 const researchParameters={oneOf:[ema,object({lookback:integer(2,1000)})]};
 const costs=object({maker_fee_bps:{type:'number',minimum:0,maximum:1000},taker_fee_bps:{type:'number',minimum:0,maximum:1000},slippage_bps:{type:'number',minimum:0,maximum:1000},funding_mode:choice('observed','zero_assumption')});
 const range={instruments:array(text(64),100),timeframe_ms:timeframe,start_ms:integer(0),end_ms:integer(1)};
@@ -1585,6 +1599,9 @@ export function validTool(name:string,args:unknown):boolean {
   return validCapturedNamedGraphSignalRequest(action,request);
  }
  if(name==='research'&&isObject(args)&&!validGraphSignalObservation(args))return false;
+ if(name==='strategies'&&isObject(args)&&args.action==='create'&&
+    isObject(args.parameters)&&
+    (args.definition_id==='closed_price_plan_v1')!==Object.hasOwn(args.parameters,'steps'))return false;
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
      typeof args.expected_revision!=='number'||args.source_revision>=args.expected_revision))return false;

@@ -2041,6 +2041,17 @@ for(const [action,valid]of [['create',liveCreate],['update',liveUpdate]] as cons
  fail(!validTool('strategies',{...valid,parameters:{fast:1000,slow:1000}}),`strategy ${action} fast upper bound`);
 }
 fail(!validTool('strategies',{...liveCreate,version:2}),'only live strategy definition v1 supported');
+const enginePlan={
+ steps:[{op:'close'},{op:'rolling_mean',input:0,period:3},{op:'greater',left:0,right:1}],
+ decision:{condition:2,when_true:'long',when_false:'flat'},
+};
+const planCreate={...liveCreate,definition_id:'closed_price_plan_v1',parameters:enginePlan};
+fail(validTool('strategies',planCreate),'typed native closed-price plan create');
+fail(validTool('strategies',{...liveUpdate,parameters:enginePlan}),'typed native closed-price plan update');
+fail(!validTool('strategies',{...liveCreate,parameters:enginePlan}),'wrong definition must not admit plan');
+fail(!validTool('strategies',{...planCreate,parameters:liveCreate.parameters}),'plan requires its own settings');
+fail(!validTool('strategies',{...planCreate,parameters:{...enginePlan,steps:[{op:'forward_return_label'}]}}),'no future labels in Engine');
+fail(!validTool('strategies',{...planCreate,parameters:{...enginePlan,decision:{...enginePlan.decision,when_true:'execute'}}}),'plan cannot issue a financial action');
 const researchResult=payloadFixtures.find(x=>x.tool==='research'&&x.action==='result')!.positive;
 const catalogPage={action:'list',limit:50,cursor:'a'.repeat(64)};
 fail(validTool('research',catalogPage),'research list accepts last-seen job ID cursor');

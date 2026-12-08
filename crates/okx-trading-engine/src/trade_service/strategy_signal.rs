@@ -1,5 +1,7 @@
 //! Closed-bar decisions and durable identities for installed Engine strategies.
-use okx_ipc_contracts::trading::{PositionSide, StrategyParametersV1};
+use okx_ipc_contracts::trading::{
+    CLOSED_PRICE_PLAN_ID, PositionSide, StrategyExecutionParameters, StrategyParametersV1,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StrategyDecision {
@@ -44,8 +46,36 @@ pub(super) fn require_full_history(
 pub(super) fn supports_definition(definition_id: &str) -> bool {
     matches!(
         definition_id,
-        "ema_cross_v1" | "no_trade" | "close_momentum" | "two_bar_momentum" | "close_momentum_v2"
+        "ema_cross_v1"
+            | "no_trade"
+            | "close_momentum"
+            | "two_bar_momentum"
+            | "close_momentum_v2"
+            | CLOSED_PRICE_PLAN_ID
     )
+}
+
+pub(super) fn configuration_history(
+    parameters: &StrategyExecutionParameters,
+) -> Result<usize, &'static str> {
+    match parameters {
+        StrategyExecutionParameters::Legacy(p) => Ok(history_limit(p)),
+        StrategyExecutionParameters::ClosedPrice(p) => p.required_history(),
+    }
+}
+
+pub(super) fn evaluate_configuration(
+    definition_id: &str,
+    parameters: &StrategyExecutionParameters,
+    bars: &[(u64, f64)],
+) -> Result<StrategyDecision, &'static str> {
+    if !parameters.valid_for(definition_id) {
+        return Err("STRATEGY_PARAMETERS_INVALID");
+    }
+    match parameters {
+        StrategyExecutionParameters::Legacy(p) => evaluate(definition_id, p, bars),
+        StrategyExecutionParameters::ClosedPrice(p) => super::strategy_plan::evaluate(p, bars),
+    }
 }
 
 pub(super) fn evaluate(

@@ -602,6 +602,18 @@ async fn explicit_exit_rule_records_zero_owned_exposure_without_post() {
     check_recorded_closed_window("close_momentum_v2", 100, None, None).await;
 }
 
+#[tokio::test]
+async fn composed_strategy_uses_native_closed_window_and_existing_claim_owner() {
+    check_recorded_closed_window("closed_price_plan_v1", 100, None, None).await;
+    check_recorded_closed_window(
+        "closed_price_plan_v1",
+        30,
+        None,
+        Some("STRATEGY_HISTORY_WARMUP_INCOMPLETE"),
+    )
+    .await;
+}
+
 async fn check_recorded_closed_window(
     definition: &str,
     count: u64,
@@ -657,8 +669,20 @@ async fn check_recorded_closed_window(
     let fixture = Fixture::new().await;
     let capture = fixture.owner.recorded_capture_gate.write().await;
     let mut request = create("sparse_window_create");
-    if let StrategyRequest::Create { definition_id, .. } = &mut request {
+    if let StrategyRequest::Create {
+        definition_id,
+        parameters,
+        ..
+    } = &mut request
+    {
         *definition_id = definition.into();
+        if definition == "closed_price_plan_v1" {
+            *parameters = json!({
+                "steps":[{"op":"close"},{"op":"lag","input":0,"bars":99},
+                         {"op":"greater","left":0,"right":1}],
+                "decision":{"condition":2,"when_true":"long","when_false":"flat"}
+            });
+        }
     }
     let created = completed_data(fixture.request(request).await);
     completed_data(
