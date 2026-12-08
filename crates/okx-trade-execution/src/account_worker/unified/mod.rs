@@ -351,10 +351,7 @@ pub(crate) enum UnifiedFinanceWriteReceipt {
     FuturesEventPriceRecorded(crate::FuturesEventPriceReceipt),
     SourcePageIngested,
     FundingAttributed { count: usize },
-    FillsProjected {
-        count: usize,
-        futures_pending: bool,
-    },
+    FillsProjected { count: usize, futures_pending: bool },
     SourcePageRejected { reason: &'static str },
     BoundEntrySettled(UnifiedFinanceBoundSettlementReceipt),
     BoundUnsentReleased(UnifiedFinanceBoundUnsentReceipt),

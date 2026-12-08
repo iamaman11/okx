@@ -3,8 +3,7 @@ use super::super::*;
 
 // Native product evidence takes precedence. The dated-symbol check also
 // protects migrated fills that do not yet carry the original receipt.
-const FUTURES_PREDICATE: &str =
-    "(f.instrument_id GLOB '*-[0-9][0-9][0-9][0-9][0-9][0-9]'
+const FUTURES_PREDICATE: &str = "(f.instrument_id GLOB '*-[0-9][0-9][0-9][0-9][0-9][0-9]'
       OR EXISTS(SELECT 1 FROM futures_fill_sources s
           WHERE s.installation_id=f.installation_id AND s.account_key=f.account_key
           AND s.fill_id=f.fill_id))";
