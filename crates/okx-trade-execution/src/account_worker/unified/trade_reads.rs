@@ -64,4 +64,26 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Read one source-bound fill, not a complete history or an admission grant.
+    pub async fn futures_history_fill(
+        &self,
+        account: String,
+        fill_id: String,
+        deadline: Instant,
+    ) -> StoreResult<crate::finance::FuturesHistoricalFill> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let fill = AccountStore::bind_futures_history_fill_sql(
+                &tx,
+                &installation,
+                &account,
+                &fill_id,
+            )?;
+            tx.commit()?;
+            Ok(fill)
+        })
+        .await
+    }
 }

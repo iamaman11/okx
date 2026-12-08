@@ -120,6 +120,116 @@ impl AccountStore {
         Ok(())
     }
 
+
+    /// Resolve one immutable execution/bill pair on the original SQL snapshot.
+    /// This does not certify complete history or authorize a position update.
+    pub(crate) fn bind_futures_history_fill_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        fill_id: &str,
+    ) -> StoreResult<crate::finance::FuturesHistoricalFill> {
+        Self::verify_source_account_sql(db, installation, account)?;
+        let pair = db
+            .query_row(
+                "SELECT f.instrument_id,f.trade_id,f.exchange_order_id,f.intent_id,
+                        f.time,f.qty,f.price,f.side,s.bill_id,s.client_order_id,
+                        s.sub_type,s.position_side,s.reported_fill_pnl,s.reported_fill_time_ms,
+                        b.kind,b.currency,v.instrument_id,v.margin_mode,v.reported_size,
+                        v.reported_price,v.reported_pnl,o.instrument_id,o.exchange_order_id,o.trade_id
+                 FROM fills f
+                 JOIN futures_fill_sources s USING(installation_id,account_key,fill_id)
+                 JOIN bills b ON b.installation_id=s.installation_id
+                    AND b.account_key=s.account_key AND b.bill_id=s.bill_id
+                 JOIN futures_bill_sources v ON v.installation_id=b.installation_id
+                    AND v.account_key=b.account_key AND v.bill_id=b.bill_id
+                 JOIN bill_order_sources o ON o.installation_id=b.installation_id
+                    AND o.account_key=b.account_key AND o.bill_id=b.bill_id
+                 WHERE f.installation_id=?1 AND f.account_key=?2 AND f.fill_id=?3",
+                params![installation, account, fill_id],
+                |r| {
+                    Ok(FuturesHistoryPair {
+                        instrument: r.get(0)?,
+                        trade: r.get(1)?,
+                        order: r.get(2)?,
+                        intent: r.get(3)?,
+                        time: r.get(4)?,
+                        quantity: r.get(5)?,
+                        price: r.get(6)?,
+                        side: r.get(7)?,
+                        bill: r.get(8)?,
+                        client: r.get(9)?,
+                        subtype: r.get(10)?,
+                        position_side: r.get(11)?,
+                        fill_pnl: r.get(12)?,
+                        fill_time: r.get(13)?,
+                        bill_kind: r.get(14)?,
+                        currency: r.get(15)?,
+                        bill_instrument: r.get(16)?,
+                        margin_mode: r.get(17)?,
+                        bill_quantity: r.get(18)?,
+                        bill_price: r.get(19)?,
+                        bill_pnl: r.get(20)?,
+                        linked_instrument: r.get(21)?,
+                        linked_order: r.get(22)?,
+                        linked_trade: r.get(23)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))?;
+        let (side, effect, quantity, price) = pair.verify()?;
+        let count: i64 = db.query_row(
+            "SELECT COUNT(*) FROM futures_fill_sources
+             WHERE installation_id=?1 AND account_key=?2 AND bill_id=?3",
+            params![installation, account, pair.bill],
+            |r| r.get(0),
+        )?;
+        if count != 1 {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_BILL_AMBIGUOUS"));
+        }
+        let owner = Self::source_order_owner_sql(
+            db,
+            Some((installation, account)),
+            &pair.client,
+            &pair.order,
+        )?
+        .ok_or(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))?;
+        let operation_matches = match effect {
+            crate::finance::FuturesHistoricalEffect::Open => {
+                owner.risk_increase && owner.plan.operation == "open"
+            }
+            crate::finance::FuturesHistoricalEffect::Reduce { .. } => {
+                !owner.risk_increase && matches!(owner.plan.operation.as_str(), "close" | "reduce")
+            }
+        };
+        if pair.intent.as_deref() != Some(owner.intent_id.as_str())
+            || owner.exchange_order_id.as_deref() != Some(pair.order.as_str())
+            || owner.instrument_id != pair.instrument
+            || owner.plan.strategy_instance.is_empty()
+            || owner.plan.side != pair.side
+            || owner.plan.position_side != pair.position_side
+            || owner.plan.settlement_currency != pair.currency
+            || owner.plan.inverse
+            || owner.plan.contract_value <= Decimal::ZERO
+            || owner.plan.quantity < quantity
+            || !operation_matches
+        {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_CONFLICT"));
+        }
+        Ok(crate::finance::FuturesHistoricalFill {
+            fill_id: fill_id.into(),
+            bill_id: pair.bill,
+            instrument_id: pair.instrument,
+            side,
+            instance_id: owner.plan.strategy_instance,
+            at_ms: pair.time,
+            contracts: quantity,
+            price,
+            effect,
+        })
+    }
+
     pub fn ingest_captured_fills(
         &mut self,
         input: &CapturedFillPage,
@@ -230,5 +340,102 @@ impl AccountStore {
             page.fills.push(bound);
         }
         Ok(page)
+    }
+}
+
+struct FuturesHistoryPair {
+    instrument: String,
+    trade: String,
+    order: String,
+    intent: Option<String>,
+    time: i64,
+    quantity: String,
+    price: String,
+    side: String,
+    bill: String,
+    client: String,
+    subtype: String,
+    position_side: String,
+    fill_pnl: String,
+    fill_time: String,
+    bill_kind: String,
+    currency: String,
+    bill_instrument: String,
+    margin_mode: String,
+    bill_quantity: String,
+    bill_price: String,
+    bill_pnl: String,
+    linked_instrument: String,
+    linked_order: String,
+    linked_trade: String,
+}
+
+impl FuturesHistoryPair {
+    fn verify(
+        &self,
+    ) -> StoreResult<(
+        crate::finance::FuturesPositionSide,
+        crate::finance::FuturesHistoricalEffect,
+        Decimal,
+        Decimal,
+    )> {
+        use crate::finance::{FuturesHistoricalEffect as Effect, FuturesPositionSide as Side};
+        if self.instrument.is_empty()
+            || self.trade.is_empty()
+            || self.trade == "0"
+            || self.order.is_empty()
+            || self.order == "0"
+            || self.bill.is_empty()
+            || self.bill == "0"
+            || self.instrument != self.bill_instrument
+            || self.instrument != self.linked_instrument
+            || self.order != self.linked_order
+            || self.trade != self.linked_trade
+            || self.bill_kind != format!("2:{}", self.subtype)
+            || self.currency != "USDT"
+            || self.margin_mode != "cross"
+        {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_IDENTITY_CONFLICT"));
+        }
+        if self.time <= 0 || self.fill_time.parse::<i64>().ok() != Some(self.time) {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_FILL_TIME_UNPROVEN"));
+        }
+        let number = |value: &str| {
+            Decimal::from_str_exact(value)
+                .map_err(|_| StoreError::Invalid("FUTURES_HISTORY_AMOUNT_UNPROVEN"))
+        };
+        let quantity = number(&self.quantity)?;
+        let price = number(&self.price)?;
+        let pnl = number(&self.fill_pnl)?;
+        if quantity <= Decimal::ZERO
+            || price <= Decimal::ZERO
+            || number(&self.bill_quantity)? != quantity
+            || number(&self.bill_price)? != price
+            || number(&self.bill_pnl)? != pnl
+        {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_AMOUNT_CONFLICT"));
+        }
+        let (side, effect) = match (
+            self.subtype.as_str(),
+            self.side.as_str(),
+            self.position_side.as_str(),
+        ) {
+            ("3", "buy", "long") if pnl == Decimal::ZERO => (Side::Long, Effect::Open),
+            ("4", "sell", "short") if pnl == Decimal::ZERO => (Side::Short, Effect::Open),
+            ("5", "sell", "long") => (
+                Side::Long,
+                Effect::Reduce {
+                    reported_venue_pnl: pnl,
+                },
+            ),
+            ("6", "buy", "short") => (
+                Side::Short,
+                Effect::Reduce {
+                    reported_venue_pnl: pnl,
+                },
+            ),
+            _ => return Err(StoreError::Invalid("FUTURES_HISTORY_DIRECTION_UNPROVEN")),
+        };
+        Ok((side, effect, quantity, price))
     }
 }

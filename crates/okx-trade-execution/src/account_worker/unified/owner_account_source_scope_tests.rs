@@ -877,3 +877,82 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn native_futures_history_pair_requires_original_owned_intent() {
+    let root = std::env::temp_dir().join(format!(
+        "okx-futures-pair-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let owner = UnifiedFinanceHandle::initialize_new(
+        root.clone(),
+        NewFinanceInstallation {
+            installation_id: INSTALLATION.into(),
+            initialize_request_id: "initialize_futures_pair_001".into(),
+            source_tree: "a".repeat(40),
+        },
+    )
+    .await
+    .unwrap();
+    initialize(&owner, 'a').await;
+    initialize(&owner, 'b').await;
+    let id = "BTC-USDT-261225:same-trade:same-order";
+    let mut page = fills(Decimal::ZERO);
+    page.partition = "FUTURES".into();
+    page.cursor.stream_partition = "FUTURES".into();
+    let row = &mut page.rows[0];
+    row.instrument_type = "FUTURES".into();
+    row.fill.instrument_id = "BTC-USDT-261225".into();
+    row.fill.fill_id = id.into();
+    row.futures_source = Some(crate::FuturesFillSource {
+        reported_fill_pnl: "0".into(),
+        reported_fill_time_ms: "150".into(),
+        reported_timestamp_ms: "151".into(),
+    });
+    owner
+        .ingest_captured_fills(key('a'), page, conversion())
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))
+    ));
+    let mut page = bills(Decimal::ZERO);
+    let row = &mut page.rows[0];
+    row.instrument_id = "BTC-USDT-261225".into();
+    row.futures_source = Some(crate::FuturesBillSource {
+        instrument_type: "FUTURES".into(),
+        margin_mode: "cross".into(),
+        reported_size: "1".into(),
+        reported_price: "100".into(),
+        reported_pnl: "0".into(),
+        reported_fee: "0".into(),
+        reported_balance_change: "0".into(),
+        reported_position_balance_change: String::new(),
+        reported_position_balance: String::new(),
+        reported_balance: String::new(),
+    });
+    owner
+        .ingest_captured_bills(key('b'), page.clone(), conversion())
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))
+    ));
+    owner
+        .ingest_captured_bills(key('a'), page, conversion())
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
+    ));
+    close(owner).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
