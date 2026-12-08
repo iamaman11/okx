@@ -1087,50 +1087,70 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
             let account = key('a');
             let scope = Some((INSTALLATION, account.as_str()));
             let definition = AccountStore::ensure_manual_instance_sql(&tx, scope, 110)?;
-            AccountStore::prepare_sql_transaction(
-                &tx,
-                scope,
-                &Decision {
-                    decision_id: "sequence-decision".into(),
-                    instance_id: Some("manual".into()),
-                    decision_at: 110,
-                    input_digest: "input".into(),
-                    policy_revision: 1,
-                    code_version: "test".into(),
+            let decision = Decision {
+                decision_id: "sequence-decision".into(),
+                instance_id: Some("manual".into()),
+                decision_at: 110,
+                input_digest: "input".into(),
+                policy_revision: 1,
+                code_version: "test".into(),
+            };
+            let intent = NewIntent {
+                plan: IntentPlan {
+                    strategy_definition_id: definition.definition_id,
+                    strategy_definition_version: definition.version,
+                    strategy_parameters_digest: definition.parameters_digest,
+                    contract_value: Decimal::ONE,
+                    inverse: false,
+                    settlement_currency: "USDT".into(),
+                    position_side: "long".into(),
+                    private_source_generation: 1,
+                    operation: "open".into(),
+                    side: "buy".into(),
+                    quantity: Decimal::from(2),
+                    limit_price: Decimal::from(100),
+                    stop_price: None,
+                    strategy_instance: "manual".into(),
+                    planned_loss_usd: Decimal::ONE,
+                    source_generation: 1,
                 },
-                &NewIntent {
-                    plan: IntentPlan {
-                        strategy_definition_id: definition.definition_id,
-                        strategy_definition_version: definition.version,
-                        strategy_parameters_digest: definition.parameters_digest,
-                        contract_value: Decimal::ONE,
-                        inverse: false,
-                        settlement_currency: "USDT".into(),
-                        position_side: "long".into(),
-                        private_source_generation: 1,
-                        operation: "open".into(),
-                        side: "buy".into(),
-                        quantity: Decimal::ONE,
-                        limit_price: Decimal::from(100),
-                        stop_price: None,
-                        strategy_instance: "manual".into(),
-                        planned_loss_usd: Decimal::ONE,
-                        source_generation: 1,
-                    },
-                    intent_id: "sequence-intent".into(),
-                    idempotency_key: "sequence-request".into(),
-                    request_hash: "request".into(),
-                    client_order_id: "same-client".into(),
-                    deadline: 145,
-                    plan_hash: "plan".into(),
-                    policy_revision: 1,
-                    risk_increase: true,
-                    instrument_id: INSTRUMENT.into(),
-                },
-            )?;
+                intent_id: "sequence-intent".into(),
+                idempotency_key: "sequence-request".into(),
+                request_hash: "request".into(),
+                client_order_id: "same-client".into(),
+                deadline: 145,
+                plan_hash: "plan".into(),
+                policy_revision: 1,
+                risk_increase: true,
+                instrument_id: INSTRUMENT.into(),
+            };
+            AccountStore::prepare_sql_transaction(&tx, scope, &decision, &intent)?;
+            let mut close_decision = decision;
+            close_decision.decision_id = "sequence-close-decision".into();
+            close_decision.decision_at = 151;
+            let mut close_intent = intent;
+            close_intent.intent_id = "sequence-close-intent".into();
+            close_intent.idempotency_key = "sequence-close-request".into();
+            close_intent.client_order_id = "close-client".into();
+            close_intent.request_hash = "close-request".into();
+            close_intent.plan_hash = "close-plan".into();
+            close_intent.deadline = 155;
+            close_intent.risk_increase = false;
+            close_intent.plan.operation = "close".into();
+            close_intent.plan.side = "sell".into();
+            close_intent.plan.quantity = Decimal::ONE;
+            close_intent.plan.limit_price = Decimal::from(105);
+            close_intent.plan.planned_loss_usd = Decimal::ZERO;
+            AccountStore::prepare_sql_transaction(&tx, scope, &close_decision, &close_intent)?;
             let changed = tx.execute(
                 "UPDATE intents SET state='FILLED',exchange_order_id='same-order'
                  WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-intent'",
+                rusqlite::params![INSTALLATION, account],
+            )?;
+            assert_eq!(changed, 1);
+            let changed = tx.execute(
+                "UPDATE intents SET state='FILLED',exchange_order_id='close-order'
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-close-intent'",
                 rusqlite::params![INSTALLATION, account],
             )?;
             assert_eq!(changed, 1);
@@ -1147,11 +1167,29 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
     row.instrument_type = "FUTURES".into();
     row.fill.instrument_id = INSTRUMENT.into();
     row.fill.fill_id = format!("{INSTRUMENT}:same-trade:same-order");
+    row.fill.qty = Decimal::from(2);
     row.futures_source = Some(FuturesFillSource {
         reported_fill_pnl: "0".into(),
         reported_fill_time_ms: "150".into(),
         reported_timestamp_ms: "151".into(),
     });
+    let mut close_fill = page.rows[0].clone();
+    close_fill.fill.fill_id = format!("{INSTRUMENT}:close-trade:close-order");
+    close_fill.fill.trade_id = "close-trade".into();
+    close_fill.fill.exchange_order_id = "close-order".into();
+    close_fill.fill.qty = Decimal::ONE;
+    close_fill.fill.price = Decimal::from(105);
+    close_fill.fill.side = "sell".into();
+    close_fill.fill.time = 156;
+    close_fill.client_order_id = "close-client".into();
+    close_fill.bill_id = "close-bill".into();
+    close_fill.sub_type = "5".into();
+    close_fill.futures_source = Some(FuturesFillSource {
+        reported_fill_pnl: "5".into(),
+        reported_fill_time_ms: "156".into(),
+        reported_timestamp_ms: "157".into(),
+    });
+    page.rows.push(close_fill);
     owner
         .ingest_captured_fills(key('a'), page, conversion())
         .await
@@ -1164,7 +1202,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
     row.futures_source = Some(FuturesBillSource {
         instrument_type: "FUTURES".into(),
         margin_mode: "cross".into(),
-        reported_size: "1".into(),
+        reported_size: "2".into(),
         reported_price: "100".into(),
         reported_pnl: "0".into(),
         reported_fee: "0".into(),
@@ -1173,6 +1211,22 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         reported_position_balance: String::new(),
         reported_balance: String::new(),
     });
+
+    let mut close_bill = page.rows[0].clone();
+    close_bill.bill_id = "close-bill".into();
+    close_bill.client_order_id = "close-client".into();
+    close_bill.order_id = "close-order".into();
+    close_bill.trade_id = "close-trade".into();
+    close_bill.bill_sub_type = "5".into();
+    close_bill.time = 157;
+    close_bill.pnl = Some(Decimal::from(5));
+    close_bill.balance_change = Some(Decimal::from(5));
+    let source = close_bill.futures_source.as_mut().unwrap();
+    source.reported_size = "1".into();
+    source.reported_price = "105".into();
+    source.reported_pnl = "5".into();
+    source.reported_balance_change = "5".into();
+    page.rows.push(close_bill);
 
     let mut addresses = Vec::new();
     for (id, at, price, pnl, kind) in [
@@ -1214,6 +1268,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
             }
         };
         let source = row.futures_source.as_mut().unwrap();
+        source.reported_size = "1".into();
         source.reported_pnl = pnl.to_string();
         source.reported_balance_change = pnl.to_string();
         source.reported_price = price.to_string();
@@ -1264,7 +1319,16 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         let result = &results[index];
         assert_eq!(result.projection.venue_pnl, Decimal::from(expected));
         assert_eq!(result.projection.strategy_pnl, Decimal::from(expected));
-        assert!(result.prior_reductions.is_empty());
+        if index == 0 {
+            assert_eq!(result.prior_reductions.len(), 1);
+            let reduction = &result.prior_reductions[0];
+            assert_eq!(reduction.bill_id, "close-bill");
+            assert_eq!(reduction.instance_id, "manual");
+            assert_eq!(reduction.venue_pnl, Decimal::from(5));
+            assert_eq!(reduction.strategy_pnl, Decimal::from(5));
+        } else {
+            assert!(result.prior_reductions.is_empty());
+        }
         assert_eq!(result.projection.lots[0].instance_id, "manual");
         assert_eq!(
             result.projection.lots[0].remaining_signed_qty,
@@ -1326,7 +1390,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         })
         .await
         .unwrap();
-    assert_eq!(counts, (0, 1, 3, "25".into()));
+    assert_eq!(counts, (0, 2, 4, "30".into()));
     let attributed = owner
         .submit(|db| {
             Ok(db.query_row::<i64, _, _>(
