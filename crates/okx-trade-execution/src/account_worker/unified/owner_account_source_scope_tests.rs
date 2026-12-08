@@ -1436,6 +1436,56 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .unwrap();
     assert_eq!(attributed, 0);
 
+    // A genuine journal reversal is not another futures lifecycle bill.
+    // The original immutable cash row remains present, but may no longer
+    // authorize an attribution candidate after its money has been reversed.
+    let original = owner
+        .submit(|db| {
+            Ok(db.query_row::<String, _, _>(
+                "SELECT entry_id FROM finance_entries
+                 WHERE economic_event_key='bill:daily-one' AND component='REALIZED_PNL'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let correction_key = "bill:daily-one-correction".to_owned();
+    owner
+        .ingest_source_page_with_usd(
+            key('a'),
+            crate::IngestPage {
+                bills: vec![crate::Bill {
+                    bill_id: "daily-one-correction".into(),
+                    kind: "99:999".into(),
+                    time: 190,
+                    amount: Decimal::from(-10),
+                    currency: "USDT".into(),
+                    economic_event_key: correction_key.clone(),
+                }],
+                finance: vec![crate::FinanceEntry {
+                    entry_id: "daily-one-correction-pnl".into(),
+                    economic_event_key: correction_key.clone(),
+                    component: "REALIZED_PNL".into(),
+                    allocation_leg: "account".into(),
+                    amount: Decimal::from(-10),
+                    currency: "USDT".into(),
+                    instance_id: None,
+                    source_ref: correction_key,
+                    time: 190,
+                    reverses_entry_id: Some(original),
+                }],
+                ..Default::default()
+            },
+            conversion(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        read().await,
+        Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"))
+    ));
+
     // An unlinked, unsupported FUTURES bill remains evidence and invalidates
     // reconstruction instead of disappearing because no order references it.
     let mut next = cursor("bills", "account");

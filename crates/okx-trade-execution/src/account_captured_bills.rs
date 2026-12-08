@@ -547,7 +547,11 @@ impl AccountStore {
         let key = format!("bill:{bill_id}");
         let mut stmt = db.prepare(
             "SELECT e.amount,e.currency,e.instance_id,e.source_ref,e.time,b.time,
-                    e.allocation_leg,e.reverses_entry_id
+                    e.allocation_leg,e.reverses_entry_id,
+                    EXISTS(SELECT 1 FROM finance_entries correction
+                        WHERE correction.installation_id=e.installation_id
+                        AND correction.account_key=e.account_key
+                        AND correction.reverses_entry_id=e.entry_id)
              FROM finance_entries e JOIN bills b
                ON b.installation_id=e.installation_id AND b.account_key=e.account_key
              WHERE e.installation_id=?1 AND e.account_key=?2 AND b.bill_id=?3
@@ -571,6 +575,7 @@ impl AccountStore {
         let bill_time: i64 = row.get(5)?;
         let leg: String = row.get(6)?;
         let reversal: Option<String> = row.get(7)?;
+        let reversed: bool = row.get(8)?;
         if exact_optional_decimal(&amount)? != Some(expected)
             || currency != "USDT"
             || instance.is_some()
@@ -578,6 +583,7 @@ impl AccountStore {
             || time != bill_time
             || leg != "account"
             || reversal.is_some()
+            || reversed
             || rows.next()?.is_some()
         {
             return Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"));
