@@ -696,7 +696,8 @@ async fn check_recorded_closed_window(
     omitted: Option<u64>,
     expected_failure: Option<&str>,
 ) {
-    check_recorded_closed_window_with_plan(definition, count, omitted, expected_failure, None).await;
+    check_recorded_closed_window_with_plan(definition, count, omitted, expected_failure, None)
+        .await;
 }
 
 async fn check_recorded_closed_window_with_plan(

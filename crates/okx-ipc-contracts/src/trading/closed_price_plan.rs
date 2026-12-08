@@ -339,7 +339,8 @@ mod tests {
                 _ => Err("STRATEGY_PLAN_CONFLICTING_TARGETS"),
             };
             assert_eq!(
-                plan.decision.resolve(|index| Ok(mask & (1 << (index - 2)) != 0)),
+                plan.decision
+                    .resolve(|index| Ok(mask & (1 << (index - 2)) != 0)),
                 expected
             );
         }
