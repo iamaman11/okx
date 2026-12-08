@@ -77,16 +77,25 @@ fn notional(qty: Decimal, value: Decimal, price: Decimal) -> StoreResult<Decimal
     exact_mul(exact_mul(qty, value)?, price)
 }
 
-pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult<FuturesBasisReplay> {
+pub fn replay_linear_futures_basis(
+    history: &FuturesBasisHistory,
+) -> StoreResult<FuturesBasisReplay> {
     let invalid = StoreError::Invalid("FUTURES_BASIS_HISTORY_INVALID");
     if history.anchor_at_ms <= 0
         || history.event_at_ms <= history.anchor_at_ms
         || history.contract_value <= Decimal::ZERO
-        || !history.instrument_id.rsplit_once('-').is_some_and(|(family, expiry)| {
-            family.strip_suffix("-USDT").is_some_and(|base| !base.is_empty()
-                && base.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
-                && expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
-        })
+        || !history
+            .instrument_id
+            .rsplit_once('-')
+            .is_some_and(|(family, expiry)| {
+                family.strip_suffix("-USDT").is_some_and(|base| {
+                    !base.is_empty()
+                        && base
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                }) && expiry.len() == 6
+                    && expiry.bytes().all(|b| b.is_ascii_digit())
+            })
     {
         return Err(invalid);
     }
@@ -136,7 +145,9 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
             || fill.contracts <= Decimal::ZERO
             || fill.price <= Decimal::ZERO
         {
-            return Err(StoreError::Invalid("FUTURES_BASIS_FILL_IDENTITY_OR_ORDER_INVALID"));
+            return Err(StoreError::Invalid(
+                "FUTURES_BASIS_FILL_IDENTITY_OR_ORDER_INVALID",
+            ));
         }
         previous = fill.at_ms;
         let fill_notional = notional(fill.contracts, history.contract_value, fill.price)?;
@@ -186,7 +197,9 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
                 )?;
                 let mut strategy_pnl = Decimal::ZERO;
                 for reduction in reductions {
-                    let lot = lots.iter().find(|lot| lot.lot_id == reduction.lot_id)
+                    let lot = lots
+                        .iter()
+                        .find(|lot| lot.lot_id == reduction.lot_id)
                         .ok_or(StoreError::Invalid("FUTURES_BASIS_LOT_CONFLICT"))?;
                     let exact_pnl = exact_mul(
                         exact_mul(
@@ -222,7 +235,9 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
             history.side.direction(),
         )?;
         if expected_difference != difference {
-            return Err(StoreError::Invalid("FUTURES_BASIS_ATTRIBUTION_UNRECONCILED"));
+            return Err(StoreError::Invalid(
+                "FUTURES_BASIS_ATTRIBUTION_UNRECONCILED",
+            ));
         }
     }
     let (owned_qty, verified_notional) = lots.iter().try_fold(
@@ -231,12 +246,17 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
             let absolute = lot.signed_qty.abs();
             Ok((
                 exact_add(qty, absolute)?,
-                exact_add(basis, notional(absolute, history.contract_value, lot.unit_cost)?)?,
+                exact_add(
+                    basis,
+                    notional(absolute, history.contract_value, lot.unit_cost)?,
+                )?,
             ))
         },
     )?;
     if owned_qty != contracts || verified_notional != owned_notional {
-        return Err(StoreError::Invalid("FUTURES_BASIS_ATTRIBUTION_UNRECONCILED"));
+        return Err(StoreError::Invalid(
+            "FUTURES_BASIS_ATTRIBUTION_UNRECONCILED",
+        ));
     }
     lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
     Ok(FuturesBasisReplay {
@@ -252,7 +272,9 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finance::{FuturesLifecycleKind, LinearFuturesLifecycle, project_linear_futures_lifecycle};
+    use crate::finance::{
+        FuturesLifecycleKind, LinearFuturesLifecycle, project_linear_futures_lifecycle,
+    };
 
     fn history(side: FuturesPositionSide) -> FuturesBasisHistory {
         let fill = |id: &str, owner: &str, at: i64, price: i64, effect| FuturesHistoricalFill {
@@ -276,9 +298,15 @@ mod tests {
             fills: vec![
                 fill("a", "strategy-a", 20, 100, FuturesHistoricalEffect::Open),
                 fill("b", "strategy-b", 30, 120, FuturesHistoricalEffect::Open),
-                fill("c", "strategy-a", 40, 130, FuturesHistoricalEffect::Reduce {
-                    reported_venue_pnl: Decimal::from(20) * side.direction(),
-                }),
+                fill(
+                    "c",
+                    "strategy-a",
+                    40,
+                    130,
+                    FuturesHistoricalEffect::Reduce {
+                        reported_venue_pnl: Decimal::from(20) * side.direction(),
+                    },
+                ),
             ],
         }
     }
@@ -290,21 +318,32 @@ mod tests {
             let replay = replay_linear_futures_basis(&input).unwrap();
             assert_eq!(replay.contracts, Decimal::ONE);
             assert_eq!(replay.basis.entry_notional, Decimal::from(110));
-            assert_eq!(replay.basis.prior_strategy_minus_venue_pnl, Decimal::from(10) * side.direction());
+            assert_eq!(
+                replay.basis.prior_strategy_minus_venue_pnl,
+                Decimal::from(10) * side.direction()
+            );
             assert_eq!(replay.lots.len(), 1);
             assert_eq!(replay.lots[0].instance_id.as_deref(), Some("strategy-b"));
-            let projected = project_linear_futures_lifecycle(&replay.lots, &LinearFuturesLifecycle {
-                kind: FuturesLifecycleKind::DailySettlement,
-                instrument_id: input.instrument_id,
-                side,
-                event_at: input.event_at_ms,
-                contract_value: input.contract_value,
-                contracts: replay.contracts,
-                settlement_price: Decimal::from(140),
-                reported_pnl: Decimal::from(30) * side.direction(),
-            }, &replay.basis).unwrap();
+            let projected = project_linear_futures_lifecycle(
+                &replay.lots,
+                &LinearFuturesLifecycle {
+                    kind: FuturesLifecycleKind::DailySettlement,
+                    instrument_id: input.instrument_id,
+                    side,
+                    event_at: input.event_at_ms,
+                    contract_value: input.contract_value,
+                    contracts: replay.contracts,
+                    settlement_price: Decimal::from(140),
+                    reported_pnl: Decimal::from(30) * side.direction(),
+                },
+                &replay.basis,
+            )
+            .unwrap();
             assert_eq!(projected.strategy_pnl, Decimal::from(20) * side.direction());
-            assert_eq!(projected.reconciled_prior_difference, Decimal::from(10) * side.direction());
+            assert_eq!(
+                projected.reconciled_prior_difference,
+                Decimal::from(10) * side.direction()
+            );
         }
     }
 
@@ -321,9 +360,13 @@ mod tests {
         bad.fills[2].instance_id = "foreign".into();
         assert!(replay_linear_futures_basis(&bad).is_err());
         bad = original.clone();
-        bad.fills[2].effect = FuturesHistoricalEffect::Reduce { reported_venue_pnl: Decimal::from(21) };
-        assert!(matches!(replay_linear_futures_basis(&bad),
-            Err(StoreError::Invalid("FUTURES_BASIS_CLOSE_PNL_UNRECONCILED"))));
+        bad.fills[2].effect = FuturesHistoricalEffect::Reduce {
+            reported_venue_pnl: Decimal::from(21),
+        };
+        assert!(matches!(
+            replay_linear_futures_basis(&bad),
+            Err(StoreError::Invalid("FUTURES_BASIS_CLOSE_PNL_UNRECONCILED"))
+        ));
         // A non-terminating average is not rounded to fit the wire amount.
         bad = original;
         bad.fills[0].contracts = Decimal::from(2);

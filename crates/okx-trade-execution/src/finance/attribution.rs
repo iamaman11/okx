@@ -289,7 +289,9 @@ pub fn project_linear_futures_lifecycle(
     }
     let difference = exact_sub(venue_pnl, pnl)?;
     if difference != basis.prior_strategy_minus_venue_pnl {
-        return Err(StoreError::Invalid("FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"));
+        return Err(StoreError::Invalid(
+            "FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED",
+        ));
     }
     projection.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
     Ok(FuturesLifecycleProjection {
@@ -541,11 +543,16 @@ mod tests {
             assert_eq!(projected.strategy_pnl, Decimal::from(strategy));
             assert_eq!(projected.reconciled_prior_difference, Decimal::from(prior));
             assert_eq!(projected.lots[0].instance_id, "strategy-b");
-            assert_eq!(projected.lots[0].remaining_signed_qty, Decimal::from(100 * sign));
+            assert_eq!(
+                projected.lots[0].remaining_signed_qty,
+                Decimal::from(100 * sign)
+            );
             assert_eq!(projected.lots[0].unit_cost, Decimal::from(140));
             assert!(matches!(
                 project_linear_futures_lifecycle(&lots, &event, &venue_basis(110, 0)),
-                Err(StoreError::Invalid("FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"))
+                Err(StoreError::Invalid(
+                    "FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"
+                ))
             ));
             assert!(matches!(
                 project_linear_futures_lifecycle(&lots, &event, &venue_basis(120, prior)),
