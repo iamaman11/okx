@@ -214,10 +214,8 @@ mod recovery_schedule_tests {
         for turn in 0..8 {
             let at = start + Duration::from_secs(turn);
             assert!(schedule.due("campaign-opening", campaign, at));
-            schedule.observe_campaign_opening(
-                campaign,
-                &Err("ENTRY_BASELINE_CAPTURE_PENDING".into()),
-            );
+            schedule
+                .observe_campaign_opening(campaign, &Err("ENTRY_BASELINE_CAPTURE_PENDING".into()));
         }
 
         let at = start + Duration::from_secs(8);
