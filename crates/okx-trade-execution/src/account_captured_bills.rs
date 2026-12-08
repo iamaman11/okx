@@ -218,7 +218,7 @@ impl FuturesLifecycleBatch {
                 |row| row.get(0),
             )?;
             let identity = serde_json::to_vec(&(&allocation.bill_id, &allocation.instance_id))
-                .map_err(|_| invalid)?;
+                .map_err(|_| StoreError::Invalid("FUTURES_LIFECYCLE_BATCH_CONFLICT"))?;
             let digest = Sha256::digest(identity);
             let key = format!("bill:{}", allocation.bill_id);
             strategy_entries.push(FinanceEntry {

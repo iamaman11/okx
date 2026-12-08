@@ -1400,7 +1400,12 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .collect::<Vec<_>>();
     posting_times.sort_unstable();
     assert_eq!(posting_times, vec![157, 161, 171, 181]);
-    assert!(results.strategy_loss_candidates(&conversion()).unwrap().is_empty());
+    assert!(
+        results
+            .strategy_loss_candidates(&conversion())
+            .unwrap()
+            .is_empty()
+    );
     let mut negative = results.strategy_entries[0].clone();
     negative.amount = Decimal::new(-12345678901, 10);
     let loss = crate::finance::futures_strategy_loss_candidate(&negative, &conversion())
@@ -1408,7 +1413,10 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .unwrap();
     assert_eq!(loss.amount, Decimal::new(1234567891, 9));
     assert_eq!(loss.currency, "USD");
-    assert_eq!(loss.component, crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT);
+    assert_eq!(
+        loss.component,
+        crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
+    );
     assert_eq!(loss.instance_id, negative.instance_id);
     assert_eq!(loss.economic_event_key, negative.economic_event_key);
     assert_eq!(loss.time, negative.time);
