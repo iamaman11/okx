@@ -152,6 +152,9 @@ struct FuturesLifecycleBill {
     price: String,
     pnl: String,
     fee: String,
+    balance_change: String,
+    position_balance_change: String,
+    ledger_amount: String,
 }
 
 impl FuturesLifecycleBill {
@@ -181,6 +184,17 @@ impl FuturesLifecycleBill {
             .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_UNPROVEN"))?;
         if exact_optional_decimal(&self.fee)? != Some(Decimal::ZERO) {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_FEE_UNPROVEN"));
+        }
+        // For the supported fee-free USDT cross lifecycle, the reported
+        // PnL must match the independent account balance movement and its
+        // original ledger bill. Position-level balance is monetary, not
+        // contract quantity; never substitute it for size or side evidence.
+        if exact_optional_decimal(&self.balance_change)? != Some(pnl)
+            || exact_optional_decimal(&self.ledger_amount)? != Some(pnl)
+            || exact_optional_decimal(&self.position_balance_change)?
+                .is_some_and(|change| change != Decimal::ZERO)
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_CASH_UNRECONCILED"));
         }
         Ok((kind, size, pnl))
     }
@@ -354,7 +368,8 @@ impl AccountStore {
         let bill = db
             .query_row(
                 "SELECT s.instrument_id,b.kind,b.currency,b.time,s.margin_mode,
-                        s.reported_size,s.reported_price,s.reported_pnl,s.reported_fee
+                        s.reported_size,s.reported_price,s.reported_pnl,s.reported_fee,
+                        s.reported_balance_change,s.reported_position_balance_change,b.amount
                  FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
                  WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3",
                 params![installation, account, bill_id],
@@ -369,6 +384,9 @@ impl AccountStore {
                         price: r.get(6)?,
                         pnl: r.get(7)?,
                         fee: r.get(8)?,
+                        balance_change: r.get(9)?,
+                        position_balance_change: r.get(10)?,
+                        ledger_amount: r.get(11)?,
                     })
                 },
             )
@@ -753,6 +771,9 @@ mod futures_lifecycle_bill_tests {
             price: String::new(),
             pnl: "-1.2500".into(),
             fee: "0".into(),
+            balance_change: "-1.25".into(),
+            position_balance_change: "0".into(),
+            ledger_amount: "-1.25".into(),
         }
     }
 
@@ -773,6 +794,32 @@ mod futures_lifecycle_bill_tests {
         assert_eq!(
             original.verify(150, FuturesPositionSide::Long).unwrap().0,
             FuturesEventPriceKind::Delivery
+        );
+    }
+
+    #[test]
+    fn lifecycle_cash_requires_original_balance_change_without_inventing_position_size() {
+        let changes: [fn(&mut FuturesLifecycleBill); 4] = [
+            |b| b.balance_change.clear(),
+            |b| b.balance_change = "-1.24".into(),
+            |b| b.ledger_amount = "-1.24".into(),
+            |b| b.position_balance_change = "-1.25".into(),
+        ];
+        for change in changes {
+            let mut original = bill();
+            change(&mut original);
+            assert!(matches!(
+                original.verify(150, FuturesPositionSide::Long),
+                Err(StoreError::Invalid("FUTURES_LIFECYCLE_CASH_UNRECONCILED"))
+            ));
+        }
+        let mut zero = bill();
+        zero.pnl = "0".into();
+        zero.balance_change = "0.000".into();
+        zero.ledger_amount = "0".into();
+        assert_eq!(
+            zero.verify(150, FuturesPositionSide::Long).unwrap().2,
+            Decimal::ZERO
         );
     }
 
