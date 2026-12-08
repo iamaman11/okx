@@ -41,8 +41,7 @@ PRAGMA user_version=8;
 ";
 // Exact canonical tables, columns, constraints, indexes and triggers. Whitespace
 // is normalized for LF/CRLF portability; changes require an intentional version.
-const V8_SCHEMA_SHA256: &str =
-    "dab72aee8c7d48c7f6372ddcfcde717cf610224f33ee6226ffbb881dd8e8ef06";
+const V8_SCHEMA_SHA256: &str = "dab72aee8c7d48c7f6372ddcfcde717cf610224f33ee6226ffbb881dd8e8ef06";
 const EXPECTED_SCHEMA_SHA256: &str =
     "d0f2cfe1387bf8346adb4593d83cc7cfeb1cbb6e9efeb954d3806ce57b119a4d";
 const CURRENT_SCHEMA_VERSION: i64 = 9;

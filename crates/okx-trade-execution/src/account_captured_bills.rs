@@ -110,7 +110,11 @@ impl AccountStore {
         account: &str,
         input: &CapturedBillPage,
     ) -> StoreResult<()> {
-        if !input.rows.iter().any(|b| lifecycle_bill(b) || b.futures_source.is_some()) {
+        if !input
+            .rows
+            .iter()
+            .any(|b| lifecycle_bill(b) || b.futures_source.is_some())
+        {
             return Ok(());
         }
         let native: bool = tx.query_row(
@@ -152,15 +156,28 @@ impl AccountStore {
                 AND reported_price=?8 AND reported_pnl=?9 AND reported_fee=?10
                 AND reported_balance_change=?11 AND reported_position_balance_change=?12
                 AND reported_position_balance=?13 AND reported_balance=?14)",
-                rusqlite::params![installation, account, bill.bill_id, bill.instrument_id,
-                    source.instrument_type, source.margin_mode, source.reported_size,
-                    source.reported_price, source.reported_pnl, source.reported_fee,
-                    source.reported_balance_change, source.reported_position_balance_change,
-                    source.reported_position_balance, source.reported_balance],
+                rusqlite::params![
+                    installation,
+                    account,
+                    bill.bill_id,
+                    bill.instrument_id,
+                    source.instrument_type,
+                    source.margin_mode,
+                    source.reported_size,
+                    source.reported_price,
+                    source.reported_pnl,
+                    source.reported_fee,
+                    source.reported_balance_change,
+                    source.reported_position_balance_change,
+                    source.reported_position_balance,
+                    source.reported_balance
+                ],
                 |r| r.get(0),
             )?;
             if !exact {
-                return Err(StoreError::Invalid("IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"));
+                return Err(StoreError::Invalid(
+                    "IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT",
+                ));
             }
         }
         Ok(())

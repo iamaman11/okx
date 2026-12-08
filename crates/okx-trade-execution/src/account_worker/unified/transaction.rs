@@ -210,13 +210,11 @@ fn apply_original_unified_finance_inner(
             })
         }
         UnifiedFinanceWrite::RecordFuturesEventPrice { account, source } => {
-            let receipt = AccountStore::record_futures_event_price_sql(
-                tx,
-                installation,
-                &account,
-                &source,
-            )?;
-            Ok(UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(receipt))
+            let receipt =
+                AccountStore::record_futures_event_price_sql(tx, installation, &account, &source)?;
+            Ok(UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(
+                receipt,
+            ))
         }
         UnifiedFinanceWrite::IngestCapturedBills {
             account,

@@ -726,14 +726,18 @@ impl ExecutionStore {
         &self,
         captured: okx_api::CapturedFuturesPrice,
     ) -> StoreResult<okx_trade_execution::FuturesEventPriceReceipt> {
-        use okx_trade_execution::{FuturesEventPriceKind, FuturesEventPriceSource, FuturesSourceRegion};
+        use okx_trade_execution::{
+            FuturesEventPriceKind, FuturesEventPriceSource, FuturesSourceRegion,
+        };
         let Self { owner, account } = self;
         owner
             .record_futures_event_price(
                 account.wire.clone(),
                 FuturesEventPriceSource {
                     kind: match captured.kind {
-                        okx_api::FuturesPriceKind::DailySettlement => FuturesEventPriceKind::DailySettlement,
+                        okx_api::FuturesPriceKind::DailySettlement => {
+                            FuturesEventPriceKind::DailySettlement
+                        }
                         okx_api::FuturesPriceKind::Delivery => FuturesEventPriceKind::Delivery,
                     },
                     region: match captured.environment.region {

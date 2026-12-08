@@ -246,7 +246,10 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
     let root = std::env::temp_dir().join(format!(
         "okx-futures-bill-source-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir(&root).unwrap();
     let owner = UnifiedFinanceHandle::initialize_new(
@@ -256,7 +259,9 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
             initialize_request_id: "initialize_futures_source_001".into(),
             source_tree: "a".repeat(40),
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     initialize(&owner, 'a').await;
     initialize(&owner, 'b').await;
     let page = |pnl: Decimal| {
@@ -287,34 +292,55 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
     };
     for (label, amount) in [('a', Decimal::ONE), ('b', Decimal::from(2))] {
         for _ in 0..2 {
-            owner.ingest_captured_bills(key(label), page(amount), conversion()).await.unwrap();
+            owner
+                .ingest_captured_bills(key(label), page(amount), conversion())
+                .await
+                .unwrap();
         }
     }
     let mut conflicting = page(Decimal::ONE);
     conflicting.cursor.watermark = 201;
-    conflicting.rows[0].futures_source.as_mut().unwrap().reported_price = "1000".into();
+    conflicting.rows[0]
+        .futures_source
+        .as_mut()
+        .unwrap()
+        .reported_price = "1000".into();
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), conflicting, conversion()).await,
-        Err(StoreError::Invalid("IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"))
+        owner
+            .ingest_captured_bills(key('a'), conflicting, conversion())
+            .await,
+        Err(StoreError::Invalid(
+            "IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"
+        ))
     ));
     let mut missing = page(Decimal::ONE);
     missing.rows[0].bill_id = "missing-source".into();
     missing.rows[0].futures_source = None;
     missing.cursor.watermark = 202;
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), missing, conversion()).await,
+        owner
+            .ingest_captured_bills(key('a'), missing, conversion())
+            .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"))
     ));
     let mut mismatched = page(Decimal::ONE);
     mismatched.rows[0].bill_id = "mismatched-source".into();
-    mismatched.rows[0].futures_source.as_mut().unwrap().reported_pnl = "2".into();
+    mismatched.rows[0]
+        .futures_source
+        .as_mut()
+        .unwrap()
+        .reported_pnl = "2".into();
     mismatched.cursor.watermark = 203;
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), mismatched, conversion()).await,
+        owner
+            .ingest_captured_bills(key('a'), mismatched, conversion())
+            .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"))
     ));
     close(owner).await;
-    let reopened = UnifiedFinanceHandle::open_native(root, INSTALLATION.into()).await.unwrap();
+    let reopened = UnifiedFinanceHandle::open_native(root, INSTALLATION.into())
+        .await
+        .unwrap();
     let rows = reopened.submit(|db| {
         let mut query = db.prepare("SELECT s.account_key,s.reported_pnl,s.reported_size,
             s.reported_price,b.amount FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
@@ -323,17 +349,45 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
             r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?
             .collect::<Result<Vec<_>,_>>()?)
     }).await.unwrap();
-    assert_eq!(rows, vec![(key('a'),"1".into(),"0.10".into(),String::new(),"1".into()),
-                          (key('b'),"2".into(),"0.10".into(),String::new(),"2".into())]);
-    let counts = reopened.submit(|db| {
-        Ok((
-            db.query_row::<i64,_,_>("SELECT COUNT(*) FROM bills",[],|r|r.get(0))?,
-            db.query_row::<i64,_,_>("SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",[],|r|r.get(0))?,
-            db.query_row::<i64,_,_>("SELECT COUNT(*) FROM source_cursors WHERE source='bills' AND watermark=200",[],|r|r.get(0))?,
-            db.query_row::<i64,_,_>("SELECT COUNT(*) FROM position_lots",[],|r|r.get(0))?,
-        ))
-    }).await.unwrap();
-    assert_eq!(counts, (2,2,2,0));
+    assert_eq!(
+        rows,
+        vec![
+            (
+                key('a'),
+                "1".into(),
+                "0.10".into(),
+                String::new(),
+                "1".into()
+            ),
+            (
+                key('b'),
+                "2".into(),
+                "0.10".into(),
+                String::new(),
+                "2".into()
+            )
+        ]
+    );
+    let counts = reopened
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM source_cursors WHERE source='bills' AND watermark=200",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| r.get(0))?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(counts, (2, 2, 2, 0));
     close(reopened).await;
 }
 
@@ -344,7 +398,10 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     let root = std::env::temp_dir().join(format!(
         "okx-futures-event-price-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir(&root).unwrap();
     let owner = UnifiedFinanceHandle::initialize_new(
@@ -372,7 +429,8 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
         if another {
             data.push(serde_json::json!({"ts":"199","details":[]}));
         }
-        let raw_response = serde_json::to_vec(&serde_json::json!({"code":"0","data":data})).unwrap();
+        let raw_response =
+            serde_json::to_vec(&serde_json::json!({"code":"0","data":data})).unwrap();
         FuturesEventPriceSource {
             kind,
             region: FuturesSourceRegion::Global,
@@ -388,51 +446,98 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     };
     let daily = FuturesEventPriceKind::DailySettlement;
     let source = make("100.01", daily, false, false);
-    let first = owner.record_futures_event_price(key('a'), source.clone()).await.unwrap();
+    let first = owner
+        .record_futures_event_price(key('a'), source.clone())
+        .await
+        .unwrap();
     assert!(!first.replayed);
-    let replay = owner.record_futures_event_price(key('b'), make("100.010", daily, false, true)).await.unwrap();
+    let replay = owner
+        .record_futures_event_price(key('b'), make("100.010", daily, false, true))
+        .await
+        .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.price, first.price);
     assert_eq!(replay.raw_sha256, first.raw_sha256);
     assert!(matches!(
-        owner.record_futures_event_price(key('a'), make("100.02", daily, false, false)).await,
-        Err(StoreError::Invalid("IMMUTABLE_FUTURES_EVENT_PRICE_CONFLICT"))
+        owner
+            .record_futures_event_price(key('a'), make("100.02", daily, false, false))
+            .await,
+        Err(StoreError::Invalid(
+            "IMMUTABLE_FUTURES_EVENT_PRICE_CONFLICT"
+        ))
     ));
     let mut false_price = source.clone();
     false_price.price = Decimal::ONE;
     assert!(matches!(
-        owner.record_futures_event_price(key('a'), false_price).await,
+        owner
+            .record_futures_event_price(key('a'), false_price)
+            .await,
         Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_CONFLICT"))
     ));
     let mut wrong_time = source.clone();
     wrong_time.event_at_ms = 201;
-    assert!(owner.record_futures_event_price(key('a'), wrong_time).await.is_err());
+    assert!(
+        owner
+            .record_futures_event_price(key('a'), wrong_time)
+            .await
+            .is_err()
+    );
     let mut wrong_delivery = source.clone();
     wrong_delivery.transport_send_invocations = 2;
-    assert!(owner.record_futures_event_price(key('a'), wrong_delivery).await.is_err());
-    assert!(owner.record_futures_event_price(key('f'), source.clone()).await.is_err());
+    assert!(
+        owner
+            .record_futures_event_price(key('a'), wrong_delivery)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .record_futures_event_price(key('f'), source.clone())
+            .await
+            .is_err()
+    );
     // Separate public facts: neither environment nor event kind is silently
     // collapsed into the original settlement event.
     for other in [
         make("101", daily, true, false),
         make("102", FuturesEventPriceKind::Delivery, false, false),
     ] {
-        assert!(!owner.record_futures_event_price(key('a'), other).await.unwrap().replayed);
+        assert!(
+            !owner
+                .record_futures_event_price(key('a'), other)
+                .await
+                .unwrap()
+                .replayed
+        );
     }
     close(owner).await;
-    let reopened = UnifiedFinanceHandle::open_native(root, INSTALLATION.into()).await.unwrap();
-    let replay = reopened.record_futures_event_price(key('a'), source).await.unwrap();
+    let reopened = UnifiedFinanceHandle::open_native(root, INSTALLATION.into())
+        .await
+        .unwrap();
+    let replay = reopened
+        .record_futures_event_price(key('a'), source)
+        .await
+        .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.raw_sha256, first.raw_sha256);
-    let counts = reopened.submit(|db| {
-        Ok((
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_event_prices", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))?,
-        ))
-    }).await.unwrap();
+    let counts = reopened
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_event_prices", [], |r| {
+                    r.get(0)
+                })?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| r.get(0))?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))?,
+            ))
+        })
+        .await
+        .unwrap();
     assert_eq!(counts, (3, 0, 0, 0, 0));
     close(reopened).await;
 }

@@ -118,7 +118,9 @@ impl FuturesEventPriceSource {
         }
         let mut matched = false;
         for group in response.data {
-            let at = group.ts.parse::<i64>()
+            let at = group
+                .ts
+                .parse::<i64>()
                 .ok()
                 .filter(|at| *at > 0 && *at <= self.event_at_ms)
                 .ok_or(StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
@@ -127,11 +129,9 @@ impl FuturesEventPriceSource {
             }
             for detail in group.details {
                 let (id, price, valid_kind) = match self.kind {
-                    FuturesEventPriceKind::DailySettlement => (
-                        detail.settlement_id,
-                        detail.settlement_price,
-                        true,
-                    ),
+                    FuturesEventPriceKind::DailySettlement => {
+                        (detail.settlement_id, detail.settlement_price, true)
+                    }
                     FuturesEventPriceKind::Delivery => (
                         detail.delivery_id,
                         detail.delivery_price,
@@ -141,8 +141,12 @@ impl FuturesEventPriceSource {
                 if id.as_deref() != Some(self.instrument_id.as_str()) {
                     continue;
                 }
-                if matched || !valid_kind
-                    || price.as_deref().and_then(|p| Decimal::from_str_exact(p).ok()) != Some(self.price)
+                if matched
+                    || !valid_kind
+                    || price
+                        .as_deref()
+                        .and_then(|p| Decimal::from_str_exact(p).ok())
+                        != Some(self.price)
                 {
                     return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_CONFLICT"));
                 }
@@ -178,16 +182,27 @@ impl AccountStore {
         let kind = source.kind.wire();
         let demo = i64::from(source.demo);
         let price = source.price.normalize().to_string();
-        let existing: Option<(String, String)> = tx.query_row(
-            "SELECT price,raw_sha256 FROM futures_event_prices
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT price,raw_sha256 FROM futures_event_prices
              WHERE installation_id=?1 AND region=?2 AND demo=?3 AND instrument_id=?4
              AND kind=?5 AND event_at_ms=?6",
-            rusqlite::params![installation, region, demo, source.instrument_id, kind, source.event_at_ms],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?;
+                rusqlite::params![
+                    installation,
+                    region,
+                    demo,
+                    source.instrument_id,
+                    kind,
+                    source.event_at_ms
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         if let Some((original_price, raw_sha256)) = existing {
             if original_price != price {
-                return Err(StoreError::Invalid("IMMUTABLE_FUTURES_EVENT_PRICE_CONFLICT"));
+                return Err(StoreError::Invalid(
+                    "IMMUTABLE_FUTURES_EVENT_PRICE_CONFLICT",
+                ));
             }
             // A later history page may contain different surrounding rows.
             // Retain the original bytes/digest when the exact fact agrees.
@@ -200,8 +215,18 @@ impl AccountStore {
         let raw_sha256 = format!("{:x}", Sha256::digest(&source.raw_response));
         tx.execute(
             "INSERT INTO futures_event_prices VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            rusqlite::params![installation, region, demo, source.instrument_id,
-                kind, source.event_at_ms, price, raw_sha256, source.raw_response, source.http_status],
+            rusqlite::params![
+                installation,
+                region,
+                demo,
+                source.instrument_id,
+                kind,
+                source.event_at_ms,
+                price,
+                raw_sha256,
+                source.raw_response,
+                source.http_status
+            ],
         )?;
         Ok(FuturesEventPriceReceipt {
             price: source.price.normalize(),

@@ -215,14 +215,23 @@ fn risk_book_contract_new_installation_rejects_bad_request_without_schema_side_e
 // creation receipt. No new runtime path can create a v8 installation.
 fn original_v8(db: &mut Connection) -> FinanceInstallationReceipt {
     let r = request();
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
     tx.execute_batch(DOMAIN_SCHEMA).unwrap();
     tx.execute_batch(INSTALLATION_SCHEMA).unwrap();
-    tx.pragma_update(None, "application_id", FINANCE_APPLICATION_ID).unwrap();
+    tx.pragma_update(None, "application_id", FINANCE_APPLICATION_ID)
+        .unwrap();
     tx.execute(
         "INSERT INTO finance_installation VALUES(1,?1,?2,?3,?4,1,8)",
-        params![r.installation_id, r.initialize_request_id, r.request_sha256().unwrap(), r.source_tree],
-    ).unwrap();
+        params![
+            r.installation_id,
+            r.initialize_request_id,
+            r.request_sha256().unwrap(),
+            r.source_tree
+        ],
+    )
+    .unwrap();
     tx.execute("INSERT INTO account_meta VALUES(1,'okx:real:test','installation_test',2,1,'verified-source','connect_0001','release')", []).unwrap();
     tx.execute("INSERT INTO bills VALUES('installation_test','okx:real:test','old-bill','34:355',2,'1','USDT','bill:old-bill')", []).unwrap();
     let original = AccountStore::inspect_finance_schema(&tx, "installation_test", 8).unwrap();
@@ -244,15 +253,33 @@ fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
     assert_eq!(current.schema_version, original.schema_version);
     assert_eq!(current.request_sha256, original.request_sha256);
     assert_eq!(current.created_at_ms, original.created_at_ms);
-    assert_eq!(db.query_row::<String, _, _>("SELECT amount FROM bills WHERE bill_id='old-bill'", [], |r| r.get(0)).unwrap(), "1");
+    assert_eq!(
+        db.query_row::<String, _, _>(
+            "SELECT amount FROM bills WHERE bill_id='old-bill'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "1"
+    );
     for table in ["futures_bill_sources", "futures_event_prices"] {
-        assert_eq!(db.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap(), 0);
+        assert_eq!(
+            db.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
     }
-    assert!(AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).is_err());
+    assert!(
+        AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified)
+            .is_err()
+    );
     drop(db);
     let reopened = Connection::open(&path).unwrap();
     reopened.pragma_update(None, "foreign_keys", "ON").unwrap();
-    assert_eq!(AccountStore::inspect_finance_installation(&reopened, "installation_test").unwrap(), current);
+    assert_eq!(
+        AccountStore::inspect_finance_installation(&reopened, "installation_test").unwrap(),
+        current
+    );
     drop(reopened);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -262,18 +289,47 @@ fn interrupted_upgrade_and_unknown_schema_never_change_original_data() {
     let (path, mut db) = database();
     let original = original_v8(&mut db);
     {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         tx.execute_batch(V9_SCHEMA).unwrap();
         // An uncommitted DDL transaction is dropped before publication.
         assert_eq!(schema_digest(&tx).unwrap(), EXPECTED_SCHEMA_SHA256);
     }
-    assert_eq!(AccountStore::inspect_finance_upgrade_source(&db, "installation_test").unwrap(), original);
-    db.execute("CREATE TABLE unknown_state(value TEXT)", []).unwrap();
+    assert_eq!(
+        AccountStore::inspect_finance_upgrade_source(&db, "installation_test").unwrap(),
+        original
+    );
+    db.execute("CREATE TABLE unknown_state(value TEXT)", [])
+        .unwrap();
     assert!(AccountStore::inspect_finance_upgrade_source(&db, "installation_test").is_err());
-    assert!(AccountStore::migrate_finance_installation(&mut db, "installation_test", &original).is_err());
-    assert_eq!(db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 8);
-    assert_eq!(db.query_row::<String, _, _>("SELECT amount FROM bills WHERE bill_id='old-bill'", [], |r| r.get(0)).unwrap(), "1");
-    assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM sqlite_master WHERE name='futures_bill_sources'", [], |r| r.get(0)).unwrap(), 0);
+    assert!(
+        AccountStore::migrate_finance_installation(&mut db, "installation_test", &original)
+            .is_err()
+    );
+    assert_eq!(
+        db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        db.query_row::<String, _, _>(
+            "SELECT amount FROM bills WHERE bill_id='old-bill'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        db.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='futures_bill_sources'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        0
+    );
     drop(db);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -309,15 +365,22 @@ async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
         .unwrap()
         .unwrap();
 
-    let reopened = Connection::open_with_flags(&native_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let reopened =
+        Connection::open_with_flags(&native_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     reopened.pragma_update(None, "foreign_keys", "ON").unwrap();
     assert_eq!(
         AccountStore::inspect_finance_installation(&reopened, "installation_test").unwrap(),
         current
     );
     assert_eq!(
-        reopened.query_row::<String, _, _>("SELECT amount FROM bills WHERE bill_id='old-bill'", [], |r| r.get(0)).unwrap(),
+        reopened
+            .query_row::<String, _, _>(
+                "SELECT amount FROM bills WHERE bill_id='old-bill'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
         "1"
     );
     drop(reopened);
