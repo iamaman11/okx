@@ -397,8 +397,7 @@ mod tests {
             reported_pnl: Decimal::from(-660),
             ..delivery
         };
-        let short_projection =
-            project_linear_futures_lifecycle(&lots, &short_delivery).unwrap();
+        let short_projection = project_linear_futures_lifecycle(&lots, &short_delivery).unwrap();
         assert_eq!(short_projection.len(), 1);
         assert_eq!(short_projection[0].lot_id, "short");
         assert_eq!(short_projection[0].settled_pnl, Decimal::from(-660));

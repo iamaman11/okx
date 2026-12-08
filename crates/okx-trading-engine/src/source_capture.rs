@@ -645,10 +645,7 @@ fn verify_lifecycle_bill_product(row: &AccountBill) -> StoreResult<()> {
     {
         return Err(StoreError::Invalid("LIFECYCLE_BILL_PRODUCT_UNVERIFIED"));
     }
-    if row.bill_sub_type == "355"
-        && !row.margin_mode.is_empty()
-        && row.margin_mode != "cross"
-    {
+    if row.bill_sub_type == "355" && !row.margin_mode.is_empty() && row.margin_mode != "cross" {
         return Err(StoreError::Invalid("SETTLEMENT_MARGIN_MODE_CONFLICT"));
     }
     Ok(())
