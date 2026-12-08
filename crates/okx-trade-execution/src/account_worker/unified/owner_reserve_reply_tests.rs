@@ -840,7 +840,10 @@ async fn risk_book_contract_campaign_add_strategy_preserves_original_held_reserv
                 .collect(),
         }],
     };
-    let applied = owner.apply_campaign_policy(deadline(), policy).await.unwrap();
+    let applied = owner
+        .apply_campaign_policy(deadline(), policy)
+        .await
+        .unwrap();
     assert_eq!(applied.policy_revision, 2);
     assert_eq!(applied.book_sequence, sequence);
     assert_durable(&owner, &receipt, false).await;
