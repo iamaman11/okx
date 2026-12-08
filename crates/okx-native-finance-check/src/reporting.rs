@@ -62,6 +62,8 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs",
         "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_execute_safety_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs",
     ];
     FILES.iter().copied().find(|file| *file == path)
 }
