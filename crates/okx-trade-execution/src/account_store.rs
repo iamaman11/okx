@@ -56,8 +56,8 @@ pub use captured_fills::{CapturedFill, CapturedFillPage, FuturesFillSource};
 #[path = "account_captured_bills.rs"]
 mod captured_bills;
 pub use captured_bills::{
-    CapturedBill, CapturedBillPage, FuturesBillSource, FuturesLifecycleCandidate,
-    captured_bill_pnl, captured_bill_residual_component,
+    CapturedBill, CapturedBillPage, FuturesBillSource, FuturesLifecycleAddress,
+    FuturesLifecycleCandidate, captured_bill_pnl, captured_bill_residual_component,
 };
 
 #[path = "account_futures_prices.rs"]

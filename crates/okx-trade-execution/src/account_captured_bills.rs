@@ -1,5 +1,6 @@
 //! Parsed bill facts; classifications and ownership stay with the SQL owner.
 use super::*;
+use super::captured_fills::FuturesHistoryAnchor;
 #[derive(Debug, Clone)]
 pub struct CapturedBill {
     pub bill_id: String,
@@ -112,6 +113,13 @@ pub struct FuturesLifecycleCandidate {
     pub event: crate::finance::LinearFuturesLifecycle,
     pub price_source: FuturesEventPriceReceipt,
     pub projection: crate::finance::FuturesLifecycleProjection,
+}
+
+/// Address of an original lifecycle bill and its independent public event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleAddress {
+    pub bill_id: String,
+    pub event_at_ms: i64,
 }
 
 struct FuturesLifecycleBill {
@@ -253,6 +261,66 @@ impl AccountStore {
         side: crate::finance::FuturesPositionSide,
         event_at_ms: i64,
     ) -> StoreResult<FuturesLifecycleCandidate> {
+        Self::futures_lifecycle_step_sql(
+            db,
+            (installation, account),
+            region,
+            &FuturesLifecycleAddress {
+                bill_id: bill_id.into(),
+                event_at_ms,
+            },
+            side,
+            None,
+        )
+        .map(|(candidate, _)| candidate)
+    }
+
+    /// All reset anchors are derived from the previous calculation, never
+    /// accepted as externally supplied lots or written as durable authority.
+    pub(crate) fn futures_lifecycle_sequence_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        region: FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: &[FuturesLifecycleAddress],
+    ) -> StoreResult<Vec<FuturesLifecycleCandidate>> {
+        if events.is_empty() {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"));
+        }
+        let mut results: Vec<FuturesLifecycleCandidate> = Vec::with_capacity(events.len());
+        let mut anchor = None;
+        for address in events {
+            if let Some(previous) = results.last()
+                && (previous.event.kind == crate::finance::FuturesLifecycleKind::Delivery
+                    || previous.bill_posted_at_ms >= address.event_at_ms
+                    || previous.bill_id == address.bill_id)
+            {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+            }
+            let (candidate, next) =
+                Self::futures_lifecycle_step_sql(db, scope, region, address, side, anchor.as_ref())?;
+            if results
+                .last()
+                .is_some_and(|previous| previous.event.instrument_id != candidate.event.instrument_id)
+            {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+            }
+            results.push(candidate);
+            anchor = Some(next);
+        }
+        Ok(results)
+    }
+
+    fn futures_lifecycle_step_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        region: FuturesSourceRegion,
+        address: &FuturesLifecycleAddress,
+        side: crate::finance::FuturesPositionSide,
+        reset: Option<&FuturesHistoryAnchor>,
+    ) -> StoreResult<(FuturesLifecycleCandidate, FuturesHistoryAnchor)> {
+        let bill_id = address.bill_id.as_str();
+        let event_at_ms = address.event_at_ms;
         use crate::finance::{
             FuturesLifecycleKind, FuturesPositionSide, LinearFuturesLifecycle,
             project_linear_futures_lifecycle, replay_linear_futures_basis,
@@ -323,13 +391,13 @@ impl AccountStore {
         if ambiguous {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_AMBIGUOUS"));
         }
-        let history = Self::futures_basis_history_candidate_sql(
+        let history = Self::futures_basis_history_window_sql(
             db,
-            installation,
-            account,
+            (installation, account),
             &bill.instrument,
             side,
             event_at_ms,
+            reset,
         )?;
         let replay = replay_linear_futures_basis(&history)?;
         // Daily settlement bills carry no long/short identity. A two-sided
@@ -339,13 +407,19 @@ impl AccountStore {
                 FuturesPositionSide::Long => FuturesPositionSide::Short,
                 FuturesPositionSide::Short => FuturesPositionSide::Long,
             };
-            let other = Self::futures_basis_history_candidate_sql(
+            let other_reset = reset.map(|r| FuturesHistoryAnchor {
+                at_ms: r.at_ms,
+                previous_bill_id: r.previous_bill_id.clone(),
+                contract_value: r.contract_value,
+                lots: Vec::new(),
+            });
+            let other = Self::futures_basis_history_window_sql(
                 db,
-                installation,
-                account,
+                (installation, account),
                 &bill.instrument,
                 other_side,
                 event_at_ms,
+                other_reset.as_ref(),
             )?;
             if replay_linear_futures_basis(&other)?.contracts != Decimal::ZERO {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SIDE_AMBIGUOUS"));
@@ -368,13 +442,36 @@ impl AccountStore {
             reported_pnl,
         };
         let projection = project_linear_futures_lifecycle(&replay.lots, &event, &replay.basis)?;
-        Ok(FuturesLifecycleCandidate {
-            bill_id: bill_id.into(),
-            bill_posted_at_ms: bill.posted_at,
-            event,
-            price_source,
-            projection,
-        })
+        // E6 already reconciled the entire side. Preserve original lot IDs,
+        // owners and opening times; only the proven daily reset cost changes.
+        let lots = if event.kind == FuturesLifecycleKind::DailySettlement {
+            replay
+                .lots
+                .into_iter()
+                .map(|mut lot| {
+                    lot.unit_cost = event.settlement_price;
+                    lot
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let next = FuturesHistoryAnchor {
+            at_ms: event_at_ms,
+            previous_bill_id: Some(bill_id.into()),
+            contract_value: Some(history.contract_value),
+            lots,
+        };
+        Ok((
+            FuturesLifecycleCandidate {
+                bill_id: bill_id.into(),
+                bill_posted_at_ms: bill.posted_at,
+                event,
+                price_source,
+                projection,
+            },
+            next,
+        ))
     }
 
     pub fn ingest_captured_bills(

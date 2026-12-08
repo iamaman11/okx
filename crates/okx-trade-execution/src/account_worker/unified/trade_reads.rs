@@ -170,4 +170,30 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Replay successive lifecycle events from the original account opening.
+    /// No externally supplied reset anchor and no financial writes.
+    pub async fn futures_lifecycle_sequence_candidate(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: Vec<crate::FuturesLifecycleAddress>,
+        deadline: Instant,
+    ) -> StoreResult<Vec<crate::FuturesLifecycleCandidate>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::futures_lifecycle_sequence_sql(
+                &tx,
+                (&installation, &account),
+                region,
+                side,
+                &events,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
 }

@@ -26,6 +26,13 @@ pub struct CapturedFillPage {
     pub cursor: SourceCursor,
     pub rows: Vec<CapturedFill>,
 }
+pub(super) struct FuturesHistoryAnchor {
+    pub at_ms: i64,
+    pub previous_bill_id: Option<String>,
+    pub contract_value: Option<Decimal>,
+    pub lots: Vec<crate::finance::PositionLot>,
+}
+
 impl AccountStore {
     /// Retain the source identity and original fields only after the original
     /// page has succeeded. The outer command savepoint rolls back both the
@@ -255,15 +262,40 @@ impl AccountStore {
         side: crate::finance::FuturesPositionSide,
         event_at_ms: i64,
     ) -> StoreResult<crate::finance::FuturesBasisHistory> {
+        Self::futures_basis_history_window_sql(
+            db,
+            (installation, account),
+            instrument,
+            side,
+            event_at_ms,
+            None,
+        )
+    }
+
+    /// The only non-opening anchor is an internal result from the immediately
+    /// preceding lifecycle calculation in this same SQL snapshot.
+    pub(super) fn futures_basis_history_window_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        instrument: &str,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+        reset: Option<&FuturesHistoryAnchor>,
+    ) -> StoreResult<crate::finance::FuturesBasisHistory> {
         let state = Self::source_capture_state_sql(db, Some((installation, account)))?;
-        let anchor = state.initialized_at;
+        let anchor = reset.map_or(state.initialized_at, |r| r.at_ms);
+        let previous_bill = reset.and_then(|r| r.previous_bill_id.as_deref());
+        if anchor < state.initialized_at || anchor >= event_at_ms {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_WINDOW_INVALID"));
+        }
         let frontier = futures_history_frontier(&state, event_at_ms)?;
         let prior_lifecycle: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM futures_bill_sources s
              JOIN bills b USING(installation_id,account_key,bill_id)
              WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
-             AND b.kind IN ('34:355','3:112','3:113') AND b.time<?4)",
-            params![installation, account, instrument, event_at_ms],
+             AND b.kind IN ('34:355','3:112','3:113') AND b.time>=?4 AND b.time<?5
+             AND (?6 IS NULL OR b.bill_id<>?6))",
+            params![installation, account, instrument, anchor, event_at_ms, previous_bill],
             |r| r.get(0),
         )?;
         if prior_lifecycle {
@@ -282,7 +314,7 @@ impl AccountStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let mut fills = Vec::new();
-        let mut value = None;
+        let mut value = reset.and_then(|r| r.contract_value);
         let mut linked_bills = std::collections::BTreeSet::new();
         for id in ids {
             let (fill, contract_value) =
@@ -320,10 +352,10 @@ impl AccountStore {
                  LEFT JOIN futures_bill_sources s USING(installation_id,account_key,bill_id)
                  WHERE b.installation_id=?1 AND b.account_key=?2
                  AND (o.instrument_id=?3 OR s.instrument_id=?3)
-                 AND b.time>=?4 AND b.time<?5",
+                 AND b.time>=?4 AND b.time<?5 AND (?6 IS NULL OR b.bill_id<>?6)",
             )?
             .query_map(
-                params![installation, account, instrument, anchor, event_at_ms],
+                params![installation, account, instrument, anchor, event_at_ms, previous_bill],
                 |r| r.get::<_, String>(0),
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -337,7 +369,7 @@ impl AccountStore {
                 "FUTURES_HISTORY_CONTRACT_VALUE_UNPROVEN",
             ))?,
             anchor_at_ms: anchor,
-            anchor_lots: Vec::new(),
+            anchor_lots: reset.map_or_else(Vec::new, |r| r.lots.clone()),
             event_at_ms,
             fills,
         })
