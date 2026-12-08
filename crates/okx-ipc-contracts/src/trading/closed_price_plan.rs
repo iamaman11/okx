@@ -17,15 +17,25 @@ pub enum ClosedPriceStep {
     And { left: usize, right: usize },
     Or { left: usize, right: usize },
     Not { input: usize },
+    Return { input: usize, bars: usize },
+    GreaterBps { input: usize, threshold_bps: i32 },
+    LessBps { input: usize, threshold_bps: i32 },
+    RisingEdge { input: usize },
+    FallingEdge { input: usize },
 }
 
 impl ClosedPriceStep {
     fn inputs(self) -> [Option<usize>; 2] {
         match self {
             Self::Close {} => [None, None],
-            Self::Lag { input, .. } | Self::RollingMean { input, .. } | Self::Not { input } => {
-                [Some(input), None]
-            }
+            Self::Lag { input, .. }
+            | Self::RollingMean { input, .. }
+            | Self::Not { input }
+            | Self::Return { input, .. }
+            | Self::GreaterBps { input, .. }
+            | Self::LessBps { input, .. }
+            | Self::RisingEdge { input }
+            | Self::FallingEdge { input } => [Some(input), None],
             Self::Greater { left, right }
             | Self::Less { left, right }
             | Self::And { left, right }
@@ -62,6 +72,7 @@ pub struct ClosedPricePlanV1 {
 enum Unit {
     // All prices refer to the SAME instrument and closed-bar timeframe.
     Price,
+    Ratio,
     Predicate,
 }
 
@@ -76,8 +87,14 @@ impl ClosedPricePlanV1 {
         }
         let mut types: Vec<(Unit, usize)> = Vec::with_capacity(self.steps.len());
         for &step in &self.steps {
+            let source = |index: usize| {
+                types
+                    .get(index)
+                    .copied()
+                    .ok_or("STRATEGY_PLAN_FORWARD_REFERENCE")
+            };
             let history = |index: usize, expected: Unit| {
-                let (unit, bars) = *types.get(index).ok_or("STRATEGY_PLAN_FORWARD_REFERENCE")?;
+                let (unit, bars) = source(index)?;
                 if unit != expected {
                     return Err("STRATEGY_PLAN_UNIT_MISMATCH");
                 }
@@ -89,16 +106,37 @@ impl ClosedPricePlanV1 {
                     if !(1..MAX_PLAN_HISTORY).contains(&bars) {
                         return Err("STRATEGY_PLAN_PERIOD_INVALID");
                     }
-                    (Price, history(input, Price)? + bars)
+                    let (unit, prior) = source(input)?;
+                    (unit, prior + bars)
+                }
+                Return { input, bars } => {
+                    if !(1..MAX_PLAN_HISTORY).contains(&bars) {
+                        return Err("STRATEGY_PLAN_PERIOD_INVALID");
+                    }
+                    (Ratio, history(input, Price)? + bars)
+                }
+                GreaterBps { input, .. } | LessBps { input, .. } => {
+                    (Predicate, history(input, Ratio)?)
+                }
+                RisingEdge { input } | FallingEdge { input } => {
+                    (Predicate, history(input, Predicate)? + 1)
                 }
                 RollingMean { input, period } => {
                     if !(1..=MAX_PLAN_HISTORY).contains(&period) {
                         return Err("STRATEGY_PLAN_PERIOD_INVALID");
                     }
-                    (Price, history(input, Price)? + period - 1)
+                    let (unit, prior) = source(input)?;
+                    if unit == Predicate {
+                        return Err("STRATEGY_PLAN_UNIT_MISMATCH");
+                    }
+                    (unit, prior + period - 1)
                 }
                 Greater { left, right } | Less { left, right } => {
-                    (Predicate, history(left, Price)?.max(history(right, Price)?))
+                    let (unit, prior) = source(left)?;
+                    if unit == Predicate {
+                        return Err("STRATEGY_PLAN_UNIT_MISMATCH");
+                    }
+                    (Predicate, prior.max(history(right, unit)?))
                 }
                 And { left, right } | Or { left, right } => (
                     Predicate,
@@ -178,6 +216,35 @@ mod tests {
         let mut bad = plan;
         bad.steps.push(ClosedPriceStep::Close {});
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNUSED_STEP"));
+    }
+
+    #[test]
+    fn return_threshold_and_event_preserve_units_and_accumulated_history() {
+        let plan: ClosedPricePlanV1 = serde_json::from_value(json!({
+            "steps":[
+                {"op":"close"},
+                {"op":"return","input":0,"bars":6},
+                {"op":"rolling_mean","input":1,"period":3},
+                {"op":"less_bps","input":2,"threshold_bps":-300},
+                {"op":"rising_edge","input":3},
+                {"op":"lag","input":4,"bars":2}
+            ],
+            "decision":{"condition":5,"when_true":"long","when_false":"hold"}
+        }))
+        .unwrap();
+        assert_eq!(plan.required_history(), Ok(12));
+        let mut bad = plan.clone();
+        bad.steps[3] = ClosedPriceStep::LessBps {
+            input: 0,
+            threshold_bps: -300,
+        };
+        assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNIT_MISMATCH"));
+        let mut bad = plan.clone();
+        bad.steps[2] = ClosedPriceStep::Greater { left: 0, right: 1 };
+        assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNIT_MISMATCH"));
+        let mut bad = plan;
+        bad.steps[4] = ClosedPriceStep::FallingEdge { input: 1 };
+        assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNIT_MISMATCH"));
     }
 
     #[test]

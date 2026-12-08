@@ -509,7 +509,8 @@
                           "properties": {
                             "op": {
                               "enum": [
-                                "lag"
+                                "lag",
+                                "return"
                               ]
                             },
                             "input": {
@@ -590,7 +591,9 @@
                           "properties": {
                             "op": {
                               "enum": [
-                                "not"
+                                "not",
+                                "rising_edge",
+                                "falling_edge"
                               ]
                             },
                             "input": {
@@ -602,6 +605,33 @@
                           "required": [
                             "op",
                             "input"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "greater_bps",
+                                "less_bps"
+                              ]
+                            },
+                            "input": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "threshold_bps": {
+                              "type": "integer",
+                              "minimum": -2147483648,
+                              "maximum": 2147483647
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "input",
+                            "threshold_bps"
                           ],
                           "additionalProperties": false
                         }

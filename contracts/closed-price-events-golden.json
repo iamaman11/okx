@@ -1,0 +1,103 @@
+{
+  "research": {
+    "version": "okx.market.composition/v1",
+    "steps": [
+      {
+        "id": "change",
+        "op": "returns_series",
+        "input": "close"
+      },
+      {
+        "id": "below",
+        "op": "less_than",
+        "input": "change",
+        "threshold": -0.03
+      },
+      {
+        "id": "above",
+        "op": "greater_than",
+        "input": "change",
+        "threshold": 0.03
+      },
+      {
+        "id": "rising",
+        "op": "rising_edge",
+        "input": "below"
+      },
+      {
+        "id": "falling",
+        "op": "falling_edge",
+        "input": "below"
+      }
+    ],
+    "result_steps": [
+      "change",
+      "below",
+      "above",
+      "rising",
+      "falling"
+    ]
+  },
+  "cases": [
+    {
+      "close": [
+        128,
+        128,
+        120
+      ],
+      "change": -0.0625,
+      "below": true,
+      "above": false,
+      "rising": true,
+      "falling": false
+    },
+    {
+      "close": [
+        128,
+        120,
+        112
+      ],
+      "change": -0.06666666666666667,
+      "below": true,
+      "above": false,
+      "rising": false,
+      "falling": false
+    },
+    {
+      "close": [
+        128,
+        120,
+        120
+      ],
+      "change": 0,
+      "below": false,
+      "above": false,
+      "rising": false,
+      "falling": true
+    },
+    {
+      "close": [
+        128,
+        128,
+        136
+      ],
+      "change": 0.0625,
+      "below": false,
+      "above": true,
+      "rising": false,
+      "falling": false
+    },
+    {
+      "close": [
+        128,
+        128,
+        128
+      ],
+      "change": 0,
+      "below": false,
+      "above": false,
+      "rising": false,
+      "falling": false
+    }
+  ]
+}
