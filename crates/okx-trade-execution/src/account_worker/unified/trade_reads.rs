@@ -180,7 +180,7 @@ impl UnifiedFinanceHandle {
         side: crate::finance::FuturesPositionSide,
         events: Vec<crate::FuturesLifecycleAddress>,
         deadline: Instant,
-    ) -> StoreResult<Vec<crate::FuturesLifecycleCandidate>> {
+    ) -> StoreResult<crate::FuturesLifecycleBatch> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;

@@ -138,6 +138,61 @@ pub struct FuturesLifecycleCandidate {
     pub projected_fill_ids: Vec<String>,
 }
 
+/// A single, deterministic candidate batch for the existing financial owner.
+/// Intermediate daily costs remain in events for audit; only final lot state
+/// is carried to the prospective atomic write. This is not a write receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleBatch {
+    pub events: Vec<FuturesLifecycleCandidate>,
+    pub projected_lots: Vec<StoredLot>,
+    pub projected_fill_ids: Vec<String>,
+    pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
+}
+
+impl FuturesLifecycleBatch {
+    fn from_events(events: Vec<FuturesLifecycleCandidate>) -> StoreResult<Self> {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut lots = BTreeMap::<String, StoredLot>::new();
+        let mut fills = BTreeSet::new();
+        let mut allocations = BTreeMap::new();
+        let invalid = StoreError::Invalid("FUTURES_LIFECYCLE_BATCH_CONFLICT");
+        for event in &events {
+            for lot in &event.projected_lots {
+                if let Some(previous) = lots.get(&lot.lot_id)
+                    && (previous.instance_id != lot.instance_id
+                        || previous.intent_id != lot.intent_id
+                        || previous.fill_id != lot.fill_id
+                        || previous.instrument_id != lot.instrument_id
+                        || previous.side != lot.side
+                        || previous.opened_at != lot.opened_at
+                        || lot.remaining_qty > previous.remaining_qty)
+                {
+                    return Err(invalid);
+                }
+                lots.insert(lot.lot_id.clone(), lot.clone());
+            }
+            for fill_id in &event.projected_fill_ids {
+                if fill_id.is_empty() || !fills.insert(fill_id.clone()) {
+                    return Err(invalid);
+                }
+            }
+            for allocation in &event.strategy_attribution {
+                let key = (allocation.bill_id.clone(), allocation.instance_id.clone());
+                if allocations.insert(key, allocation.clone()).is_some() {
+                    return Err(invalid);
+                }
+            }
+        }
+        Ok(Self {
+            events,
+            projected_lots: lots.into_values().collect(),
+            projected_fill_ids: fills.into_iter().collect(),
+            strategy_attribution: allocations.into_values().collect(),
+        })
+    }
+}
+
 /// Address of an original lifecycle bill and its independent public event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuturesLifecycleAddress {
@@ -320,7 +375,7 @@ impl AccountStore {
         region: FuturesSourceRegion,
         side: crate::finance::FuturesPositionSide,
         events: &[FuturesLifecycleAddress],
-    ) -> StoreResult<Vec<FuturesLifecycleCandidate>> {
+    ) -> StoreResult<FuturesLifecycleBatch> {
         if events.is_empty() {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"));
         }
@@ -350,7 +405,7 @@ impl AccountStore {
             results.push(candidate);
             anchor = Some(next);
         }
-        Ok(results)
+        FuturesLifecycleBatch::from_events(results)
     }
 
     fn futures_lifecycle_step_sql(
@@ -470,6 +525,11 @@ impl AccountStore {
             )?;
             if replay_linear_futures_basis(&other)?.contracts != Decimal::ZERO {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SIDE_AMBIGUOUS"));
+            }
+            if !other.fills.is_empty() {
+                return Err(StoreError::Invalid(
+                    "FUTURES_LIFECYCLE_OPPOSITE_HISTORY_UNPROJECTED",
+                ));
             }
         }
         if replay.contracts != contracts {
