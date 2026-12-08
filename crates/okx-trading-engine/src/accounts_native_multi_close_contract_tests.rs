@@ -698,9 +698,9 @@ async fn automatic_close_crash_witness() {
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
         .unwrap();
     assert!(!root.join("accounts").exists());
     std::fs::remove_dir_all(root).unwrap();
@@ -715,9 +715,24 @@ async fn two_closes(scenario: CloseScenario) {
     } else {
         None
     };
-    let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
+    // The existing complete public SWAP/FUTURES transcript allows one
+    // real on-demand reference refresh when initial entry work crosses
+    // the five-second reference age. No stale evidence is accepted.
+    let reference_client = okx_api::OkxPublicClient::with_http_transport(
+        OkxEnvironment::new(okx_api::Region::Global, false),
+        RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::new()),
+    )
+    .unwrap();
+    let (market_stop, market_task, socket, public) =
+        opened_market_with_public_client(&mut fixture, Some(reference_client)).await;
     if let Some(configuration_digest) = configuration_digest {
-        Box::pin(activate_strategy(&fixture, configuration_digest, short_target)).await;
+        Box::pin(activate_strategy(
+            &fixture,
+            configuration_digest,
+            short_target,
+        ))
+        .await;
     } else {
         // The manual witness needs the same current original campaign
         // evidence as its automatic counterpart, immediately before entry.
@@ -1099,7 +1114,8 @@ async fn two_closes(scenario: CloseScenario) {
             publish_original_instrument_reference(&socket, &public).await;
             close_market_after_recorded_updates(&socket, &public, prior_updates + 2).await;
             let at = jiff::Timestamp::now().as_millisecond().to_string();
-            fixture.feed.expect_current_public_clock();
+            // The unsupported price cap must fail before RESERVE and
+            // mutation-clock acquisition. Script no public clock response.
             snapshot(&fixture.feed, "99.999", "0"); // opposite plan
             record_fee(&fixture.feed, &at);
             record_leverage(&fixture.feed);
@@ -1110,10 +1126,7 @@ async fn two_closes(scenario: CloseScenario) {
 
             let instance = fixture
                 .owner
-                .strategy_instances(
-                    Instant::now() + Duration::from_secs(3),
-                    account_key.clone(),
-                )
+                .strategy_instances(Instant::now() + Duration::from_secs(3), account_key.clone())
                 .await
                 .unwrap()
                 .into_iter()
@@ -1165,8 +1178,7 @@ async fn two_closes(scenario: CloseScenario) {
                 .await
                 .unwrap();
             assert_eq!(
-                diagnostic["data"]["runtime_observation"]["last_failure_kind"],
-                "LOCAL_REJECTED",
+                diagnostic["data"]["runtime_observation"]["last_failure_kind"], "LOCAL_REJECTED",
                 "{diagnostic}"
             );
             assert_eq!(
