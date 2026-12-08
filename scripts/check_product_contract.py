@@ -139,20 +139,44 @@ def check(root):
             errors.append('strategies.'+action+' missing')
             continue
         parameters=rule['properties'].get('parameters',{})
-        if '$ref' in parameters:
-            prefix='#/$defs/'
-            ref=parameters['$ref']
-            parameters=(catalog['strategies']['inputSchema'].get('$defs',{}).get(ref[len(prefix):],{})
-                        if isinstance(ref,str) and ref.startswith(prefix) else {})
-        params=parameters.get('properties',{})
-        if (parameters.get('type')!='object' or
-            parameters.get('additionalProperties') is not False or
-            parameters.get('required')!=['fast','slow'] or
-            params.get('fast',{}).get('minimum')!=1 or
-            params.get('fast',{}).get('maximum')!=999 or
-            params.get('slow',{}).get('minimum')!=2 or
-            params.get('slow',{}).get('maximum')!=1000):
-            errors.append('strategies.'+action+' does not match Rust StrategyParametersV1 bounds')
+        definitions=catalog['strategies']['inputSchema'].get('$defs',{})
+        def expand(node, seen=()):
+            if isinstance(node,list):
+                return [expand(value,seen) for value in node]
+            if not isinstance(node,dict):
+                return node
+            if '$ref' in node:
+                prefix='#/$defs/'
+                ref=node['$ref']
+                if (set(node)!={'$ref'} or not isinstance(ref,str) or
+                    not ref.startswith(prefix) or ref in seen or
+                    ref[len(prefix):] not in definitions):
+                    return {}
+                return expand(definitions[ref[len(prefix):]],seen+(ref,))
+            return {key:expand(value,seen) for key,value in node.items()}
+        def integer(lo,hi):
+            return {'type':'integer','minimum':lo,'maximum':hi}
+        def enum(*values):
+            return {'enum':list(values)}
+        def strict(properties):
+            return {'type':'object','additionalProperties':False,
+                    'properties':properties,'required':list(properties)}
+        ref=integer(0,31)
+        target=enum('hold','flat','long','short')
+        legacy=strict({'fast':integer(1,999),'slow':integer(2,1000)})
+        steps=[
+            strict({'op':enum('close')}),
+            strict({'op':enum('lag'),'input':ref,'bars':integer(1,999)}),
+            strict({'op':enum('rolling_mean'),'input':ref,'period':integer(1,1000)}),
+            strict({'op':enum('greater','less','and','or'),'left':ref,'right':ref}),
+            strict({'op':enum('not'),'input':ref}),
+        ]
+        plan=strict({
+            'steps':{'type':'array','items':{'oneOf':steps},'minItems':1,'maxItems':32},
+            'decision':strict({'condition':ref,'when_true':target,'when_false':target}),
+        })
+        if expand(parameters)!={'oneOf':[legacy,plan]}:
+            errors.append('strategies.'+action+' must match both strict native parameter contracts')
         if action=='create' and rule['properties'].get('version',{}).get('maximum')!=1:
             errors.append('strategies.create must reject unsupported version > 1')
     start=variant('strategies','start') or {}

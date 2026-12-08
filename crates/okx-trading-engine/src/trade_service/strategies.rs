@@ -554,10 +554,12 @@ impl TradeService {
                         .ok_or(okx_trade_execution::StoreError::Invalid(
                             "STRATEGY_INSTANCE_NOT_FOUND",
                         ))?;
-                    let mut config: StrategyExecutionConfiguration = serde_json::from_str(&i.parameters)
-                        .map_err(|_| {
-                        okx_trade_execution::StoreError::Invalid("STRATEGY_CONFIGURATION_CORRUPT")
-                    })?;
+                    let mut config: StrategyExecutionConfiguration =
+                        serde_json::from_str(&i.parameters).map_err(|_| {
+                            okx_trade_execution::StoreError::Invalid(
+                                "STRATEGY_CONFIGURATION_CORRUPT",
+                            )
+                        })?;
                     config.parameters = StrategyExecutionParameters::parse(parameters).ok_or(
                         okx_trade_execution::StoreError::Invalid("STRATEGY_PARAMETERS_INVALID"),
                     )?;
@@ -652,13 +654,14 @@ impl TradeService {
                                     "STRATEGY_DEFINITION_UNSUPPORTED",
                                 ));
                             }
-                            let config =
-                                serde_json::from_str::<StrategyExecutionConfiguration>(&i.parameters)
-                                    .map_err(|_| {
-                                        okx_trade_execution::StoreError::Invalid(
-                                            "STRATEGY_CONFIGURATION_CORRUPT",
-                                        )
-                                    })?;
+                            let config = serde_json::from_str::<StrategyExecutionConfiguration>(
+                                &i.parameters,
+                            )
+                            .map_err(|_| {
+                                okx_trade_execution::StoreError::Invalid(
+                                    "STRATEGY_CONFIGURATION_CORRUPT",
+                                )
+                            })?;
                             if !config.valid_for(&i.definition_id) {
                                 return Err(okx_trade_execution::StoreError::Invalid(
                                     "STRATEGY_CONFIGURATION_INVALID",

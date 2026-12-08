@@ -412,7 +412,8 @@ impl StrategyParametersV1 {
 }
 mod closed_price_plan;
 pub use closed_price_plan::{
-    CLOSED_PRICE_PLAN_ID, ClosedPriceDecision, ClosedPricePlanV1, ClosedPriceStep, ClosedPriceTarget,
+    CLOSED_PRICE_PLAN_ID, ClosedPriceDecision, ClosedPricePlanV1, ClosedPriceStep,
+    ClosedPriceTarget,
 };
 
 /// The definition ID selects a disjoint parameter contract. Existing
@@ -587,8 +588,8 @@ mod typed_strategy_parameters_tests {
         assert!(plan.valid_for(CLOSED_PRICE_PLAN_ID));
         assert!(!plan.valid_for("ema_cross_v1"));
         assert_eq!(serde_json::to_value(&plan).unwrap(), value);
-        let legacy = StrategyExecutionParameters::parse(&serde_json::json!({"fast":10,"slow":20}))
-            .unwrap();
+        let legacy =
+            StrategyExecutionParameters::parse(&serde_json::json!({"fast":10,"slow":20})).unwrap();
         assert!(legacy.valid_for("ema_cross_v1"));
         assert!(!legacy.valid_for(CLOSED_PRICE_PLAN_ID));
         assert_eq!(

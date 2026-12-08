@@ -23,9 +23,9 @@ impl ClosedPriceStep {
     fn inputs(self) -> [Option<usize>; 2] {
         match self {
             Self::Close => [None, None],
-            Self::Lag { input, .. }
-            | Self::RollingMean { input, .. }
-            | Self::Not { input } => [Some(input), None],
+            Self::Lag { input, .. } | Self::RollingMean { input, .. } | Self::Not { input } => {
+                [Some(input), None]
+            }
             Self::Greater { left, right }
             | Self::Less { left, right }
             | Self::And { left, right }
@@ -97,10 +97,9 @@ impl ClosedPricePlanV1 {
                     }
                     (Price, history(input, Price)? + period - 1)
                 }
-                Greater { left, right } | Less { left, right } => (
-                    Predicate,
-                    history(left, Price)?.max(history(right, Price)?),
-                ),
+                Greater { left, right } | Less { left, right } => {
+                    (Predicate, history(left, Price)?.max(history(right, Price)?))
+                }
                 And { left, right } | Or { left, right } => (
                     Predicate,
                     history(left, Predicate)?.max(history(right, Predicate)?),
