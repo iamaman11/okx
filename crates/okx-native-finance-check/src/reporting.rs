@@ -71,7 +71,9 @@ fn timeout_phase(section: &str) -> TimeoutPhase {
             "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())" => {
                 TimeoutPhase::CampaignOpening
             }
-            "NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE: Elapsed(())" => TimeoutPhase::PostHeldGate,
+            "NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE: Elapsed(())" => {
+                TimeoutPhase::PostHeldGate
+            }
             "NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION: Elapsed(())" => {
                 TimeoutPhase::ExecuteCompletion
             }
