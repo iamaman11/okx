@@ -182,7 +182,13 @@ impl AccountStore {
             } else {
                 format!("bill:{}", row.bill_id)
             };
-            if fill.fee != Decimal::ZERO && !(input.partition == "SWAP" && row.bill_id.is_empty()) {
+            // Without a bill identity the derivatives fill fee cannot be
+            // deduplicated against the later account bill. Preserve the fill,
+            // but let the bill supply the monetary event.
+            if fill.fee != Decimal::ZERO
+                && !(matches!(input.partition.as_str(), "SWAP" | "FUTURES")
+                    && row.bill_id.is_empty())
+            {
                 page.finance.push(FinanceEntry {
                     entry_id: format!("{key}:fee"),
                     economic_event_key: key,

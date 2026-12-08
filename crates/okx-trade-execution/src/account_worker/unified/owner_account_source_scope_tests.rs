@@ -711,3 +711,102 @@ async fn native_futures_trade_bill_retains_original_close_source() {
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
+    let root = std::env::temp_dir().join(format!(
+        "okx-futures-unlinked-fee-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let owner = UnifiedFinanceHandle::initialize_new(
+        root.clone(),
+        NewFinanceInstallation {
+            installation_id: INSTALLATION.into(),
+            initialize_request_id: "initialize_futures_fee_001".into(),
+            source_tree: "a".repeat(40),
+        },
+    )
+    .await
+    .unwrap();
+    initialize(&owner, 'a').await;
+    let fee = Decimal::new(-1, 1);
+    let mut page = fills(fee);
+    page.partition = "FUTURES".into();
+    page.cursor.stream_partition = "FUTURES".into();
+    let row = &mut page.rows[0];
+    row.instrument_type = "FUTURES".into();
+    row.fill.instrument_id = "BTC-USDT-261225".into();
+    row.fill.fill_id = "BTC-USDT-261225:same-trade:same-order".into();
+    row.bill_id.clear();
+    row.futures_source = Some(crate::FuturesFillSource {
+        reported_fill_pnl: "0".into(),
+        reported_fill_time_ms: "150".into(),
+        reported_timestamp_ms: "151".into(),
+    });
+    owner
+        .ingest_captured_fills(key('a'), page, conversion())
+        .await
+        .unwrap();
+    let before = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_fill_sources", [], |r| {
+                    r.get(0)
+                })?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(before, (1, 0));
+    let mut page = bills(fee);
+    let row = &mut page.rows[0];
+    row.instrument_id = "BTC-USDT-261225".into();
+    row.futures_source = Some(crate::FuturesBillSource {
+        instrument_type: "FUTURES".into(),
+        margin_mode: "cross".into(),
+        reported_size: "1".into(),
+        reported_price: "100".into(),
+        reported_pnl: "0".into(),
+        reported_fee: "-0.1".into(),
+        reported_balance_change: "-0.1".into(),
+        reported_position_balance_change: String::new(),
+        reported_position_balance: String::new(),
+        reported_balance: String::new(),
+    });
+    for _ in 0..2 {
+        owner
+            .ingest_captured_bills(key('a'), page.clone(), conversion())
+            .await
+            .unwrap();
+    }
+    let after = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT amount FROM finance_totals WHERE component='FEE' AND currency='USDT'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(after, (1, "-0.1".into()));
+    close(owner).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
