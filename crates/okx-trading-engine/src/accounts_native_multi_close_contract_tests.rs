@@ -61,6 +61,9 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     .expect("automatic Close must reach the original POST fence");
     child.kill().await.unwrap();
     assert!(!child.wait().await.unwrap().success());
+    let mut authority: CentralGovernanceSnapshot =
+        serde_json::from_slice(&std::fs::read(root.join("recorded-authority.json")).unwrap())
+            .unwrap();
 
     // Discover the actual committed identity, not a precomputed test key.
     // The parent uses read-only SQLite solely for evidence discovery.
@@ -396,9 +399,200 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     );
     assert_eq!(feed.unconsumed_reads(), 0);
     assert!(feed.outbound_posts.lock().unwrap().is_empty());
-    let retained = owner.campaign_summary(campaign).await.unwrap();
+    let retained = owner.campaign_summary(campaign.clone()).await.unwrap();
     assert_eq!(retained.consumed_entry_usd, budget.consumed_entry_usd);
     assert_eq!(retained.reserved_loss_usd, budget.reserved_loss_usd);
+
+    // Reconnect the original approved policy and an independently parsed
+    // public market, then execute the shipping decision turn. No caller
+    // can supply the residual quantity or bypass its durable origin.
+    let (market, public, socket) = raw_market();
+    let mut updates = public.subscribe_market_updates();
+    let (market_stop, stopped) = watch::channel(false);
+    let market_task = tokio::spawn(async move { market.run(stopped).await.unwrap() });
+    public.demand_instrument(INSTRUMENT).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if public
+                .risk_fresh_snapshot(
+                    INSTRUMENT,
+                    jiff::Timestamp::now().as_millisecond() as u64,
+                    2000,
+                    180000,
+                    jiff::Timestamp::now().to_string(),
+                )
+                .await
+                .is_ok_and(|snapshot| snapshot.order_book.seq_id == Some(10))
+            {
+                break;
+            }
+            updates.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("fresh recovered market snapshot");
+    authority.issued_at_ms = jiff::Timestamp::now().as_millisecond() as _;
+    assert!(authority.valid());
+    let resumed = TradeService::new(
+        registry.clone(),
+        public.clone(),
+        NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
+    );
+    resumed.update_governance(&authority).await.unwrap();
+    install_flat_source(&resumed).await;
+    close_market_after_recorded_updates(&socket, &public, 0).await;
+    feed.expect_current_public_clock();
+    snapshot(&feed, "99.9993", "0.06");
+    snapshot(&feed, "99.9993", "0.06");
+    feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"long",
+            "ordType":"ioc","sz":"0.06","px":"999"}),
+        raw_response: envelope(
+            json!([{"ordId":SECOND_CLOSE,"clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}]),
+        ),
+    });
+    feed.arm_lost_next_create_ack();
+    Box::pin(resumed.recorded_strategy_turn()).await;
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 1);
+    let residual = owner
+        .lookup_intent(
+            account.clone(),
+            TradeIntentLookup::IdempotencyKey(successor.close_key().unwrap()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .expect("shipping turn's residual close intent");
+    assert_eq!(residual.state, IntentState::Unknown);
+    assert!(!residual.risk_increase);
+    assert_eq!(residual.plan.quantity, Decimal::new(6, 2));
+    let residual_origin = owner
+        .operation(
+            deadline(),
+            account.clone(),
+            format!("strategy-close-origin:{}", residual.intent_id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let residual_binding: Value = serde_json::from_str(&residual_origin.result_ref).unwrap();
+    assert_eq!(residual_binding["predecessor_intent_id"], close);
+    assert_eq!(residual_binding["decision_id"], binding["decision_id"]);
+    assert_eq!(residual_binding["original_intent_id"], binding["original_intent_id"]);
+
+    let second_at = jiff::Timestamp::now().as_millisecond();
+    snapshot(&feed, "99.999", "0");
+    history_amount(
+        &feed,
+        Some((SECOND_CLOSE, "multi-close-recovered-residual", "sell", second_at)),
+        "0.06",
+        "-0.0003",
+    );
+    Box::pin(crate::source_capture::capture_account_sources_measured(
+        &connected.observer,
+        &connected.private_ws,
+        &connected.execution,
+    ))
+    .await
+    .unwrap();
+    close_order(&feed, SECOND_CLOSE, second_at, "0.06", "0.06", "filled");
+    finance_turn(&feed, "99.999", "0");
+    let status = |reference: String| {
+        let resumed = &resumed;
+        let alias = &config.alias;
+        async move {
+            resumed
+                .trade(alias, &TradeRequest::Status { reference }, None)
+                .await
+                .unwrap()
+        }
+    };
+    let flat = Box::pin(status(residual.intent_id.clone())).await;
+    assert_eq!(flat["data"]["central_release"]["state"], "verified", "{flat}");
+    assert!(
+        owner
+            .active_lots(account.clone(), INSTRUMENT.into(), deadline())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    close_order(&feed, CLOSE_ORDER, venue_at, "0.1", "0.04", "canceled");
+    finance_turn(&feed, "99.999", "0");
+    let first = Box::pin(status(close.clone())).await;
+    assert_eq!(first["data"]["central_release"]["state"], "verified", "{first}");
+    assert_eq!(first["data"]["financial_complete"], true, "{first}");
+    let release = owner
+        .operation(
+            deadline(),
+            account.clone(),
+            format!("local-terminal-release:{close}"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release.result_ref, proof.result_ref);
+    assert_eq!(release.request_hash, proof.request_hash);
+
+    let original = owner
+        .lookup_intent(
+            account.clone(),
+            TradeIntentLookup::Reference(successor.original_intent_id.clone()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let stop_client = format!("s{}", &original.client_order_id[..31]);
+    cleanup(&feed, &stop_client);
+    order(&feed, OPEN_ORDER, "buy", original.created_at);
+    for _ in 0..5 {
+        snapshot(&feed, "99.999", "0");
+    }
+    history(&feed, None);
+    let released = Box::pin(status(original.intent_id)).await;
+    assert_eq!(released["data"]["central_release"]["state"], "verified", "{released}");
+    assert_eq!(released["data"]["financial_complete"], true, "{released}");
+    let final_book = owner.campaign_summary(campaign).await.unwrap();
+    assert_eq!(final_book.consumed_entry_usd, "1.0005");
+    assert_eq!(final_book.reserved_entry_usd, "0");
+    assert_eq!(final_book.reserved_loss_usd, "0");
+    let (risk, stops) = owner
+        .financial_readiness(account.clone(), None, deadline())
+        .await
+        .unwrap();
+    assert!(risk.nav_complete);
+    assert_eq!(risk.daily_loss_usd, Decimal::new(1, 3));
+    assert_eq!(stops, 0);
+
+    Box::pin(resumed.recorded_strategy_turn()).await;
+    let parent_id = binding["decision_id"].as_str().unwrap();
+    let terminal = owner
+        .operation(
+            deadline(),
+            account.clone(),
+            format!("strategy-target-flat:{parent_id}"),
+        )
+        .await
+        .unwrap()
+        .expect("original automatic decision completes after resumed settlement");
+    assert_eq!(terminal.kind, "strategy_target_flat");
+    assert_eq!(terminal.result_ref, "TARGET_FLAT_SQL_OBSERVED");
+    Box::pin(resumed.recorded_strategy_turn()).await;
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(feed.unconsumed_reads(), 0);
+    assert_eq!(feed.unconsumed_posts(), 0);
+    assert_eq!(feed.unconsumed_public_clock(), 0);
+    assert!(feed.denied_routes.lock().unwrap().is_empty());
+    market_stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), market_task)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(resumed);
     drop(gate);
     drop(connected);
     registry.shutdown().await;
@@ -464,6 +658,14 @@ async fn two_closes(automatic: bool) {
 
     // The first Close is sized from the actual attributed 0.1 lot. Its IOC
     // order independently executes 0.04 and cancels the unexecuted remainder.
+    if std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref() == Ok("AUTO_CLOSE_PRE_RESULT") {
+        assert!(automatic);
+        std::fs::write(
+            fixture.root.join("recorded-authority.json"),
+            serde_json::to_vec(&fixture.authority).unwrap(),
+        )
+        .unwrap();
+    }
     let prior_updates = fixture.market_boundary.updates.load(Ordering::SeqCst);
     close_market_after_recorded_updates(&socket, &public, prior_updates).await;
     let (first, first_request) = send_close(
@@ -1153,12 +1355,47 @@ async fn register_flat_strategy(fixture: &mut NativeFixture) -> String {
 }
 
 async fn activate_flat_strategy(fixture: &NativeFixture, configuration_digest: String) {
+    use okx_ipc_contracts::trading::{CapitalDirection, StrategyRequest};
+
+    fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::CapitalAssign {
+                idempotency_key: "native_auto_flat_capital".into(),
+                instance_id: AUTO_INSTANCE.into(),
+                direction: CapitalDirection::Assign,
+                amount_usd: "10".into(),
+                expected_authority_revision: fixture.authority.state.revision,
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Start {
+                idempotency_key: "native_auto_flat_start".into(),
+                instance_id: AUTO_INSTANCE.into(),
+                expected_revision: 1,
+                configuration_digest,
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["data"]["instance"]["enabled"], true);
+    install_flat_source(&fixture.trade).await;
+    refresh_flat_entry_evidence(fixture).await;
+}
+
+async fn install_flat_source(service: &TradeService) {
     use okx_api::{
         HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
         RawHttpResponse, Region,
     };
-    use okx_ipc_contracts::trading::{CapitalDirection, StrategyRequest};
-
     // Equal closed prices are the existing v2 Flat rule. All timestamps
     // derive from the real requested closed boundary; no clock override.
     struct FlatCloses;
@@ -1200,47 +1437,15 @@ async fn activate_flat_strategy(fixture: &NativeFixture, configuration_digest: S
             })
         }
     }
-    fixture
-        .trade
-        .strategies(
-            &fixture.config.alias,
-            &StrategyRequest::CapitalAssign {
-                idempotency_key: "native_auto_flat_capital".into(),
-                instance_id: AUTO_INSTANCE.into(),
-                direction: CapitalDirection::Assign,
-                amount_usd: "10".into(),
-                expected_authority_revision: fixture.authority.state.revision,
-            },
-            Some(&fixture.authority),
-        )
-        .await
-        .unwrap();
-    let started = fixture
-        .trade
-        .strategies(
-            &fixture.config.alias,
-            &StrategyRequest::Start {
-                idempotency_key: "native_auto_flat_start".into(),
-                instance_id: AUTO_INSTANCE.into(),
-                expected_revision: 1,
-                configuration_digest,
-            },
-            Some(&fixture.authority),
-        )
-        .await
-        .unwrap();
-    assert_eq!(started["data"]["instance"]["enabled"], true);
     let client = OkxPublicClient::with_http_transport(
         OkxEnvironment::new(Region::Global, false),
         RateBudget::new(),
         Arc::new(FlatCloses),
     )
     .unwrap();
-    fixture
-        .trade
+    service
         .set_live_source(okx_market_runtime::live_source::LiveCandleSource::new(
             okx_market_runtime::market_bootstrap::MarketBootstrapper::new(client),
         ))
         .await;
-    refresh_flat_entry_evidence(fixture).await;
 }

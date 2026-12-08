@@ -215,6 +215,49 @@ pub(super) async fn opened_market_with_public_client(
     Arc<RecordedWsConnector>,
     okx_market_runtime::PublicWsHandle,
 ) {
+    install_fixture_opening(fixture).await;
+    let (market, public, socket) = raw_market_with_public_client(client);
+    let mut updates = public.subscribe_market_updates();
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        market.run(stopped).await.unwrap();
+    });
+    public.demand_instrument(INSTRUMENT).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if public
+                .risk_fresh_snapshot(
+                    INSTRUMENT,
+                    jiff::Timestamp::now().as_millisecond() as u64,
+                    2000,
+                    180000,
+                    jiff::Timestamp::now().to_string(),
+                )
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            updates.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("original raw public market parser");
+    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
+    fixture.trade = Arc::new(TradeService::new(
+        fixture.registry.clone(),
+        public.clone(),
+        NativeRiskClient::local(NativeFinanceRisk::from_owner(fixture.owner.clone())),
+    ));
+    fixture
+        .trade
+        .update_governance(&fixture.authority)
+        .await
+        .unwrap();
+    (stop, task, socket, public)
+}
+
+pub(super) async fn install_fixture_opening(fixture: &NativeFixture) {
     // `fixture()` has already connected the complete governed cohort and
     // committed all six independently captured history frontiers. Invoke the
     // exact strict policy application and captured-source opening producer
@@ -352,45 +395,6 @@ pub(super) async fn opened_market_with_public_client(
             .is_some(),
         "production opening must be durably visible in the original finance owner"
     );
-    let (market, public, socket) = raw_market_with_public_client(client);
-    let mut updates = public.subscribe_market_updates();
-    let (stop, stopped) = watch::channel(false);
-    let task = tokio::spawn(async move {
-        market.run(stopped).await.unwrap();
-    });
-    public.demand_instrument(INSTRUMENT).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if public
-                .risk_fresh_snapshot(
-                    INSTRUMENT,
-                    jiff::Timestamp::now().as_millisecond() as u64,
-                    2000,
-                    180000,
-                    jiff::Timestamp::now().to_string(),
-                )
-                .await
-                .is_ok()
-            {
-                break;
-            }
-            updates.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("original raw public market parser");
-    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
-    fixture.trade = Arc::new(TradeService::new(
-        fixture.registry.clone(),
-        public.clone(),
-        NativeRiskClient::local(NativeFinanceRisk::from_owner(fixture.owner.clone())),
-    ));
-    fixture
-        .trade
-        .update_governance(&fixture.authority)
-        .await
-        .unwrap();
-    (stop, task, socket, public)
 }
 
 fn retryable_source_capture_queue_wait(error: &okx_trade_execution::StoreError) -> bool {
