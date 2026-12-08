@@ -436,8 +436,12 @@ async fn refresh_held_cohort_readiness(
     let key_a = a.configuration.account_key.wire();
     let key_b = b.configuration.account_key.wire();
     let (state_a, state_b) = tokio::try_join!(
-        fixture.owner.source_capture_state(key_a.clone(), deadline()),
-        fixture.owner.source_capture_state(key_b.clone(), deadline()),
+        fixture
+            .owner
+            .source_capture_state(key_a.clone(), deadline()),
+        fixture
+            .owner
+            .source_capture_state(key_b.clone(), deadline()),
     )
     .unwrap();
     for (state, key) in [(state_a, &key_a), (state_b, &key_b)] {

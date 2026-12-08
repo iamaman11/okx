@@ -761,7 +761,7 @@ async fn two_closes(scenario: CloseScenario) {
     let reference_client = okx_api::OkxPublicClient::with_http_transport(
         OkxEnvironment::new(okx_api::Region::Global, false),
         RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::new()),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
     )
     .unwrap();
     let (market_stop, market_task, socket, public) =
@@ -779,7 +779,12 @@ async fn two_closes(scenario: CloseScenario) {
         refresh_flat_entry_evidence(&fixture).await;
     }
     let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let entry = create_entry(&fixture, automatic).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
     stop_captured_readiness(readiness_stop, readiness_task).await;
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;
