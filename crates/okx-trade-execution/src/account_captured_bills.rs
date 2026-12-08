@@ -152,6 +152,23 @@ pub struct FuturesLifecycleBatch {
 }
 
 impl FuturesLifecycleBatch {
+    /// Prepared losses for the strategy scope only. The existing account
+    /// cash entry remains the sole source of campaign-level loss.
+    pub fn strategy_loss_candidates(
+        &self,
+        conversion: &UsdConversionEvidence,
+    ) -> StoreResult<Vec<FinanceEntry>> {
+        let mut losses = Vec::new();
+        for entry in &self.strategy_entries {
+            if let Some(loss) =
+                crate::finance::futures_strategy_loss_candidate(entry, conversion)?
+            {
+                losses.push(loss);
+            }
+        }
+        Ok(losses)
+    }
+
     fn from_events(
         db: &Connection,
         (installation, account): (&str, &str),

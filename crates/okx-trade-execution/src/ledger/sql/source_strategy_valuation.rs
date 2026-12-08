@@ -134,10 +134,14 @@ impl AccountStore {
                     | "LIQUIDATION_COST"
                     | "CAMPAIGN_LOSS_USD"
                     | crate::finance::FUTURES_STRATEGY_PNL_COMPONENT
+                    | crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
             ) {
                 return Err(StoreError::Invalid("STRATEGY_NAV_COMPONENT_UNKNOWN"));
             }
-            if component == "CAMPAIGN_LOSS_USD" {
+            if matches!(
+                component.as_str(),
+                "CAMPAIGN_LOSS_USD" | crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
+            ) {
                 continue;
             }
             let row = result
