@@ -120,7 +120,6 @@ impl AccountStore {
         Ok(())
     }
 
-
     /// Resolve one immutable execution/bill pair on the original SQL snapshot.
     /// This does not certify complete history or authorize a position update.
     pub(crate) fn bind_futures_history_fill_sql(
