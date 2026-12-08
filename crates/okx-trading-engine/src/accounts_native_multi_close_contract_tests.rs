@@ -17,6 +17,275 @@ async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_sett
     Box::pin(two_closes(true)).await;
 }
 
+
+#[tokio::test]
+async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_original_order() {
+    use okx_trade_execution::{
+        IntentState, TradeIntentLookup,
+        account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand},
+    };
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "okx-native-os-crash-{:032x}",
+        u128::from_le_bytes(nonce)
+    ));
+    assert!(matches!(std::fs::symlink_metadata(&root), Err(e)
+        if e.kind() == std::io::ErrorKind::NotFound));
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_automatic_flat_reduces_partial_close_and_settles")
+        .arg("--nocapture")
+        .env("OKX_NATIVE_CRASH_CHILD", "AUTO_CLOSE_PRE_RESULT")
+        .env("OKX_NATIVE_CRASH_ROOT", &root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.contains("OKX_NATIVE_OS_CRASH_AUTO_CLOSE_PRE_RESULT") {
+                return;
+            }
+        }
+        panic!("child exited before automatic Close POST: {:?}", child.try_wait());
+    })
+    .await
+    .expect("automatic Close must reach the original POST fence");
+    child.kill().await.unwrap();
+    assert!(!child.wait().await.unwrap().success());
+
+    // Discover the actual committed identity, not a precomputed test key.
+    // The parent uses read-only SQLite solely for evidence discovery.
+    let (entry, close): (String, String) = {
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("finance").join("finance.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM intents", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        let entry = db
+            .query_row(
+                "SELECT intent_id FROM intents WHERE risk_increase=1 AND state='FILLED'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let close = db
+            .query_row(
+                "SELECT intent_id FROM intents WHERE risk_increase=0 AND state='POSTING'
+                 AND begin_post_at>0 AND exchange_order_id IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (entry, close)
+    };
+    let catalog = account_catalog_store::load(&root).unwrap();
+    assert_eq!(catalog.accounts.len(), 1);
+    let account = catalog.accounts[0].account_key.wire();
+    let deadline = || Instant::now() + Duration::from_secs(3);
+    let owner = UnifiedFinanceHandle::open_native(root.clone(), catalog.installation_id.clone())
+        .await
+        .unwrap();
+    let lookup = TradeIntentLookup::Reference(close.clone());
+    let before = owner
+        .lookup_intent(account.clone(), lookup.clone(), deadline())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.state, IntentState::Posting);
+    assert!(!before.risk_increase);
+    assert_eq!(before.plan.strategy_instance, AUTO_INSTANCE);
+    assert_eq!(before.plan.quantity, Decimal::new(1, 1));
+    let operation = format!("strategy-close-origin:{close}");
+    let receipt = owner
+        .operation(deadline(), account.clone(), operation.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.kind, "STRATEGY_CLOSE_ORIGIN");
+    assert_eq!(receipt.request_hash, before.request_hash);
+    let binding: Value = serde_json::from_str(&receipt.result_ref).unwrap();
+    assert_eq!(binding["original_intent_id"], entry);
+    assert!(binding["predecessor_intent_id"].is_null());
+    let campaign = owner.configured_campaign(deadline()).await.unwrap().unwrap();
+    let budget = owner.campaign_summary(campaign.clone()).await.unwrap();
+    assert_eq!(budget.consumed_entry_usd, "1.0005");
+    assert!(budget.reserved_loss_usd.parse::<Decimal>().unwrap() > Decimal::ZERO);
+    assert_eq!(owner.recover_posting(account.clone(), deadline()).await.unwrap(), 1);
+    assert_eq!(owner.recover_posting(account.clone(), deadline()).await.unwrap(), 0);
+    let recovered = owner
+        .lookup_intent(account.clone(), lookup.clone(), deadline())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.state, IntentState::Unknown);
+    assert_eq!(recovered.client_order_id, before.client_order_id);
+    assert_eq!(recovered.request_hash, before.request_hash);
+    assert_eq!(recovered.plan_hash, before.plan_hash);
+    let after = owner.campaign_summary(campaign.clone()).await.unwrap();
+    assert_eq!(after.consumed_entry_usd, budget.consumed_entry_usd);
+    assert_eq!(after.reserved_loss_usd, budget.reserved_loss_usd);
+    assert_eq!(after.reserved_entry_usd, budget.reserved_entry_usd);
+    let mut closed = owner.termination_signal();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Reconnect through the existing catalog with a new transport and no
+    // recorded Create responses at all. The original signed GET supplies
+    // terminal order identity and a positive partial execution, NOT a bill.
+    let rate = RateBudget::new();
+    let (registry, owner) =
+        AccountRuntimeRegistry::open_native_catalog(&root, rate.clone(), &campaign)
+            .await
+            .unwrap();
+    let registry = Arc::new(registry);
+    let feed = Arc::new(RecordedAccountHttp::default());
+    let (config, clients) = prepared_with_socket(
+        "a",
+        feed.clone(),
+        Arc::new(RecordedWsConnector::default()),
+        rate.clone(),
+    );
+    assert_eq!(config, catalog.accounts[0]);
+    registry.reconnect_prepared(config.clone(), clients).await.unwrap();
+    let connected = registry.resolve(&config.alias).await.unwrap();
+    let gate = connected.recorded_capture_gate.write().await;
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![
+            ("instId".into(), INSTRUMENT.into()),
+            ("clOrdId".into(), before.client_order_id.clone()),
+        ],
+        raw_response: envelope(json!([{
+            "instId":INSTRUMENT,"ordId":CLOSE_ORDER,"clOrdId":before.client_order_id,
+            "side":"sell","posSide":"long","tdMode":"cross","ordType":"ioc",
+            "px":"999","sz":"0.1","accFillSz":"0.04","avgPx":"1000",
+            "state":"canceled","cTime":at,"uTime":at
+        }])),
+    });
+    let (_market, public) = okx_market_runtime::PublicWsCoordinator::new_with_connector(
+        OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_observation::ReferenceRegistry::from_public("native-close-crash-readback", vec![])
+            .unwrap(),
+        rate,
+        Arc::new(crate::accounts::recorded_support::OfflineSocket),
+    );
+    let service = TradeService::new(
+        registry.clone(),
+        public,
+        NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
+    );
+    let (observed, order) = service
+        .observe_intent_order(&connected, recovered)
+        .await
+        .unwrap();
+    assert_eq!(observed.intent_id, close);
+    assert_eq!(observed.state, IntentState::Cancelled);
+    assert_eq!(observed.exchange_order_id.as_deref(), Some(CLOSE_ORDER));
+    assert_eq!(order.unwrap().accumulated_fill_size, "0.04");
+    assert_eq!(observed.client_order_id, before.client_order_id);
+    assert_eq!(feed.unconsumed_reads(), 0);
+    assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    assert!(owner
+        .operation(deadline(), account.clone(), format!("local-close-evidence:{close}"))
+        .await
+        .unwrap()
+        .is_none());
+
+    // The original claim must still select the same close identity; a
+    // terminal order readback without the independent fill/bill proof is
+    // never a grant for another reducing order.
+    let parent = binding["decision_id"].as_str().unwrap().to_owned();
+    let (digest, revision, time): (String, i64, i64) = {
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("finance").join("finance.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.query_row(
+            "SELECT input_digest,policy_revision,decision_at FROM decisions
+             WHERE installation_id=?1 AND account_key=?2 AND decision_id=?3",
+            rusqlite::params![catalog.installation_id, account, parent],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+    let instance = owner
+        .strategy_instances(deadline(), account.clone())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|instance| instance.instance_id == AUTO_INSTANCE)
+        .unwrap();
+    let last = binding["last_closed_ms"].as_u64().unwrap();
+    let claim = StrategyDecisionClaimCommand {
+        instance_id: AUTO_INSTANCE.into(),
+        decision_key: StrategyDecisionClaimCommand::key_for(
+            &account, &instance, INSTRUMENT, AUTO_TIMEFRAME, last,
+        )
+        .unwrap(),
+        instrument: INSTRUMENT.into(),
+        timeframe_ms: AUTO_TIMEFRAME,
+        last_closed_ms: last,
+        input_digest: digest,
+        policy_revision: revision,
+        expected_version: instance.definition_version,
+        activation_revision: instance.policy_revision,
+        time,
+    };
+    let next = owner
+        .next_strategy_close_origin(
+            deadline(),
+            account.clone(),
+            StrategyCloseOrigin {
+                claim,
+                claimed_decision_id: parent,
+                original_intent_id: entry,
+                predecessor_intent_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(next.predecessor_intent_id.is_none());
+    assert_eq!(next.close_key().unwrap(), before.idempotency_key);
+    let replayed = owner
+        .operation(deadline(), account, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replayed.result_ref, receipt.result_ref);
+    assert_eq!(replayed.request_hash, receipt.request_hash);
+    drop(gate);
+    drop(connected);
+    registry.shutdown().await;
+    let mut closed = owner.termination_signal();
+    drop(service);
+    drop(registry);
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!root.join("accounts").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 async fn two_closes(automatic: bool) {
     let mut fixture = fixture().await;
     let configuration_digest = if automatic {
