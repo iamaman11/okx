@@ -893,7 +893,11 @@ async fn automatic_open_witness(short: bool) {
     if !risk.nav_complete {
         let cursor = fixture
             .owner
-            .source_cursor(account.clone(), "strategy_valuation".into(), "account".into())
+            .source_cursor(
+                account.clone(),
+                "strategy_valuation".into(),
+                "account".into(),
+            )
             .await
             .unwrap();
         panic!("named strategy risk proof: {risk:?}; valuation_cursor={cursor:?}");

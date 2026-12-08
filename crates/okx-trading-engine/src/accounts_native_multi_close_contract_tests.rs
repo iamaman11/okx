@@ -341,6 +341,14 @@ async fn automatic_close_crash_witness() {
     })
     .await
     .expect("reconnected private source must log in");
+    // The restarted source task owns generation verification. A direct
+    // history capture cannot substitute for that authenticated handshake.
+    // If it has not yet verified the new connection, let its real next
+    // turn consume the identity snapshot and the financial capture below.
+    let identity_pending = !connected.source_identity_ready().await;
+    if identity_pending {
+        snapshot(&feed, "99.9993", "0.06");
+    }
     snapshot(&feed, "99.9993", "0.06");
     history_amount_for_client(
         &feed,
@@ -349,13 +357,41 @@ async fn automatic_close_crash_witness() {
         "-0.0002",
         &before.client_order_id,
     );
-    Box::pin(crate::source_capture::capture_account_sources_measured(
-        &connected.observer,
-        &connected.private_ws,
-        &connected.execution,
-    ))
-    .await
-    .expect("signed partial close and independent fee bill after reconnect");
+    let gate = if identity_pending {
+        drop(gate);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !connected.source_identity_ready().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("reconnected source task must verify the actual generation");
+        // The write lease waits for the entire original source turn, not
+        // just its identity publication, before the next finite phase.
+        let lease = tokio::time::timeout(
+            Duration::from_secs(10),
+            connected.recorded_capture_gate.write(),
+        )
+        .await
+        .expect("reconnected source capture barrier");
+        let health = connected.source_capture_health.read().await;
+        assert!(
+            health.last_success_ms.is_some() && health.reason_code.is_none(),
+            "reconnected source capture: {:?}",
+            health.reason_code
+        );
+        lease
+    } else {
+        Box::pin(crate::source_capture::capture_account_sources_measured(
+            &connected.observer,
+            &connected.private_ws,
+            &connected.execution,
+        ))
+        .await
+        .expect("signed partial close and independent fee bill after reconnect");
+        gate
+    };
+    assert!(connected.source_identity_ready().await);
     let lots = owner
         .active_lots(account.clone(), INSTRUMENT.into(), deadline())
         .await
@@ -586,7 +622,10 @@ async fn automatic_close_crash_witness() {
         &feed,
         "fixture-executor-a",
         "/api/v5/trade/order",
-        vec![("instId", INSTRUMENT), ("clOrdId", &original.client_order_id)],
+        vec![
+            ("instId", INSTRUMENT),
+            ("clOrdId", &original.client_order_id),
+        ],
         json!([{"instId":INSTRUMENT,"ordId":OPEN_ORDER,"clOrdId":original.client_order_id,
             "side":"buy","posSide":"long","tdMode":"cross","ordType":"limit",
             "px":"1000","sz":"0.1","accFillSz":"0.1","avgPx":"1000","state":"filled",
