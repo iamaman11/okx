@@ -17,7 +17,6 @@ async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_sett
     Box::pin(two_closes(true)).await;
 }
 
-
 #[tokio::test]
 async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_original_order() {
     use okx_trade_execution::{
@@ -53,7 +52,10 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
                 return;
             }
         }
-        panic!("child exited before automatic Close POST: {:?}", child.try_wait());
+        panic!(
+            "child exited before automatic Close POST: {:?}",
+            child.try_wait()
+        );
     })
     .await
     .expect("automatic Close must reach the original POST fence");
@@ -69,7 +71,8 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
         )
         .unwrap();
         assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM intents", [], |row| row.get::<_, i64>(0))
+            db.query_row("SELECT COUNT(*) FROM intents", [], |row| row
+                .get::<_, i64>(0))
                 .unwrap(),
             2
         );
@@ -118,12 +121,28 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     let binding: Value = serde_json::from_str(&receipt.result_ref).unwrap();
     assert_eq!(binding["original_intent_id"], entry);
     assert!(binding["predecessor_intent_id"].is_null());
-    let campaign = owner.configured_campaign(deadline()).await.unwrap().unwrap();
+    let campaign = owner
+        .configured_campaign(deadline())
+        .await
+        .unwrap()
+        .unwrap();
     let budget = owner.campaign_summary(campaign.clone()).await.unwrap();
     assert_eq!(budget.consumed_entry_usd, "1.0005");
     assert!(budget.reserved_loss_usd.parse::<Decimal>().unwrap() > Decimal::ZERO);
-    assert_eq!(owner.recover_posting(account.clone(), deadline()).await.unwrap(), 1);
-    assert_eq!(owner.recover_posting(account.clone(), deadline()).await.unwrap(), 0);
+    assert_eq!(
+        owner
+            .recover_posting(account.clone(), deadline())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        owner
+            .recover_posting(account.clone(), deadline())
+            .await
+            .unwrap(),
+        0
+    );
     let recovered = owner
         .lookup_intent(account.clone(), lookup.clone(), deadline())
         .await
@@ -161,7 +180,10 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
         rate.clone(),
     );
     assert_eq!(config, catalog.accounts[0]);
-    registry.reconnect_prepared(config.clone(), clients).await.unwrap();
+    registry
+        .reconnect_prepared(config.clone(), clients)
+        .await
+        .unwrap();
     let connected = registry.resolve(&config.alias).await.unwrap();
     let gate = connected.recorded_capture_gate.write().await;
     let at = jiff::Timestamp::now().as_millisecond().to_string();
@@ -202,11 +224,17 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     assert_eq!(observed.client_order_id, before.client_order_id);
     assert_eq!(feed.unconsumed_reads(), 0);
     assert!(feed.outbound_posts.lock().unwrap().is_empty());
-    assert!(owner
-        .operation(deadline(), account.clone(), format!("local-close-evidence:{close}"))
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        owner
+            .operation(
+                deadline(),
+                account.clone(),
+                format!("local-close-evidence:{close}")
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // The original claim must still select the same close identity; a
     // terminal order readback without the independent fill/bill proof is
@@ -237,7 +265,11 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     let claim = StrategyDecisionClaimCommand {
         instance_id: AUTO_INSTANCE.into(),
         decision_key: StrategyDecisionClaimCommand::key_for(
-            &account, &instance, INSTRUMENT, AUTO_TIMEFRAME, last,
+            &account,
+            &instance,
+            INSTRUMENT,
+            AUTO_TIMEFRAME,
+            last,
         )
         .unwrap(),
         instrument: INSTRUMENT.into(),
