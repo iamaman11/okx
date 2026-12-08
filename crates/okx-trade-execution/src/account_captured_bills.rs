@@ -81,7 +81,9 @@ fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
 
 impl FuturesBillSource {
     fn verify(&self, bill: &CapturedBill) -> StoreResult<()> {
-        if !lifecycle_bill(bill)
+        let ordinary_trade = bill.bill_type == "2"
+            && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
+        if !(lifecycle_bill(bill) || ordinary_trade)
             || self.instrument_type != "FUTURES"
             || bill.instrument_id.is_empty()
             || bill.bill_id.is_empty()
@@ -102,7 +104,7 @@ impl FuturesBillSource {
 }
 
 impl AccountStore {
-    /// Native v9 source receipt belongs to the SAME command savepoint as
+    /// Native futures source receipt belongs to the SAME command savepoint as
     /// its bill, accounting entries and history cursor. No second commit.
     pub(crate) fn record_futures_bill_sources_sql(
         tx: &rusqlite::Transaction<'_>,

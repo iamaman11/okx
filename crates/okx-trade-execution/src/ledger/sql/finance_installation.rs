@@ -42,10 +42,13 @@ PRAGMA user_version=8;
 // Exact canonical tables, columns, constraints, indexes and triggers. Whitespace
 // is normalized for LF/CRLF portability; changes require an intentional version.
 const V8_SCHEMA_SHA256: &str = "dab72aee8c7d48c7f6372ddcfcde717cf610224f33ee6226ffbb881dd8e8ef06";
-const EXPECTED_SCHEMA_SHA256: &str =
+const V9_SCHEMA_SHA256: &str =
     "d0f2cfe1387bf8346adb4593d83cc7cfeb1cbb6e9efeb954d3806ce57b119a4d";
-const CURRENT_SCHEMA_VERSION: i64 = 9;
+const EXPECTED_SCHEMA_SHA256: &str =
+    "be06f24b34f26c921e476b4d2db272537f636ca826d80d2a75ca013773df7e49";
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 10;
 const V9_SCHEMA: &str = include_str!("../../../schema/finance-native-v9.sql");
+const V10_SCHEMA: &str = include_str!("../../../schema/finance-native-v10.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFinanceInstallation {
@@ -179,6 +182,8 @@ impl AccountStore {
         )?;
         let original = Self::inspect_finance_schema(&tx, &request.installation_id, 8)?;
         tx.execute_batch(V9_SCHEMA)?;
+        Self::inspect_finance_schema(&tx, &request.installation_id, 9)?;
+        tx.execute_batch(V10_SCHEMA)?;
         let current =
             Self::inspect_finance_schema(&tx, &request.installation_id, CURRENT_SCHEMA_VERSION)?;
         Self::verify_migration_receipt(original, &current)?;
@@ -220,17 +225,25 @@ impl AccountStore {
         verified: &FinanceInstallationReceipt,
     ) -> StoreResult<()> {
         durability(db)?;
-        if verified.storage_schema_version != 8 {
+        if !matches!(verified.storage_schema_version, 8 | 9) {
             return Err(StoreError::Invalid("FINANCE_MIGRATION_SOURCE_INVALID"));
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Repeat exact identity/schema/economic validation under the write
         // transaction; never migrate a changed or unknown source.
-        let original = Self::inspect_finance_schema(&tx, installation, 8)?;
+        let original = Self::inspect_finance_schema(
+            &tx,
+            installation,
+            i64::from(verified.storage_schema_version),
+        )?;
         if &original != verified {
             return Err(StoreError::Invalid("FINANCE_MIGRATION_SOURCE_CHANGED"));
         }
-        tx.execute_batch(V9_SCHEMA)?;
+        if verified.storage_schema_version == 8 {
+            tx.execute_batch(V9_SCHEMA)?;
+            Self::inspect_finance_schema(&tx, installation, 9)?;
+        }
+        tx.execute_batch(V10_SCHEMA)?;
         let current = Self::inspect_finance_schema(&tx, installation, CURRENT_SCHEMA_VERSION)?;
         Self::verify_migration_receipt(original, &current)?;
         tx.commit()?;
@@ -255,7 +268,8 @@ impl AccountStore {
     ) -> StoreResult<FinanceInstallationReceipt> {
         let (expected_count, expected_digest) = match expected_version {
             8 => (48, V8_SCHEMA_SHA256),
-            CURRENT_SCHEMA_VERSION => (50, EXPECTED_SCHEMA_SHA256),
+            9 => (50, V9_SCHEMA_SHA256),
+            CURRENT_SCHEMA_VERSION => (51, EXPECTED_SCHEMA_SHA256),
             _ => return Err(StoreError::Invalid("FINANCE_INSTALLATION_SCHEMA_MISMATCH")),
         };
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;

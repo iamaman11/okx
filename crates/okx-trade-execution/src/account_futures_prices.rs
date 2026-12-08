@@ -169,8 +169,8 @@ impl AccountStore {
     ) -> StoreResult<FuturesEventPriceReceipt> {
         let native: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='finance_installation' AND type='table')
-             AND (SELECT user_version FROM pragma_user_version)=9",
-            [],
+             AND (SELECT user_version FROM pragma_user_version)=?1",
+            [super::CURRENT_SCHEMA_VERSION],
             |r| r.get(0),
         )?;
         if !native {

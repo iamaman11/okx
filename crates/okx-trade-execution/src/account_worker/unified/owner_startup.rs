@@ -220,7 +220,7 @@ pub(super) fn open(
         }
         _ => {
             if let Some(receipt) = verified.as_ref()
-                && receipt.storage_schema_version == 8
+                && matches!(receipt.storage_schema_version, 8 | 9)
             {
                 AccountStore::migrate_finance_installation(&mut db, installation, receipt)?;
             }

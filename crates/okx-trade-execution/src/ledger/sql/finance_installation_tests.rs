@@ -28,7 +28,7 @@ fn risk_book_contract_new_installation_creation_and_current_reopen_are_not_an_im
     let first = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(first.initialize_request_id, "initialize_test_0001");
     assert_eq!(first.schema_version, 8);
-    assert_eq!(first.storage_schema_version, 9);
+    assert_eq!(first.storage_schema_version, 10);
     assert!(first.created_at_ms > 0);
     assert_eq!(
         db.query_row::<i64, _, _>(
@@ -82,7 +82,7 @@ fn risk_book_contract_new_installation_fee_and_late_guards_exist_before_first_re
     let (path, mut db) = database();
     let initialized = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(initialized.schema_version, 8);
-    assert_eq!(initialized.storage_schema_version, 9);
+    assert_eq!(initialized.storage_schema_version, 10);
     let before = schema_digest(&db).unwrap();
     let guards: i64 = db
         .query_row(
@@ -249,7 +249,7 @@ fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
     assert_eq!(original, verified);
     AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).unwrap();
     let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
-    assert_eq!(current.storage_schema_version, 9);
+    assert_eq!(current.storage_schema_version, 10);
     assert_eq!(current.schema_version, original.schema_version);
     assert_eq!(current.request_sha256, original.request_sha256);
     assert_eq!(current.created_at_ms, original.created_at_ms);
@@ -262,7 +262,7 @@ fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
         .unwrap(),
         "1"
     );
-    for table in ["futures_bill_sources", "futures_event_prices"] {
+    for table in ["futures_bill_sources", "futures_event_prices", "futures_fill_sources"] {
         assert_eq!(
             db.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap(),
@@ -294,6 +294,8 @@ fn interrupted_upgrade_and_unknown_schema_never_change_original_data() {
             .unwrap();
         tx.execute_batch(V9_SCHEMA).unwrap();
         // An uncommitted DDL transaction is dropped before publication.
+        assert_eq!(schema_digest(&tx).unwrap(), V9_SCHEMA_SHA256);
+        tx.execute_batch(V10_SCHEMA).unwrap();
         assert_eq!(schema_digest(&tx).unwrap(), EXPECTED_SCHEMA_SHA256);
     }
     assert_eq!(
@@ -355,7 +357,7 @@ async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
         .installation_receipt(Instant::now() + Duration::from_secs(3))
         .await
         .unwrap();
-    assert_eq!(current.storage_schema_version, 9);
+    assert_eq!(current.storage_schema_version, 10);
     assert_eq!(current.request_sha256, original.request_sha256);
     assert_eq!(current.created_at_ms, original.created_at_ms);
     let mut terminated = owner.termination_signal();
@@ -385,4 +387,37 @@ async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
     );
     drop(reopened);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// The immediately preceding native version retains its original price
+// evidence and bill rows; a forward migration never fabricates old fills.
+#[test]
+fn forward_v9_preserves_original_source_evidence() {
+    let (path, mut db) = database();
+    original_v8(&mut db);
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    tx.execute_batch(V9_SCHEMA).unwrap();
+    tx.execute(
+        "INSERT INTO futures_bill_sources VALUES('installation_test','okx:real:test','old-bill','BTC-USDT-261225','FUTURES','cross','','','1','','1','','','')",
+        [],
+    ).unwrap();
+    let raw = br#"{"code":"0","data":[{"ts":"2","details":[{"instId":"BTC-USDT-261225","settlePx":"100"}]}]}"#;
+    let digest = format!("{:x}", Sha256::digest(raw));
+    tx.execute(
+        "INSERT INTO futures_event_prices VALUES('installation_test','global',0,'BTC-USDT-261225','DAILY_SETTLEMENT',2,'100',?1,?2,200)",
+        params![digest, raw.as_slice()],
+    ).unwrap();
+    let old = AccountStore::inspect_finance_schema(&tx, "installation_test", 9).unwrap();
+    tx.commit().unwrap();
+    let verified = AccountStore::inspect_finance_upgrade_source(&db, "installation_test").unwrap();
+    assert_eq!(verified, old);
+    AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).unwrap();
+    let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
+    assert_eq!(current.storage_schema_version, 10);
+    assert_eq!(current.request_sha256, old.request_sha256);
+    assert_eq!(db.query_row::<String, _, _>("SELECT reported_pnl FROM futures_bill_sources WHERE bill_id='old-bill'", [], |r| r.get(0)).unwrap(), "1");
+    assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_fill_sources", [], |r| r.get(0)).unwrap(), 0);
+    assert_eq!(db.query_row::<(String, Vec<u8>), _, _>("SELECT raw_sha256,raw_response FROM futures_event_prices", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap(), (digest, raw.to_vec()));
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

@@ -8,7 +8,18 @@ pub struct CapturedFill {
     pub instrument_type: String,
     pub sub_type: String,
     pub position_side: String,
+    pub futures_source: Option<FuturesFillSource>,
 }
+
+/// Reported wire fields retained without inferring a position, PnL currency
+/// or causal order from a posting timestamp. Empty strings remain unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesFillSource {
+    pub reported_fill_pnl: String,
+    pub reported_fill_time_ms: String,
+    pub reported_timestamp_ms: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct CapturedFillPage {
     pub partition: String,
@@ -16,6 +27,86 @@ pub struct CapturedFillPage {
     pub rows: Vec<CapturedFill>,
 }
 impl AccountStore {
+    /// Retain the source identity and original fields only after the original
+    /// page has succeeded. The outer command savepoint rolls back both the
+    /// history page and this receipt on any immutable conflict.
+    pub(crate) fn record_futures_fill_sources_sql(
+        tx: &rusqlite::Transaction<'_>,
+        installation: &str,
+        account: &str,
+        input: &CapturedFillPage,
+    ) -> StoreResult<()> {
+        if input.partition != "FUTURES" {
+            if input.rows.iter().any(|row| row.futures_source.is_some()) {
+                return Err(StoreError::Invalid("FUTURES_FILL_SOURCE_PRODUCT_CONFLICT"));
+            }
+            return Ok(());
+        }
+        let native: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='finance_installation' AND type='table')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !native {
+            if input.rows.iter().any(|row| row.futures_source.is_some()) {
+                return Err(StoreError::Invalid("FUTURES_FILL_SOURCE_NATIVE_REQUIRED"));
+            }
+            return Ok(());
+        }
+        let initialized_at =
+            Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
+        for row in input.rows.iter().filter(|row| row.fill.time >= initialized_at) {
+            let source = row
+                .futures_source
+                .as_ref()
+                .ok_or(StoreError::Invalid("FUTURES_FILL_SOURCE_UNAVAILABLE"))?;
+            let time = if source.reported_fill_time_ms.is_empty() {
+                &source.reported_timestamp_ms
+            } else {
+                &source.reported_fill_time_ms
+            };
+            if row.instrument_type != "FUTURES"
+                || row.fill.fill_id.is_empty()
+                || row.fill.instrument_id.is_empty()
+                || row.fill.trade_id.is_empty()
+                || row.fill.exchange_order_id.is_empty()
+                || time.parse::<i64>().ok() != Some(row.fill.time)
+                || row.fill.time <= 0
+            {
+                return Err(StoreError::Invalid("FUTURES_FILL_SOURCE_IDENTITY_INVALID"));
+            }
+            if !source.reported_fill_pnl.is_empty()
+                && Decimal::from_str_exact(&source.reported_fill_pnl).is_err()
+            {
+                return Err(StoreError::Invalid("FUTURES_FILL_SOURCE_PNL_INVALID"));
+            }
+            let values = rusqlite::params![
+                installation, account, row.fill.fill_id, row.bill_id,
+                row.client_order_id, row.instrument_type, row.sub_type,
+                row.position_side, source.reported_fill_pnl,
+                source.reported_fill_time_ms, source.reported_timestamp_ms,
+            ];
+            tx.execute(
+                "INSERT INTO futures_fill_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                ON CONFLICT(installation_id,account_key,fill_id) DO NOTHING",
+                values,
+            )?;
+            let exact: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM futures_fill_sources WHERE
+                installation_id=?1 AND account_key=?2 AND fill_id=?3 AND bill_id=?4
+                AND client_order_id=?5 AND instrument_type=?6 AND sub_type=?7
+                AND position_side=?8 AND reported_fill_pnl=?9
+                AND reported_fill_time_ms=?10 AND reported_timestamp_ms=?11)",
+                values,
+                |r| r.get(0),
+            )?;
+            if !exact {
+                return Err(StoreError::Invalid("IMMUTABLE_FUTURES_FILL_SOURCE_CONFLICT"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn ingest_captured_fills(
         &mut self,
         input: &CapturedFillPage,

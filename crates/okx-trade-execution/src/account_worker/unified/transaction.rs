@@ -244,15 +244,19 @@ fn apply_original_unified_finance_inner(
         } => {
             let page =
                 AccountStore::bind_captured_fills_sql(tx, Some((installation, &account)), &input)?;
-            apply_original_unified_finance_inner(
+            let receipt = apply_original_unified_finance_inner(
                 tx,
                 installation,
                 UnifiedFinanceWrite::IngestSourcePageUsd {
-                    account,
+                    account: account.clone(),
                     page,
                     conversion,
                 },
-            )
+            )?;
+            if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
+                AccountStore::record_futures_fill_sources_sql(tx, installation, &account, &input)?;
+            }
+            Ok(receipt)
         }
         UnifiedFinanceWrite::IngestSourcePageUsd {
             account,
