@@ -922,9 +922,7 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
                     [],
                     |r| r.get(0),
                 )?,
-                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| {
-                    r.get(0)
-                })?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| r.get(0))?,
                 db.query_row::<i64, _, _>(
                     "SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",
                     [],
