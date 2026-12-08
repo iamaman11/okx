@@ -144,9 +144,7 @@ impl FuturesLifecycleBill {
             || event_at_ms <= 0
             || self.posted_at < event_at_ms
         {
-            return Err(StoreError::Invalid(
-                "FUTURES_LIFECYCLE_BILL_SCOPE_CONFLICT",
-            ));
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_SCOPE_CONFLICT"));
         }
         let size = exact_optional_decimal(&self.size)?
             .filter(|qty| *qty > Decimal::ZERO)
