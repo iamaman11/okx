@@ -40,7 +40,11 @@ mod closed_price_composition_parity {
             let result = plan.evaluate(&prices);
             assert!((result["change"].0.unwrap() - case["change"].as_f64().unwrap()).abs() < 1e-12);
             for name in ["below", "above", "rising", "falling"] {
-                let expected = if case[name].as_bool().unwrap() { 1.0 } else { 0.0 };
+                let expected = if case[name].as_bool().unwrap() {
+                    1.0
+                } else {
+                    0.0
+                };
                 assert_eq!(result[name].0, Some(expected), "{name}");
             }
             let mut future = prices.clone();

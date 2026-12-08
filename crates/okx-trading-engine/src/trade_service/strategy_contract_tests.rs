@@ -668,11 +668,43 @@ async fn composed_strategy_uses_native_closed_window_and_existing_claim_owner() 
     .await;
 }
 
+#[tokio::test]
+async fn conflicting_composed_targets_never_claim_or_post() {
+    let parameters = json!({
+        "steps":[
+            {"op":"close"},
+            {"op":"return","input":0,"bars":99},
+            {"op":"greater_bps","input":1,"threshold_bps":-100},
+            {"op":"less_bps","input":1,"threshold_bps":100},
+            {"op":"greater_bps","input":1,"threshold_bps":300}
+        ],
+        "decision":{"long_if":2,"short_if":3,"flat_if":4}
+    });
+    check_recorded_closed_window_with_plan(
+        "closed_price_plan_v1",
+        100,
+        None,
+        Some("STRATEGY_PLAN_CONFLICTING_TARGETS"),
+        Some(parameters),
+    )
+    .await;
+}
+
 async fn check_recorded_closed_window(
     definition: &str,
     count: u64,
     omitted: Option<u64>,
     expected_failure: Option<&str>,
+) {
+    check_recorded_closed_window_with_plan(definition, count, omitted, expected_failure, None).await;
+}
+
+async fn check_recorded_closed_window_with_plan(
+    definition: &str,
+    count: u64,
+    omitted: Option<u64>,
+    expected_failure: Option<&str>,
+    composition: Option<Value>,
 ) {
     use okx_api::{
         HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
@@ -730,7 +762,9 @@ async fn check_recorded_closed_window(
     } = &mut request
     {
         *definition_id = definition.into();
-        if definition == "closed_price_plan_v1" {
+        if let Some(plan) = composition {
+            *parameters = plan;
+        } else if definition == "closed_price_plan_v1" {
             *parameters = json!({
                 "steps":[{"op":"close"},{"op":"lag","input":0,"bars":99},
                          {"op":"greater","left":0,"right":1}],

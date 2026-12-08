@@ -175,7 +175,10 @@ def check(root):
         ]
         plan=strict({
             'steps':{'type':'array','items':{'oneOf':steps},'minItems':1,'maxItems':32},
-            'decision':strict({'condition':ref,'when_true':target,'when_false':target}),
+            'decision':{'oneOf':[
+                strict({'condition':ref,'when_true':target,'when_false':target}),
+                strict({'long_if':ref,'short_if':ref,'flat_if':ref}),
+            ]},
         })
         if expand(parameters)!={'oneOf':[legacy,plan]}:
             errors.append('strategies.'+action+' must match both strict native parameter contracts')

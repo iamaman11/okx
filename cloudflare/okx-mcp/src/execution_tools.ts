@@ -48,7 +48,10 @@ const pricePlanStep={oneOf:[
 const planTarget=choice('hold','flat','long','short');
 const closedPricePlan=object({
  steps:{type:'array',items:pricePlanStep,minItems:1,maxItems:32},
- decision:object({condition:planRef,when_true:planTarget,when_false:planTarget}),
+ decision:{oneOf:[
+  object({condition:planRef,when_true:planTarget,when_false:planTarget}),
+  object({long_if:planRef,short_if:planRef,flat_if:planRef}),
+ ]},
 });
 const liveStrategyParams={oneOf:[ema,closedPricePlan]};
 const researchParameters={oneOf:[ema,object({lookback:integer(2,1000)})]};

@@ -46,10 +46,7 @@ impl Series {
         }
     }
 
-    fn numeric_pair<'a>(
-        &'a self,
-        other: &'a Self,
-    ) -> Result<NumericPair<'a>, &'static str> {
+    fn numeric_pair<'a>(&'a self, other: &'a Self) -> Result<NumericPair<'a>, &'static str> {
         match (self, other) {
             (Self::Price(left), Self::Price(right)) | (Self::Ratio(left), Self::Ratio(right)) => {
                 Ok((left, right))
@@ -221,17 +218,14 @@ pub(super) fn evaluate(
         };
         series.push(result);
     }
-    let condition = series[plan.decision.condition]
-        .predicate()?
-        .last()
-        .copied()
-        .flatten()
-        .ok_or("STRATEGY_PLAN_RESULT_MISSING")?;
-    let target = if condition {
-        plan.decision.when_true
-    } else {
-        plan.decision.when_false
-    };
+    let target = plan.decision.resolve(|reference| {
+        series[reference]
+            .predicate()?
+            .last()
+            .copied()
+            .flatten()
+            .ok_or("STRATEGY_PLAN_RESULT_MISSING")
+    })?;
     Ok(match target {
         ClosedPriceTarget::Hold => StrategyDecision::Hold,
         ClosedPriceTarget::Flat => StrategyDecision::SetTarget(PositionTarget::Flat),
@@ -243,6 +237,7 @@ pub(super) fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use okx_ipc_contracts::trading::ClosedPriceDecision;
     use serde_json::json;
 
     #[test]
@@ -321,6 +316,44 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_targets_are_independent_and_conflicts_never_choose_a_side() {
+        let plan: ClosedPricePlanV1 = serde_json::from_value(json!({
+            "steps":[
+                {"op":"close"},
+                {"op":"return","input":0,"bars":1},
+                {"op":"greater_bps","input":1,"threshold_bps":300},
+                {"op":"less_bps","input":1,"threshold_bps":-300},
+                {"op":"greater_bps","input":1,"threshold_bps":-100},
+                {"op":"less_bps","input":1,"threshold_bps":100},
+                {"op":"and","left":4,"right":5}
+            ],
+            "decision":{"long_if":2,"short_if":3,"flat_if":6}
+        }))
+        .unwrap();
+        assert_eq!(plan.required_history(), Ok(2));
+        for (price, expected) in [
+            (104.0, StrategyDecision::SetTarget(PositionTarget::Long)),
+            (96.0, StrategyDecision::SetTarget(PositionTarget::Short)),
+            (100.0, StrategyDecision::SetTarget(PositionTarget::Flat)),
+            (102.0, StrategyDecision::Hold),
+        ] {
+            assert_eq!(
+                evaluate(&plan, &[(60_000, 100.0), (120_000, price)]),
+                Ok(expected)
+            );
+        }
+        let mut conflict = plan;
+        conflict.steps[3] = ClosedPriceStep::GreaterBps {
+            input: 1,
+            threshold_bps: 200,
+        };
+        assert_eq!(
+            evaluate(&conflict, &[(60_000, 100.0), (120_000, 104.0)]),
+            Err("STRATEGY_PLAN_CONFLICTING_TARGETS")
+        );
+    }
+
+    #[test]
     fn percentage_event_and_neutral_state_use_exact_closed_history() {
         let plan: ClosedPricePlanV1 = serde_json::from_value(json!({
             "steps":[
@@ -351,7 +384,11 @@ mod tests {
         assert_eq!(evaluate(&plan, &leaving), Ok(StrategyDecision::Hold));
         let mut exit = plan.clone();
         exit.steps[3] = ClosedPriceStep::FallingEdge { input: 2 };
-        exit.decision.when_true = ClosedPriceTarget::Flat;
+        exit.decision = ClosedPriceDecision::Binary {
+            condition: 3,
+            when_true: ClosedPriceTarget::Flat,
+            when_false: ClosedPriceTarget::Hold,
+        };
         assert_eq!(
             evaluate(&exit, &leaving),
             Ok(StrategyDecision::SetTarget(PositionTarget::Flat))
@@ -361,8 +398,14 @@ mod tests {
             Err("STRATEGY_HISTORY_WARMUP_INCOMPLETE")
         );
         let mut lagged = plan;
-        lagged.steps.push(ClosedPriceStep::Lag { input: 3, bars: 1 });
-        lagged.decision.condition = 4;
+        lagged
+            .steps
+            .push(ClosedPriceStep::Lag { input: 3, bars: 1 });
+        lagged.decision = ClosedPriceDecision::Binary {
+            condition: 4,
+            when_true: ClosedPriceTarget::Long,
+            when_false: ClosedPriceTarget::Hold,
+        };
         assert_eq!(lagged.required_history(), Ok(5));
         assert_eq!(
             evaluate(&lagged, &entering),
@@ -410,9 +453,17 @@ mod tests {
             Err("STRATEGY_HISTORY_WARMUP_INCOMPLETE")
         );
         let mut other = plan.clone();
-        other.decision.when_false = ClosedPriceTarget::Hold;
+        other.decision = ClosedPriceDecision::Binary {
+            condition: 6,
+            when_true: ClosedPriceTarget::Long,
+            when_false: ClosedPriceTarget::Hold,
+        };
         assert_eq!(evaluate(&other, &falling), Ok(StrategyDecision::Hold));
-        other.decision.when_false = ClosedPriceTarget::Flat;
+        other.decision = ClosedPriceDecision::Binary {
+            condition: 6,
+            when_true: ClosedPriceTarget::Long,
+            when_false: ClosedPriceTarget::Flat,
+        };
         assert_eq!(
             evaluate(&other, &falling),
             Ok(StrategyDecision::SetTarget(PositionTarget::Flat))

@@ -53,12 +53,73 @@ pub enum ClosedPriceTarget {
     Short,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClosedPriceDecision {
-    pub condition: usize,
-    pub when_true: ClosedPriceTarget,
-    pub when_false: ClosedPriceTarget,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ClosedPriceDecision {
+    Binary {
+        condition: usize,
+        when_true: ClosedPriceTarget,
+        when_false: ClosedPriceTarget,
+    },
+    /// No implicit priority. Zero active conditions means Hold; multiple
+    /// active conditions are a diagnostic error, never a financial action.
+    Exclusive {
+        long_if: usize,
+        short_if: usize,
+        flat_if: usize,
+    },
+}
+
+impl ClosedPriceDecision {
+    fn references(self) -> Result<[Option<usize>; 3], &'static str> {
+        match self {
+            Self::Binary { condition, .. } => Ok([Some(condition), None, None]),
+            Self::Exclusive {
+                long_if,
+                short_if,
+                flat_if,
+            } => {
+                if long_if == short_if || long_if == flat_if || short_if == flat_if {
+                    return Err("STRATEGY_PLAN_DUPLICATE_DECISION_REFERENCE");
+                }
+                Ok([Some(long_if), Some(short_if), Some(flat_if)])
+            }
+        }
+    }
+
+    /// Resolve fully observed predicates only. A missing input cannot be
+    /// interpreted as false, even if another condition is already true.
+    pub fn resolve(
+        self,
+        predicate: impl Fn(usize) -> Result<bool, &'static str>,
+    ) -> Result<ClosedPriceTarget, &'static str> {
+        match self {
+            Self::Binary {
+                condition,
+                when_true,
+                when_false,
+            } => Ok(if predicate(condition)? {
+                when_true
+            } else {
+                when_false
+            }),
+            Self::Exclusive {
+                long_if,
+                short_if,
+                flat_if,
+            } => match (
+                predicate(long_if)?,
+                predicate(short_if)?,
+                predicate(flat_if)?,
+            ) {
+                (false, false, false) => Ok(ClosedPriceTarget::Hold),
+                (true, false, false) => Ok(ClosedPriceTarget::Long),
+                (false, true, false) => Ok(ClosedPriceTarget::Short),
+                (false, false, true) => Ok(ClosedPriceTarget::Flat),
+                _ => Err("STRATEGY_PLAN_CONFLICTING_TARGETS"),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,16 +210,19 @@ impl ClosedPricePlanV1 {
             }
             types.push((unit, bars));
         }
-        let (unit, bars) = *types
-            .get(self.decision.condition)
-            .ok_or("STRATEGY_PLAN_DECISION_REFERENCE")?;
-        if unit != Predicate {
-            return Err("STRATEGY_PLAN_DECISION_UNIT");
-        }
-        // Every operation must contribute to the decision; no hidden or
-        // unreachable computation is retained in an executable definition.
+        // Every operation must contribute to at least one decision root.
         let mut used = vec![false; self.steps.len()];
-        used[self.decision.condition] = true;
+        let mut bars = 0;
+        for reference in self.decision.references()?.into_iter().flatten() {
+            let (unit, history) = *types
+                .get(reference)
+                .ok_or("STRATEGY_PLAN_DECISION_REFERENCE")?;
+            if unit != Predicate {
+                return Err("STRATEGY_PLAN_DECISION_UNIT");
+            }
+            bars = bars.max(history);
+            used[reference] = true;
+        }
         for (index, step) in self.steps.iter().enumerate().rev() {
             if used[index] {
                 for input in step.inputs().into_iter().flatten() {
@@ -211,7 +275,11 @@ mod tests {
         };
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_HISTORY_LIMIT"));
         let mut bad = plan.clone();
-        bad.decision.condition = 1;
+        bad.decision = ClosedPriceDecision::Binary {
+            condition: 1,
+            when_true: ClosedPriceTarget::Long,
+            when_false: ClosedPriceTarget::Flat,
+        };
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_DECISION_UNIT"));
         let mut bad = plan;
         bad.steps.push(ClosedPriceStep::Close {});
@@ -245,6 +313,73 @@ mod tests {
         let mut bad = plan;
         bad.steps[4] = ClosedPriceStep::FallingEdge { input: 1 };
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNIT_MISMATCH"));
+    }
+
+    #[test]
+    fn exclusive_decision_checks_every_root_and_all_truth_combinations() {
+        use ClosedPriceTarget::*;
+        let mut plan: ClosedPricePlanV1 = serde_json::from_value(json!({
+            "steps":[
+                {"op":"close"},
+                {"op":"return","input":0,"bars":1},
+                {"op":"greater_bps","input":1,"threshold_bps":300},
+                {"op":"less_bps","input":1,"threshold_bps":-300},
+                {"op":"lag","input":2,"bars":4}
+            ],
+            "decision":{"long_if":2,"short_if":3,"flat_if":4}
+        }))
+        .unwrap();
+        assert_eq!(plan.required_history(), Ok(6));
+        for mask in 0_u8..8 {
+            let expected = match mask {
+                0 => Ok(Hold),
+                1 => Ok(Long),
+                2 => Ok(Short),
+                4 => Ok(Flat),
+                _ => Err("STRATEGY_PLAN_CONFLICTING_TARGETS"),
+            };
+            assert_eq!(
+                plan.decision.resolve(|index| Ok(mask & (1 << (index - 2)) != 0)),
+                expected
+            );
+        }
+        assert_eq!(
+            plan.decision.resolve(|index| {
+                if index == 4 {
+                    Err("STRATEGY_PLAN_RESULT_MISSING")
+                } else {
+                    Ok(true)
+                }
+            }),
+            Err("STRATEGY_PLAN_RESULT_MISSING")
+        );
+        let mut mixed = serde_json::to_value(&plan).unwrap();
+        mixed["decision"]["condition"] = json!(2);
+        assert!(serde_json::from_value::<ClosedPricePlanV1>(mixed).is_err());
+        plan.decision = ClosedPriceDecision::Exclusive {
+            long_if: 2,
+            short_if: 3,
+            flat_if: 2,
+        };
+        assert_eq!(
+            plan.required_history(),
+            Err("STRATEGY_PLAN_DUPLICATE_DECISION_REFERENCE")
+        );
+        plan.decision = ClosedPriceDecision::Exclusive {
+            long_if: 2,
+            short_if: 3,
+            flat_if: 1,
+        };
+        assert_eq!(plan.required_history(), Err("STRATEGY_PLAN_DECISION_UNIT"));
+        plan.decision = ClosedPriceDecision::Exclusive {
+            long_if: 2,
+            short_if: 3,
+            flat_if: 9,
+        };
+        assert_eq!(
+            plan.required_history(),
+            Err("STRATEGY_PLAN_DECISION_REFERENCE")
+        );
     }
 
     #[test]
