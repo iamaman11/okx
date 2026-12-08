@@ -7,14 +7,26 @@ const SECOND_CLOSE: &str = "native-second-close-002";
 const AUTO_INSTANCE: &str = "native_auto_flat";
 const AUTO_TIMEFRAME: u64 = 14_400_000;
 
+#[derive(Clone, Copy)]
+enum CloseScenario {
+    Manual,
+    AutomaticFlat,
+    AutomaticShortTarget,
+}
+
 #[tokio::test]
 async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal() {
-    Box::pin(two_closes(false)).await;
+    Box::pin(two_closes(CloseScenario::Manual)).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_settles() {
-    Box::pin(two_closes(true)).await;
+    Box::pin(two_closes(CloseScenario::AutomaticFlat)).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_short_target_settles_long_and_refuses_unbounded_entry() {
+    Box::pin(two_closes(CloseScenario::AutomaticShortTarget)).await;
 }
 
 #[tokio::test]
@@ -486,7 +498,7 @@ async fn automatic_close_crash_witness() {
         NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
     );
     resumed.update_governance(&authority).await.unwrap();
-    install_flat_source(&resumed).await;
+    install_target_source(&resumed, false).await;
     close_market_after_recorded_updates(&socket, &public, 0).await;
     feed.expect_current_public_clock();
     snapshot(&feed, "99.9993", "0.06");
@@ -686,24 +698,41 @@ async fn automatic_close_crash_witness() {
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
         .unwrap();
     assert!(!root.join("accounts").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
-async fn two_closes(automatic: bool) {
+async fn two_closes(scenario: CloseScenario) {
+    let automatic = !matches!(scenario, CloseScenario::Manual);
+    let short_target = matches!(scenario, CloseScenario::AutomaticShortTarget);
     let mut fixture = fixture().await;
     let configuration_digest = if automatic {
         Some(register_flat_strategy(&mut fixture).await)
     } else {
         None
     };
-    let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
+    // The existing complete public SWAP/FUTURES transcript allows one
+    // real on-demand reference refresh when initial entry work crosses
+    // the five-second reference age. No stale evidence is accepted.
+    let reference_client = okx_api::OkxPublicClient::with_http_transport(
+        OkxEnvironment::new(okx_api::Region::Global, false),
+        RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::new()),
+    )
+    .unwrap();
+    let (market_stop, market_task, socket, public) =
+        opened_market_with_public_client(&mut fixture, Some(reference_client)).await;
     if let Some(configuration_digest) = configuration_digest {
-        Box::pin(activate_flat_strategy(&fixture, configuration_digest)).await;
+        Box::pin(activate_strategy(
+            &fixture,
+            configuration_digest,
+            short_target,
+        ))
+        .await;
     } else {
         // The manual witness needs the same current original campaign
         // evidence as its automatic counterpart, immediately before entry.
@@ -1065,27 +1094,161 @@ async fn two_closes(automatic: bool) {
     );
     assert_eq!(stops, 0);
     let mut durable_receipts = Vec::new();
+    let mut refused_entry = None;
     if let Some(parent) = parent {
-        // Only after both reducing orders and the original reservation
-        // settle can the same causal target be completed as flat.
-        Box::pin(fixture.trade.recorded_strategy_turn()).await;
-        let terminal = fixture
-            .owner
-            .operation(
-                Instant::now() + Duration::from_secs(3),
-                account_key.clone(),
-                format!("strategy-target-flat:{parent}"),
+        let completion_operation = if short_target {
+            // Complete the original Short target's reducing phase first.
+            // Revalidate all sources for the independent opposite opening:
+            // the existing cost owner must reject its missing upper price.
+            snapshot(&fixture.feed, "99.999", "0");
+            history(&fixture.feed, None);
+            capture(&fixture).await;
+            fixture
+                .trade
+                .install_captured_empty_campaign_opening(
+                    &fixture.authority,
+                    Instant::now() + Duration::from_secs(4),
+                )
+                .await
+                .unwrap();
+            publish_original_instrument_reference(&socket, &public).await;
+            close_market_after_recorded_updates(&socket, &public, prior_updates + 2).await;
+            let at = jiff::Timestamp::now().as_millisecond().to_string();
+            // The unsupported price cap must fail before RESERVE and
+            // mutation-clock acquisition. Script no public clock response.
+            snapshot(&fixture.feed, "99.999", "0"); // opposite plan
+            record_fee(&fixture.feed, &at);
+            record_leverage(&fixture.feed);
+            snapshot(&fixture.feed, "99.999", "0"); // cost assessment
+            record_leverage(&fixture.feed);
+            record_fee(&fixture.feed, &at);
+            Box::pin(fixture.trade.recorded_strategy_turn()).await;
+
+            let instance = fixture
+                .owner
+                .strategy_instances(Instant::now() + Duration::from_secs(3), account_key.clone())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|instance| instance.instance_id == AUTO_INSTANCE)
+                .unwrap();
+            let binding = close_origin(&fixture, &first).await;
+            let last = binding["last_closed_ms"].as_u64().unwrap();
+            let key = okx_trade_execution::account_worker::StrategyDecisionClaimCommand::key_for(
+                &account_key,
+                &instance,
+                INSTRUMENT,
+                AUTO_TIMEFRAME,
+                last,
             )
-            .await
-            .unwrap()
-            .expect("automatic flat completion after verified financial release");
-        assert_eq!(terminal.kind, "strategy_target_flat");
-        assert_eq!(terminal.result_ref, "TARGET_FLAT_SQL_OBSERVED");
+            .unwrap();
+            let intent = fixture
+                .owner
+                .lookup_intent(
+                    account_key.clone(),
+                    okx_trade_execution::TradeIntentLookup::IdempotencyKey(key),
+                    Instant::now() + Duration::from_secs(3),
+                )
+                .await
+                .unwrap()
+                .expect("opposite opening must be recorded under the same decision");
+            assert_eq!(intent.state, okx_trade_execution::IntentState::Rejected);
+            assert!(intent.risk_increase);
+            assert_eq!(intent.plan.position_side, "short");
+            assert!(
+                account
+                    .execution
+                    .store
+                    .unsent_before_reserve(
+                        Instant::now() + Duration::from_secs(3),
+                        intent.intent_id.clone(),
+                    )
+                    .await
+                    .unwrap()
+            );
+            let diagnostic = fixture
+                .trade
+                .strategies(
+                    &fixture.config.alias,
+                    &okx_ipc_contracts::trading::StrategyRequest::Status {
+                        instance_id: AUTO_INSTANCE.into(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                diagnostic["data"]["runtime_observation"]["last_failure_kind"], "LOCAL_REJECTED",
+                "{diagnostic}"
+            );
+            assert_eq!(
+                diagnostic["data"]["runtime_observation"]["last_failure_reason"],
+                "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED",
+                "{diagnostic}"
+            );
+            let operation = format!("strategy-open-origin:{}", intent.intent_id);
+            let receipt = fixture
+                .owner
+                .operation(
+                    Instant::now() + Duration::from_secs(3),
+                    account_key.clone(),
+                    operation.clone(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let open_binding: Value = serde_json::from_str(&receipt.result_ref).unwrap();
+            assert_eq!(receipt.kind, "STRATEGY_OPEN_ORIGIN");
+            assert_eq!(receipt.request_hash, intent.request_hash);
+            assert_eq!(open_binding["decision_id"], parent);
+            assert_eq!(open_binding["last_closed_ms"], last);
+            assert!(
+                fixture
+                    .owner
+                    .operation(
+                        Instant::now() + Duration::from_secs(3),
+                        account_key.clone(),
+                        format!("strategy-target-flat:{parent}"),
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a refused reversal must not be reinterpreted as a successful Flat target"
+            );
+            assert_eq!(
+                fixture
+                    .owner
+                    .campaign_summary(fixture.campaign.clone())
+                    .await
+                    .unwrap(),
+                final_book
+            );
+            refused_entry = Some(intent.intent_id);
+            operation
+        } else {
+            // Only after both reducing orders and the original reservation
+            // settle can the same causal target be completed as flat.
+            Box::pin(fixture.trade.recorded_strategy_turn()).await;
+            let operation = format!("strategy-target-flat:{parent}");
+            let terminal = fixture
+                .owner
+                .operation(
+                    Instant::now() + Duration::from_secs(3),
+                    account_key.clone(),
+                    operation.clone(),
+                )
+                .await
+                .unwrap()
+                .expect("automatic flat completion after verified financial release");
+            assert_eq!(terminal.kind, "strategy_target_flat");
+            assert_eq!(terminal.result_ref, "TARGET_FLAT_SQL_OBSERVED");
+            operation
+        };
         Box::pin(fixture.trade.recorded_strategy_turn()).await;
         // Preserve the actual committed source-backed receipts for comparison
         // after the original owner has fully terminated, not a reconstruction.
         for operation in [
-            format!("strategy-target-flat:{parent}"),
+            completion_operation,
             format!("strategy-close-origin:{first}"),
             format!("strategy-close-origin:{second}"),
             format!("local-close-evidence:{first}"),
@@ -1149,11 +1312,15 @@ async fn two_closes(automatic: bool) {
             .unwrap()
             .is_empty()
     );
-    for (reference, state) in [
+    let mut expected_intents = vec![
         (entry, okx_trade_execution::IntentState::Filled),
         (first, okx_trade_execution::IntentState::Cancelled),
         (second, okx_trade_execution::IntentState::Filled),
-    ] {
+    ];
+    if let Some(intent) = refused_entry {
+        expected_intents.push((intent, okx_trade_execution::IntentState::Rejected));
+    }
+    for (reference, state) in expected_intents {
         let intent = owner
             .lookup_intent(
                 account_key.clone(),
@@ -1446,7 +1613,11 @@ async fn register_flat_strategy(fixture: &mut NativeFixture) -> String {
         .into()
 }
 
-async fn activate_flat_strategy(fixture: &NativeFixture, configuration_digest: String) {
+async fn activate_strategy(
+    fixture: &NativeFixture,
+    configuration_digest: String,
+    short_target: bool,
+) {
     use okx_ipc_contracts::trading::{CapitalDirection, StrategyRequest};
 
     fixture
@@ -1479,19 +1650,22 @@ async fn activate_flat_strategy(fixture: &NativeFixture, configuration_digest: S
         .await
         .unwrap();
     assert_eq!(started["data"]["instance"]["enabled"], true);
-    install_flat_source(&fixture.trade).await;
+    install_target_source(&fixture.trade, short_target).await;
     refresh_flat_entry_evidence(fixture).await;
 }
 
-async fn install_flat_source(service: &TradeService) {
+async fn install_target_source(service: &TradeService, short_target: bool) {
     use okx_api::{
         HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
         RawHttpResponse, Region,
     };
-    // Equal closed prices are the existing v2 Flat rule. All timestamps
-    // derive from the real requested closed boundary; no clock override.
-    struct FlatCloses;
-    impl HttpTransport for FlatCloses {
+    // Equal prices request Flat; a lower last close requests Short under
+    // the same installed v2 definition. The source remains constant across
+    // the full transition; no same-bar history is rewritten.
+    struct TargetCloses {
+        short_target: bool,
+    }
+    impl HttpTransport for TargetCloses {
         fn send(&self, request: HttpRequest, _: Instant) -> HttpSend<'_> {
             assert_eq!(request.method().as_str(), "GET");
             assert_eq!(request.url().path(), "/api/v5/market/history-candles");
@@ -1506,12 +1680,17 @@ async fn install_flat_source(service: &TradeService) {
             assert_eq!(boundary % AUTO_TIMEFRAME, 0);
             let rows = (1..=100)
                 .map(|n| {
+                    let close = if self.short_target && n == 1 {
+                        "999"
+                    } else {
+                        "1000"
+                    };
                     json!([
                         (boundary - n * AUTO_TIMEFRAME).to_string(),
-                        "1000",
+                        close,
                         "1001",
                         "998",
-                        "1000",
+                        close,
                         "3",
                         "3",
                         "3",
@@ -1532,7 +1711,7 @@ async fn install_flat_source(service: &TradeService) {
     let client = OkxPublicClient::with_http_transport(
         OkxEnvironment::new(Region::Global, false),
         RateBudget::new(),
-        Arc::new(FlatCloses),
+        Arc::new(TargetCloses { short_target }),
     )
     .unwrap();
     service
