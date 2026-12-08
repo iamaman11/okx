@@ -51,6 +51,8 @@ enum TimeoutPhase {
     Readiness,
     SourceIdentity,
     CampaignOpening,
+    PostHeldGate,
+    ExecuteCompletion,
     Teardown,
     Unknown,
 }
@@ -68,6 +70,10 @@ fn timeout_phase(section: &str) -> TimeoutPhase {
             }
             "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())" => {
                 TimeoutPhase::CampaignOpening
+            }
+            "NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE: Elapsed(())" => TimeoutPhase::PostHeldGate,
+            "NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION: Elapsed(())" => {
+                TimeoutPhase::ExecuteCompletion
             }
             "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())"
             | "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())" => {
@@ -98,6 +104,8 @@ fn failure_cause(output: &str, test: &str) -> &'static str {
             TimeoutPhase::Readiness => "TEST_READINESS_TIMEOUT",
             TimeoutPhase::SourceIdentity => "TEST_SOURCE_IDENTITY_TIMEOUT",
             TimeoutPhase::CampaignOpening => "TEST_CAMPAIGN_OPENING_TIMEOUT",
+            TimeoutPhase::PostHeldGate => "TEST_POST_HELD_GATE_TIMEOUT",
+            TimeoutPhase::ExecuteCompletion => "TEST_EXECUTE_COMPLETION_TIMEOUT",
             TimeoutPhase::Teardown => "TEST_TEARDOWN_TIMEOUT",
             TimeoutPhase::Unknown => "TEST_TIMEOUT_PHASE_UNKNOWN",
         }
@@ -140,6 +148,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     | "TEST_READINESS_TIMEOUT"
                     | "TEST_SOURCE_IDENTITY_TIMEOUT"
                     | "TEST_CAMPAIGN_OPENING_TIMEOUT"
+                    | "TEST_POST_HELD_GATE_TIMEOUT"
+                    | "TEST_EXECUTE_COMPLETION_TIMEOUT"
                     | "TEST_TEARDOWN_TIMEOUT"
                     | "TEST_TIMEOUT_PHASE_UNKNOWN"
             )
@@ -372,6 +382,14 @@ mod tests {
         let test = "native::witness";
         let cases = [
             ("Elapsed(())", "TEST_TIMEOUT_PHASE_UNKNOWN"),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE: Elapsed(())",
+                "TEST_POST_HELD_GATE_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION: Elapsed(())",
+                "TEST_EXECUTE_COMPLETION_TIMEOUT",
+            ),
             (
                 "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())",
                 "TEST_SOURCE_IDENTITY_TIMEOUT",

@@ -1,7 +1,9 @@
 //! Public caller cancellation after original HELD and before any venue send.
 //! This is not SQL COMMIT/reply loss or process death. The cold reopen below
 //! restores the same catalog and finance owner without granting another send.
-use super::filled_fixture::opened_market;
+use super::filled_fixture::{
+    keep_captured_readiness_current, opened_market_with_public_client, stop_captured_readiness,
+};
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 use rust_decimal::Decimal;
@@ -14,7 +16,16 @@ fn deadline() -> Instant {
 async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reopens_without_send()
 {
     let mut fixture = fixture().await;
-    let (stop, market, _socket, _public) = opened_market(&mut fixture).await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, market, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let mut request = execute();
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         // Ordinary production maximum permits a real cold reconnect within
@@ -56,7 +67,8 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
         }
     })
         .await
-        .expect("public Execute must reach its third fee read after original HELD");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
+    stop_captured_readiness(readiness_stop, readiness_task).await;
     let account = fixture._account.clone();
     let key = fixture.config.account_key.wire();
     let original = fixture
@@ -108,7 +120,13 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        1
+    );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
 
     // The cancelled HTTP future has not consumed any third fee source. Await
@@ -116,6 +134,10 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     // would detach the original Execute and would not prove cancellation.
     caller.abort();
     assert!(caller.await.unwrap_err().is_cancelled());
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
     *fixture.market_boundary.market.lock().unwrap() = None;
     let source_timer = account.recorded_capture_gate.write().await;
     let reads_before = fixture.feed.requests.lock().unwrap().clone();
@@ -162,7 +184,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     drop(fixture);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
         .unwrap();
 
     // New process-local limiter/WS transport; existing canonical SQLite and
@@ -332,7 +354,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     drop(owner);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
         .unwrap();
     assert!(!root.join("accounts").exists());
     assert!(!root.join("risk").exists());

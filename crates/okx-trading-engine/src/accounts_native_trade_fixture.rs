@@ -132,10 +132,6 @@ impl ExecuteMarketBoundary {
         );
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
             loop {
-                parsed
-                    .changed()
-                    .await
-                    .expect("market task must remain running");
                 if public
                     .risk_fresh_snapshot(
                         quote.instrument,
@@ -151,6 +147,10 @@ impl ExecuteMarketBoundary {
                 {
                     break;
                 }
+                parsed
+                    .changed()
+                    .await
+                    .expect("market task must remain running");
             }
         })
         .await
