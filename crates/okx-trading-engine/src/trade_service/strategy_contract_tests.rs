@@ -721,6 +721,15 @@ async fn check_recorded_closed_window(
 /// is seeded. Replaying a closed bar after lost ACK cannot grant another POST.
 #[tokio::test]
 async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readback() {
+    Box::pin(automatic_open_witness(false)).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_automatic_unbounded_short_is_durable_no_send() {
+    Box::pin(automatic_open_witness(true)).await;
+}
+
+async fn automatic_open_witness(short: bool) {
     use crate::accounts::native_trade_contracts::filled_fixture::{
         opened_market, refresh_flat_entry_evidence,
     };
@@ -735,8 +744,8 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const TIMEFRAME: u64 = 14_400_000;
-    struct RisingCloses(AtomicU64);
-    impl HttpTransport for RisingCloses {
+    struct DirectionalCloses(AtomicU64, bool);
+    impl HttpTransport for DirectionalCloses {
         fn send(&self, request: HttpRequest, _: Instant) -> HttpSend<'_> {
             assert_eq!(request.method().as_str(), "GET");
             assert_eq!(request.url().path(), "/api/v5/market/history-candles");
@@ -752,7 +761,7 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
             self.0.store(boundary, Ordering::SeqCst);
             let rows = (1..=100)
                 .map(|n| {
-                    let close = if n == 1 { "1000" } else { "999" };
+                    let close = if (n == 1) != self.1 { "1000" } else { "999" };
                     json!([
                         (boundary - n * TIMEFRAME).to_string(),
                         close,
@@ -854,7 +863,7 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         serde_json::from_value(started["data"]["instance"].clone()).unwrap();
     assert!(instance.enabled);
 
-    let source = Arc::new(RisingCloses(AtomicU64::new(0)));
+    let source = Arc::new(DirectionalCloses(AtomicU64::new(0), short));
     let client = OkxPublicClient::with_http_transport(
         OkxEnvironment::new(Region::Global, false),
         RateBudget::new(),
@@ -885,30 +894,39 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     native::record_leverage(&fixture.feed);
     native::record_leverage(&fixture.feed);
     native::record_fee(&fixture.feed, &at);
-    native::record_fee(&fixture.feed, &at);
-    native::record_leverage(&fixture.feed);
-    // Independent arithmetic for this transcript: ask 1000, 5 bps cap,
-    // tick 0.1 => 1000.5; 50 bps stop => 995.4; loss budget .008
-    // and 0.01 contract lot => 0.10 contracts.
-    fixture.feed.expect_post(recorded_support::RecordedPost {
-        access_key: "fixture-executor-a".into(),
-        path: "/api/v5/trade/order".into(),
-        expected_body: json!({
-            "instId":"BTC-USDT-SWAP","tdMode":"cross",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-            "ordType":"fok","sz":"0.1","px":"1000.5",
-            "attachAlgoOrds":[{
-                "attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
-                "tpTriggerPxType":"mark","slTriggerPx":"995.4",
-                "slTriggerPxType":"mark","slOrdPx":"-1"
-            }]
-        }),
-        raw_response: native::envelope(json!([{
-            "ordId":"native-automatic-open-001",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"
-        }])),
-    });
-    fixture.feed.arm_lost_next_create_ack();
+    if !short {
+        native::record_fee(&fixture.feed, &at);
+        native::record_leverage(&fixture.feed);
+        // Independent arithmetic for this transcript: ask 1000, 5 bps cap,
+        // tick 0.1 => 1000.5; 50 bps stop => 995.4; loss budget .008
+        // and 0.01 contract lot => 0.10 contracts.
+        fixture.feed.expect_post(recorded_support::RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            expected_body: json!({
+                "instId":"BTC-USDT-SWAP","tdMode":"cross",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
+                "ordType":"fok","sz":"0.1","px":"1000.5",
+                "attachAlgoOrds":[{
+                    "attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
+                    "tpTriggerPxType":"mark","slTriggerPx":"995.4",
+                    "slTriggerPxType":"mark","slOrdPx":"-1"
+                }]
+            }),
+            raw_response: native::envelope(json!([{
+                "ordId":"native-automatic-open-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"
+            }])),
+        });
+        fixture.feed.arm_lost_next_create_ack();
+    }
+    let expected_posts = usize::from(!short);
+    let expected_state = if short {
+        IntentState::Rejected
+    } else {
+        IntentState::Unknown
+    };
+    let expected_failure = if short { "LOCAL_REJECTED" } else { "UNKNOWN" };
     Box::pin(fixture.trade.strategy_decisions_turn()).await;
     let observed = fixture
         .trade
@@ -923,13 +941,20 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         .unwrap();
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap().len(),
-        1,
+        expected_posts,
         "automatic admission and recorded POST: {observed}"
     );
     assert_eq!(
-        observed["data"]["runtime_observation"]["last_failure_kind"], "UNKNOWN",
+        observed["data"]["runtime_observation"]["last_failure_kind"], expected_failure,
         "{observed}"
     );
+    if short {
+        assert_eq!(
+            observed["data"]["runtime_observation"]["last_failure_reason"],
+            "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED",
+            "{observed}"
+        );
+    }
     let last = source.0.load(Ordering::SeqCst);
     assert!(last > 0);
     let key = StrategyDecisionClaimCommand::key_for(
@@ -950,9 +975,20 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         .await
         .unwrap()
         .expect("shipping turn's durable opening intent");
-    assert_eq!(stored.state, IntentState::Unknown);
+    assert_eq!(stored.state, expected_state);
     assert_eq!(stored.plan.strategy_instance, INSTANCE);
-    assert_eq!(stored.plan.quantity, Decimal::new(1, 1));
+    if short {
+        assert_eq!(stored.plan.position_side, "short");
+        let summary = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(summary.global_reserved_usdt, "0");
+        assert_eq!(summary.reserved_entry_usd, "0");
+    } else {
+        assert_eq!(stored.plan.quantity, Decimal::new(1, 1));
+    }
     let operation = format!("strategy-open-origin:{}", stored.intent_id);
     let receipt = fixture
         .owner
@@ -967,7 +1003,10 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     // observation while the original order is unresolved.
     Box::pin(fixture.trade.strategy_decisions_turn()).await;
     assert_eq!(source.0.load(Ordering::SeqCst), last);
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        expected_posts
+    );
     let replay_status = fixture
         .trade
         .strategies(
@@ -985,7 +1024,7 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         "{replay_status}"
     );
     assert_eq!(
-        observation["last_failure_kind"], "UNKNOWN",
+        observation["last_failure_kind"], expected_failure,
         "{replay_status}"
     );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
@@ -1018,7 +1057,7 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         .unwrap()
         .unwrap();
     assert_eq!(recovered.intent_id, stored.intent_id);
-    assert_eq!(recovered.state, IntentState::Unknown);
+    assert_eq!(recovered.state, expected_state);
     let recovered_receipt = owner
         .operation(deadline(), account, operation)
         .await

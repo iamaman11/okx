@@ -84,7 +84,11 @@ pub(super) enum ExecuteOutcome {
 impl ExecuteOutcome {
     pub(super) fn require_strategy_dispatch_completion(&self) -> Result<(), StrategyTurnFailure> {
         match self {
-            Self::NoSend(report) => Err(report.data.rejection_origin.strategy_failure()),
+            Self::NoSend(report) => {
+                let mut failure = report.data.rejection_origin.strategy_failure();
+                failure.reason = report.data.primary_reason.clone();
+                Err(failure)
+            }
             Self::ExchangeRejected(_) => Err(StrategyTurnFailure::new(
                 StrategyFailureKind::ExchangeRejected,
                 "STRATEGY_EXCHANGE_REJECTED",
@@ -1114,65 +1118,27 @@ impl TradeService {
             // E1 staging: persist exactly what the live venue price, fee and
             // conversion sources can prove before requesting central risk.
             // The receipt says UNPROVEN; it cannot authorize the exchange.
-            let verified_entry = self
+            let verified_entry = match self
                 .bind_real_entry_quote(r, &control, &plan, &prepared, instrument, order, until)
-                .await?;
-            // An absent all-in proof is a native decision, not a reason to
-            // create a fictitious central RESERVE attempt and send a WSS
-            // request with null money. Finish the SQL intent as unsent,
-            // preserving the immutable known quote for trader inspection.
-            if verified_entry.is_none() {
-                let rejected = prepared.intent_id.clone();
-                r.execution
-                    .store
-                    .reject_unsent(until, rejected, "ENTRY_ALL_IN_COST_UNPROVEN".into())
-                    .await
-                    .map_err(err)?;
-                return Err("ENTRY_ALL_IN_COST_UNPROVEN".into());
-            }
-            // A census source can be refused by the REAL local REST
-            // limiter after SQL PREPARE, but before ANY Worker RESERVE.
-            // Leaving that intent PREPARED forces the public caller to
-            // guess whether it can safely issue another request. Complete
-            // the immutable SQL no-send terminal proof on the same owner:
-            // no exchange POST, no central risk/release or fabricated zero
-            // exposure. A failed local SQL commit stays UNKNOWN/no-resubmit.
+                .await
+            {
+                Ok(Some(entry)) => Some(entry),
+                Ok(None) => {
+                    return Self::reject_pre_reserve_no_send(
+                        r,
+                        &prepared,
+                        "ENTRY_ALL_IN_COST_UNPROVEN",
+                    )
+                    .await;
+                }
+                Err(reason) => {
+                    return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
+                }
+            };
             let census = match self.census_until(&state, until).await {
                 Ok(census) => census,
                 Err(reason) => {
-                    let pre_reserve_id = prepared.intent_id.clone();
-                    let rejected = pre_reserve_id.clone();
-                    let denied_reason = reason.clone();
-                    let rejection = async {
-                        r.execution
-                            .store
-                            .reject_unsent(deadline(), rejected.clone(), denied_reason)
-                            .await?;
-                        if !r
-                            .execution
-                            .store
-                            .unsent_before_reserve(deadline(), rejected)
-                            .await?
-                        {
-                            return Err(okx_trade_execution::StoreError::Invalid(
-                                "PRE_RESERVE_SQL_NO_SEND_PROOF_MISSING",
-                            ));
-                        }
-                        Ok(())
-                    }
-                    .await;
-                    if rejection.is_err() {
-                        return Ok(uncertain(
-                            &pre_reserve_id,
-                            "PRE_RESERVE_LOCAL_REJECTION_UNCONFIRMED_NO_RESUBMIT",
-                        ));
-                    }
-                    return completed_no_send_rejection(
-                        Some(&pre_reserve_id),
-                        RejectionOrigin::Local,
-                        &reason,
-                        ExecuteRiskReleaseState::NotReserved,
-                    );
+                    return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
                 }
             };
             let snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
@@ -1421,6 +1387,47 @@ impl TradeService {
                 Err(reason) => return Err(reason.into_reason()),
             }
         }
+    }
+
+    /// Every refusal after PREPARE but before RESERVE needs an original
+    /// terminal no-send proof, including unsupported entry-cost dimensions.
+    /// A failed owner commit remains UNKNOWN, never permission to resubmit.
+    async fn reject_pre_reserve_no_send(
+        r: &AccountResources,
+        prepared: &StoredIntent,
+        reason: &str,
+    ) -> Result<TradeOutcome, String> {
+        let rejected = prepared.intent_id.clone();
+        let rejection = async {
+            r.execution
+                .store
+                .reject_unsent(deadline(), rejected.clone(), reason.to_owned())
+                .await?;
+            if !r
+                .execution
+                .store
+                .unsent_before_reserve(deadline(), rejected)
+                .await?
+            {
+                return Err(okx_trade_execution::StoreError::Invalid(
+                    "PRE_RESERVE_SQL_NO_SEND_PROOF_MISSING",
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        if rejection.is_err() {
+            return Ok(uncertain(
+                &prepared.intent_id,
+                "PRE_RESERVE_LOCAL_REJECTION_UNCONFIRMED_NO_RESUBMIT",
+            ));
+        }
+        completed_no_send_rejection(
+            Some(&prepared.intent_id),
+            RejectionOrigin::Local,
+            reason,
+            ExecuteRiskReleaseState::NotReserved,
+        )
     }
 
     // PREPARED is already durable when this phase starts. Only native,

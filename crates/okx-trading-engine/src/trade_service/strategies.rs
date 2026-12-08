@@ -1056,7 +1056,20 @@ impl TradeService {
                                 "STRATEGY_DISPATCH_RECONCILIATION_PENDING",
                             ));
                         }
-                        IntentState::Filled | IntentState::Cancelled | IntentState::Rejected => {
+                        IntentState::Rejected => {
+                            if r.execution
+                                .store
+                                .unsent_before_reserve(deadline(), intent.intent_id.clone())
+                                .await
+                                .map_err(err)?
+                            {
+                                return Err(StrategyTurnFailure::new(
+                                    StrategyFailureKind::LocalRejected,
+                                    "STRATEGY_LOCAL_REJECTED",
+                                ));
+                            }
+                        }
+                        IntentState::Filled | IntentState::Cancelled => {
                             // This observation is only about dispatch
                             // eligibility. Terminal settlement is still
                             // reported by the financial owner.
