@@ -514,7 +514,19 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
+    // The fixture already obtained a verified private connection generation
+    // and an installed opening. This named capture owns the original finite
+    // source feed while refreshing readiness, rather than contending with a
+    // simultaneous timer-driven capture. Release before Execute so the
+    // normal periodic capture and all production admission remain active.
+    let capture_lease = tokio::time::timeout(
+        Duration::from_secs(3),
+        fixture._account.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("named entry capture lease");
     refresh_flat_entry_evidence(fixture).await;
+    drop(capture_lease);
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     // The test's source quotes keep their original timestamps; the separate
     // public clock evidence must be sampled when the exchange serves it.
