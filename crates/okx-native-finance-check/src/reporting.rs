@@ -49,31 +49,38 @@ pub(super) fn record_failures(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TimeoutPhase {
     Readiness,
+    SourceIdentity,
+    CampaignOpening,
     Teardown,
     Unknown,
 }
 
 fn timeout_phase(section: &str) -> TimeoutPhase {
-    let mut readiness = false;
-    let mut teardown = false;
+    let mut phase = TimeoutPhase::Unknown;
     for line in section.lines().map(str::trim) {
-        match line {
+        let next = match line {
             // An exact `expect(...)` timeout panic is phase evidence. A
             // marker printed before an await or embedded in a source payload
             // cannot prove where the timeout actually happened.
-            "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())" => readiness = true,
-            "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())" => teardown = true,
-            // Existing fixture `finish()` already has an exact expectation
-            // naming the phase. Preserve that proof without editing Engine.
-            "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())" => teardown = true,
-            _ => {}
+            "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())" => TimeoutPhase::Readiness,
+            "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())" => {
+                TimeoutPhase::SourceIdentity
+            }
+            "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())" => {
+                TimeoutPhase::CampaignOpening
+            }
+            "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())"
+            | "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())" => {
+                TimeoutPhase::Teardown
+            }
+            _ => continue,
+        };
+        if phase != TimeoutPhase::Unknown && phase != next {
+            return TimeoutPhase::Unknown;
         }
+        phase = next;
     }
-    match (readiness, teardown) {
-        (true, false) => TimeoutPhase::Readiness,
-        (false, true) => TimeoutPhase::Teardown,
-        _ => TimeoutPhase::Unknown,
-    }
+    phase
 }
 
 /// Classify a libtest panic without copying untrusted test output (which can
@@ -89,6 +96,8 @@ fn failure_cause(output: &str, test: &str) -> &'static str {
     } else if section.contains("panicked at") && section.contains("Elapsed(())") {
         match timeout_phase(section) {
             TimeoutPhase::Readiness => "TEST_READINESS_TIMEOUT",
+            TimeoutPhase::SourceIdentity => "TEST_SOURCE_IDENTITY_TIMEOUT",
+            TimeoutPhase::CampaignOpening => "TEST_CAMPAIGN_OPENING_TIMEOUT",
             TimeoutPhase::Teardown => "TEST_TEARDOWN_TIMEOUT",
             TimeoutPhase::Unknown => "TEST_TIMEOUT_PHASE_UNKNOWN",
         }
@@ -129,6 +138,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     | "TEST_PANIC"
                     | "CLOCK_EVIDENCE_REJECTED"
                     | "TEST_READINESS_TIMEOUT"
+                    | "TEST_SOURCE_IDENTITY_TIMEOUT"
+                    | "TEST_CAMPAIGN_OPENING_TIMEOUT"
                     | "TEST_TEARDOWN_TIMEOUT"
                     | "TEST_TIMEOUT_PHASE_UNKNOWN"
             )
@@ -361,6 +372,18 @@ mod tests {
         let test = "native::witness";
         let cases = [
             ("Elapsed(())", "TEST_TIMEOUT_PHASE_UNKNOWN"),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())",
+                "TEST_SOURCE_IDENTITY_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())",
+                "TEST_CAMPAIGN_OPENING_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
             (
                 "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())",
                 "TEST_READINESS_TIMEOUT",

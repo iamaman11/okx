@@ -844,17 +844,14 @@ impl TradeService {
                 })
                 .await;
                 match result {
-                    Ok(Ok(())) => {
-                        // A successfully reconciled source needs a fresh
-                        // cheap readiness read on the next maintenance turn.
-                        // Do not back off into 30s windows of stale admission.
+                    Ok(result) => {
                         self.recovery_schedule
                             .lock()
                             .await
-                            .finish("campaign-opening", &authority.state.campaign_id);
-                    }
-                    Ok(Err(reason)) => {
-                        eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason={reason}");
+                            .observe_campaign_opening(&authority.state.campaign_id, &result);
+                        if let Err(reason) = result {
+                            eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason={reason}");
+                        }
                     }
                     Err(_) => {
                         eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason=TIMEOUT");

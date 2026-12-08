@@ -34,7 +34,7 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 19] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 20] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -54,6 +54,8 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 19] = [
     "accounts::native_trade_contracts::native_partial_entry::risk_book_contract_native_partial_sources_missing_bill_then_terminal_status_and_replay",
     "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_safety_cancel_unavailable_ack_is_not_reposted_or_released",
     "accounts::native_trade_contracts::risk_book_contract_native_public_execute_lost_ack_and_replay_send_once",
+    // The original maintenance opening also depends on real capture clocks.
+    "accounts::native_trade_contracts::risk_book_contract_native_maintenance_installs_original_opening_before_market_admission",
     // The public A-settlement/B-admission proof uses captured source clocks,
     // an actual two-second maintenance turn and three-second SQL deadlines.
     // Four concurrent heavy fixtures can expire its source freshness window.
@@ -623,8 +625,11 @@ mod timing_tests {
         let post_held = "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only";
         assert!(!actual[0].names.contains(post_held));
         assert!(actual[1].names.contains(post_held));
-        assert_eq!(actual[0].names.len(), 47);
-        assert_eq!(actual[1].names.len(), 19);
+        let opening = "accounts::native_trade_contracts::risk_book_contract_native_maintenance_installs_original_opening_before_market_admission";
+        assert!(!actual[0].names.contains(opening));
+        assert!(actual[1].names.contains(opening));
+        assert_eq!(actual[0].names.len(), 46);
+        assert_eq!(actual[1].names.len(), 20);
         // No other package may silently acquire a relaxed schedule.
         for package in [
             "okx-trade-execution",

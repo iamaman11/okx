@@ -762,6 +762,12 @@ impl TradeService {
             return Err("ENTRY_OPENING_COHORT_UNAVAILABLE".into());
         }
         let through = now().saturating_sub(2_000);
+        if through <= from {
+            // A newly configured campaign has not yet reached the existing
+            // completed-history cutoff. Keep this normal state pending;
+            // do not send an invalid interval to the financial SQL owner.
+            return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
+        }
         for account in cohort {
             if Instant::now() >= until {
                 return Err("COMMAND_EXPIRED".into());

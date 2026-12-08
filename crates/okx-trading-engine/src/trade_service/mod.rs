@@ -163,6 +163,18 @@ impl RecoverySchedule {
         true
     }
 
+    fn observe_campaign_opening(&mut self, campaign: &str, result: &Result<(), String>) {
+        // The next original source capture may complete a normal pending
+        // window. Exponential backoff is for failures, not a moving frontier.
+        // This changes scheduling only: every turn must prove fresh SQL
+        // coverage and identity before it can install or refresh readiness.
+        if result.is_ok()
+            || matches!(result, Err(reason) if reason == "ENTRY_BASELINE_CAPTURE_PENDING")
+        {
+            self.finish("campaign-opening", campaign);
+        }
+    }
+
     fn finish(&mut self, account: &str, intent: &str) {
         self.attempts
             .remove(&(account.to_owned(), intent.to_owned()));
@@ -194,6 +206,33 @@ impl RecoverySchedule {
 #[cfg(test)]
 mod recovery_schedule_tests {
     use super::*;
+    #[test]
+    fn pending_campaign_capture_keeps_next_turn_due_but_failures_back_off() {
+        let mut schedule = RecoverySchedule::default();
+        let start = Instant::now();
+        let campaign = "campaign";
+        for turn in 0..8 {
+            let at = start + Duration::from_secs(turn);
+            assert!(schedule.due("campaign-opening", campaign, at));
+            schedule.observe_campaign_opening(
+                campaign,
+                &Err("ENTRY_BASELINE_CAPTURE_PENDING".into()),
+            );
+        }
+
+        let at = start + Duration::from_secs(8);
+        assert!(schedule.due("campaign-opening", campaign, at));
+        schedule.observe_campaign_opening(
+            campaign,
+            &Err("ENTRY_OPENING_FINANCE_PROVENANCE_UNSEALED".into()),
+        );
+        assert!(!schedule.due("campaign-opening", campaign, at));
+        let next = at + Duration::from_secs(2);
+        assert!(schedule.due("campaign-opening", campaign, next));
+        schedule.observe_campaign_opening(campaign, &Ok(()));
+        assert!(schedule.due("campaign-opening", campaign, next));
+    }
+
     #[test]
     fn bounded_exponential_backoff_and_one_incident() {
         let mut r = RecoverySchedule::default();

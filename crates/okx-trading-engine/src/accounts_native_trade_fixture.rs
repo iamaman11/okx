@@ -636,7 +636,7 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             }
         })
         .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY");
         // Finish the in-flight production source turn and keep subsequent
         // timer turns outside this explicit fixture setup boundary. The
         // manual capture below still uses the original venue and SQL owners.
