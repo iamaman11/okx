@@ -71,11 +71,7 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
     matches!(bill.bill_sub_type.as_str(), "355" | "112" | "113")
 }
 
-fn futures_bill_owner(
-    bill: &CapturedBill,
-    component: &str,
-    owner: Option<&str>,
-) -> Option<String> {
+fn futures_bill_owner(bill: &CapturedBill, component: &str, owner: Option<&str>) -> Option<String> {
     let futures = bill
         .futures_source
         .as_ref()
