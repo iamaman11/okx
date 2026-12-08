@@ -158,8 +158,7 @@ mod tests {
             "../../../../contracts/closed-price-composition-golden.json"
         ))
         .unwrap();
-        let plan: ClosedPricePlanV1 =
-            serde_json::from_value(fixture["engine"].clone()).unwrap();
+        let plan: ClosedPricePlanV1 = serde_json::from_value(fixture["engine"].clone()).unwrap();
         assert_eq!(plan.required_history(), Ok(5));
         for case in fixture["cases"].as_array().unwrap() {
             let prices: Vec<f64> = serde_json::from_value(case["close"].clone()).unwrap();
@@ -177,7 +176,10 @@ mod tests {
             } else {
                 PositionTarget::Flat
             };
-            assert_eq!(evaluate(&plan, &bars), Ok(StrategyDecision::SetTarget(target)));
+            assert_eq!(
+                evaluate(&plan, &bars),
+                Ok(StrategyDecision::SetTarget(target))
+            );
         }
     }
 

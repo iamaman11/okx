@@ -41,7 +41,9 @@ mod closed_price_composition_parity {
             let prices: Vec<f64> = serde_json::from_value(case["close"].clone()).unwrap();
             let result = plan.evaluate(&prices);
             assert!((result["mean"].0.unwrap() - case["mean"].as_f64().unwrap()).abs() < 1e-12);
-            assert!((result["previous"].0.unwrap() - case["previous"].as_f64().unwrap()).abs() < 1e-12);
+            assert!(
+                (result["previous"].0.unwrap() - case["previous"].as_f64().unwrap()).abs() < 1e-12
+            );
             let signal = if case["signal"].as_bool().unwrap() {
                 1.0
             } else {
