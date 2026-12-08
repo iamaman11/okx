@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+#[path = "public_futures_history.rs"]
+mod futures_history;
+pub use futures_history::{CapturedFuturesPrice, FuturesPriceKind};
+
 use crate::{
     client::{CapturedPublicRows, OkxPublicClient},
     error::OkxError,

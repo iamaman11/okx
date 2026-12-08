@@ -561,6 +561,9 @@ fn public_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Optio
         "/api/v5/market/index-tickers" => (10, 2_000),
         "/api/v5/public/funding-rate" => (10, 2_000),
         "/api/v5/public/funding-rate-history" => (10, 2_000),
+        "/api/v5/public/settlement-history" | "/api/v5/public/delivery-exercise-history" => {
+            (40, 2_000)
+        }
         "/api/v5/public/open-interest" => (10, 2_000),
         "/api/v5/rubik/stat/contracts/open-interest-history" => (10, 2_000),
         "/api/v5/market/history-candles" => (10, 2_000),
@@ -573,6 +576,17 @@ fn public_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Optio
         | "/api/v5/rubik/stat/contracts/open-interest-history" => param(params, "instId")
             .map(|value| format!("public_ip+instrument:{value}"))
             .or_else(|| Some("public_ip".to_owned())),
+        "/api/v5/public/settlement-history" => param(params, "instFamily")
+            .map(|family| format!("public_ip+family:{family}"))
+            .or_else(|| Some("public_ip".to_owned())),
+        "/api/v5/public/delivery-exercise-history" => {
+            match (param(params, "instType"), param(params, "instFamily")) {
+                (Some(kind), Some(family)) => {
+                    Some(format!("public_ip+type:{kind}+family:{family}"))
+                }
+                _ => Some("public_ip".to_owned()),
+            }
+        }
         _ => Some("public_ip".to_owned()),
     };
     (max_requests, window_ms, scope)
@@ -827,6 +841,47 @@ mod tests {
         assert_eq!(oi_btc.domains[0].max_requests, 10);
         assert_eq!(oi_btc.domains[0].window_ms, 2_000);
         assert_ne!(oi_btc.domains[0].key, oi_eth.domains[0].key);
+    }
+
+    #[test]
+    fn futures_lifecycle_history_uses_documented_independent_rate_domains() {
+        let budget = RateBudget::new();
+        let settlement = |family: &str| {
+            budget.public_rest_plan(
+                "/api/v5/public/settlement-history",
+                &[("instFamily", family.to_owned())],
+            )
+        };
+        let delivery = |kind: &str, family: &str| {
+            budget.public_rest_plan(
+                "/api/v5/public/delivery-exercise-history",
+                &[
+                    ("instType", kind.to_owned()),
+                    ("instFamily", family.to_owned()),
+                ],
+            )
+        };
+        let daily = settlement("BTC-USDT");
+        let final_price = delivery("FUTURES", "BTC-USDT");
+        assert_ne!(daily.domains[0].key, final_price.domains[0].key);
+        assert_ne!(daily.domains[0].key, settlement("ETH-USDT").domains[0].key);
+        assert_ne!(
+            final_price.domains[0].key,
+            delivery("OPTION", "BTC-USDT").domains[0].key
+        );
+        assert_ne!(
+            final_price.domains[0].key,
+            delivery("FUTURES", "ETH-USDT").domains[0].key
+        );
+        let at = Instant::now();
+        for plan in [daily, final_price] {
+            assert_eq!(plan.domains[0].max_requests, 40);
+            assert_eq!(plan.domains[0].window_ms, 2_000);
+            for _ in 0..40 {
+                budget.admit_at(&plan, at).unwrap();
+            }
+            assert!(budget.admit_at(&plan, at).is_err());
+        }
     }
 
     #[test]

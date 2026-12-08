@@ -1,6 +1,9 @@
 //! Public Native Execute: exact ACK classification and concurrent no-send.
 //! Reuses the original fresh owner, parser, source capture and public caller.
-use super::filled_fixture::opened_market;
+use super::filled_fixture::{
+    keep_captured_readiness_current, opened_market, opened_market_with_public_client,
+    stop_captured_readiness,
+};
 use super::*;
 
 fn expect_create(fixture: &NativeFixture, envelope_code: &str, ack: Value) {
@@ -62,18 +65,39 @@ async fn risk_book_contract_native_execute_all_failed_envelope_preserves_bound_r
 
 async fn bound_rejection(envelope_code: &str) {
     let mut fixture = fixture().await;
-    let (stop, task, _socket, _public) = opened_market(&mut fixture).await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, task, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     expect_create(
         &fixture,
         envelope_code,
         json!([{"ordId":"","clOrdId":"__REQUEST_CL_ORD_ID__",
         "sCode":"51008","sMsg":"Insufficient balance"}]),
     );
-    let reply = fixture
+    let result = fixture
         .trade
         .trade(&fixture.config.alias, &request(), Some(&fixture.authority))
-        .await
-        .expect("an exact venue rejection is a known outcome");
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let reply = result.expect("an exact venue rejection is a known outcome");
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     assert_eq!(reply["data"]["state"], "REJECTED", "{reply}");
     assert_eq!(
         reply["data"]["exchange_code"], "51008",
