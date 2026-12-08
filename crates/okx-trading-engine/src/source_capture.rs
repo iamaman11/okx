@@ -708,12 +708,10 @@ async fn capture_bills(
         if time < t0 {
             continue;
         }
-        let futures_trade = row.instrument_type == "FUTURES"
-            && row.bill_type == "2"
-            && matches!(row.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
-        let futures_source = (matches!(row.bill_sub_type.as_str(), "355" | "112" | "113")
-            || futures_trade)
-            .then(|| okx_trade_execution::FuturesBillSource {
+        // Retain every original FUTURES bill, even when its economic
+        // classification is not yet supported by the history replay.
+        let futures_source =
+            (row.instrument_type == "FUTURES").then(|| okx_trade_execution::FuturesBillSource {
                 instrument_type: row.instrument_type,
                 margin_mode: row.margin_mode,
                 reported_size: row.sz,

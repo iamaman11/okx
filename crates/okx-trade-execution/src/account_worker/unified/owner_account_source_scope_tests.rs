@@ -1310,6 +1310,14 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
             event_at_ms: at,
         });
     }
+    let mut unclassified = page.rows[0].clone();
+    unclassified.bill_id = "unclassified-futures-event".into();
+    unclassified.client_order_id.clear();
+    unclassified.order_id.clear();
+    unclassified.trade_id.clear();
+    unclassified.bill_type = "99".into();
+    unclassified.bill_sub_type = "999".into();
+    unclassified.time = 159;
     owner
         .ingest_captured_bills(key('a'), page, conversion())
         .await
@@ -1424,6 +1432,39 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .await
         .unwrap();
     assert_eq!(attributed, 0);
+
+    // An unlinked, unsupported FUTURES bill remains evidence and invalidates
+    // reconstruction instead of disappearing because no order references it.
+    let mut next = cursor("bills", "account");
+    next.cursor.clear();
+    next.watermark = 201;
+    owner
+        .ingest_captured_bills(
+            key('a'),
+            CapturedBillPage {
+                cursor: next,
+                rows: vec![unclassified],
+            },
+            conversion(),
+        )
+        .await
+        .unwrap();
+    let retained = owner
+        .submit(|db| {
+            Ok(db.query_row::<bool, _, _>(
+                "SELECT EXISTS(SELECT 1 FROM futures_bill_sources
+                 WHERE bill_id='unclassified-futures-event')",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(retained);
+    assert!(matches!(
+        read().await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_UNMATCHED_BILL"))
+    ));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }

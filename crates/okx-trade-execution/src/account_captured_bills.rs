@@ -72,15 +72,12 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
 }
 
 // A dated symbol is a rejection signal, never proof of product mechanics.
-fn dated_trade_bill(bill: &CapturedBill) -> bool {
-    bill.bill_type == "2"
-        && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6")
-        && bill
-            .instrument_id
-            .rsplit_once('-')
-            .is_some_and(|(_, expiry)| {
-                expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
-            })
+fn dated_bill(bill: &CapturedBill) -> bool {
+    bill.instrument_id
+        .rsplit_once('-')
+        .is_some_and(|(_, expiry)| {
+            expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 fn futures_bill_owner(bill: &CapturedBill, component: &str, owner: Option<&str>) -> Option<String> {
@@ -106,10 +103,9 @@ fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
 
 impl FuturesBillSource {
     fn verify(&self, bill: &CapturedBill) -> StoreResult<()> {
-        let ordinary_trade =
-            bill.bill_type == "2" && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
-        if !(lifecycle_bill(bill) || ordinary_trade)
-            || self.instrument_type != "FUTURES"
+        // Retention does not classify an unknown economic event. Its
+        // instrument association must survive to the replay's reverse check.
+        if self.instrument_type != "FUTURES"
             || bill.instrument_id.is_empty()
             || bill.bill_id.is_empty()
             || (bill.bill_sub_type == "355"
@@ -204,7 +200,7 @@ impl AccountStore {
         if !input
             .rows
             .iter()
-            .any(|b| lifecycle_bill(b) || dated_trade_bill(b) || b.futures_source.is_some())
+            .any(|b| lifecycle_bill(b) || dated_bill(b) || b.futures_source.is_some())
         {
             return Ok(());
         }
@@ -225,7 +221,7 @@ impl AccountStore {
             Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
         for bill in input.rows.iter().filter(|b| b.time >= initialized_at) {
             let Some(source) = bill.futures_source.as_ref() else {
-                if lifecycle_bill(bill) || dated_trade_bill(bill) {
+                if lifecycle_bill(bill) || dated_bill(bill) {
                     return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"));
                 }
                 continue;
