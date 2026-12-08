@@ -927,6 +927,11 @@ impl TradeService {
             .await;
     }
 
+    #[cfg(test)]
+    pub(crate) async fn recorded_strategy_turn(&self) {
+        self.strategy_decisions_turn().await;
+    }
+
     async fn strategy_decisions_turn(&self) {
         use futures_util::{StreamExt, stream};
         stream::iter(self.accounts.list().await)
