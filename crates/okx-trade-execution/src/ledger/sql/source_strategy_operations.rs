@@ -1724,10 +1724,75 @@ mod tests {
         let mut db = Connection::open(&path).unwrap();
         db.pragma_update(None, "foreign_keys", "ON").unwrap();
         let tx = db.transaction().unwrap();
-        let recovered = AccountStore::next_strategy_close_origin_sql(&tx, scope, origin).unwrap();
+        let recovered =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
         assert_eq!(recovered.close_key().unwrap(), residual.idempotency_key);
         AccountStore::verify_strategy_close_origin_sql(&tx, scope, &recovered, &residual, 60_005)
             .unwrap();
+
+        // Persist the second reducing intent, not just its admissibility.
+        // A second partial terminal fill must advance from this intent,
+        // never from the first close or a caller-supplied predecessor.
+        residual.client_order_id = "residual-client".into();
+        residual.request_hash = "residual-hash".into();
+        residual.plan_hash = "residual-plan".into();
+        child.decision_id = "residual-decision".into();
+        child.input_digest = "residual-input".into();
+        AccountStore::prepare_sql_transaction(&tx, Some(scope), &child, &residual).unwrap();
+        let stored = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", "residual")
+            .unwrap()
+            .unwrap();
+        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &recovered, &stored, 60_005)
+            .unwrap();
+        tx.execute(
+            "UPDATE intents SET state='CANCELLED' WHERE intent_id='residual'",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='0.5' WHERE lot_id='owned'",
+            [],
+        )
+        .unwrap();
+        let replay =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+        assert_eq!(replay.close_key().unwrap(), residual.idempotency_key);
+        // Same SQL proof boundary as above; signed venue capture is covered
+        // separately. An unproved terminal remainder cannot advance.
+        AccountStore::insert_strategy_receipt_sql(
+            &tx,
+            Some(scope),
+            "local-close-evidence:residual",
+            "LOCAL_CLOSE_TERMINAL_EVIDENCE",
+            &residual.request_hash,
+            &"b".repeat(64),
+            60_006,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+
+        let mut db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = db.transaction().unwrap();
+        let third =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+        assert_eq!(third.predecessor_intent_id.as_deref(), Some("residual"));
+        assert_ne!(third.close_key().unwrap(), residual.idempotency_key);
+        assert_ne!(third.close_key().unwrap(), origin.close_key().unwrap());
+        residual.idempotency_key = third.close_key().unwrap();
+        residual.intent_id = "third-close".into();
+        residual.plan.quantity = Decimal::new(5, 1);
+        AccountStore::verify_strategy_close_origin_sql(&tx, scope, &third, &residual, 60_007)
+            .unwrap();
+        // An older predecessor must not authorize the same residual exposure.
+        let mut stale = third.clone();
+        stale.predecessor_intent_id = Some("close".into());
+        residual.idempotency_key = stale.close_key().unwrap();
+        assert!(matches!(
+            AccountStore::verify_strategy_close_origin_sql(&tx, scope, &stale, &residual, 60_007),
+            Err(StoreError::Invalid("STRATEGY_CLOSE_SUCCESSOR_CHANGED"))
+        ));
         tx.commit().unwrap();
         drop(db);
         std::fs::remove_file(path).unwrap();
