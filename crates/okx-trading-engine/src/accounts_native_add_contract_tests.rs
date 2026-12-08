@@ -452,16 +452,17 @@ impl HttpTransport for AddReferenceHttp {
             assert_eq!(request.method(), "GET");
             assert_eq!(request.url().path(), "/api/v5/public/instruments");
             assert!(request.headers().get("OK-ACCESS-KEY").is_none());
-            let (partition, body) = self
-                .pages
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("only explicitly budgeted complete public reference refreshes");
-            assert_eq!(
-                request.url().query_pairs().collect::<Vec<_>>(),
-                vec![("instType".into(), partition.into())]
-            );
+            let query = request.url().query_pairs().collect::<Vec<_>>();
+            assert_eq!(query.len(), 1);
+            assert_eq!(query[0].0, "instType");
+            let body = {
+                let mut pages = self.pages.lock().unwrap();
+                let index = pages
+                    .iter()
+                    .position(|(partition, _)| query[0].1.as_ref() == *partition)
+                    .expect("only explicitly budgeted complete public reference refreshes");
+                pages.remove(index).unwrap().1
+            };
             self.delivered.fetch_add(1, Ordering::SeqCst);
             Ok(okx_api::RawHttpResponse {
                 status: okx_api::HttpStatusCode::OK,

@@ -764,6 +764,68 @@ fn trace_trade<'a, F: std::future::Future + Send + 'a>(
 }
 
 impl TradeService {
+    /// Final reads remain fail-closed. On refusal only, collect the existing
+    /// owner diagnostic; its subsequent observation never authorizes a send.
+    async fn market_at_execution_boundary(
+        &self,
+        instrument: &str,
+        stage: &'static str,
+        until: Instant,
+    ) -> Result<okx_observation::LiveMarketSnapshot, String> {
+        let checked_at = now() as u64;
+        let result = self
+            .public_ws
+            .risk_fresh_snapshot(
+                instrument,
+                checked_at,
+                crate::config::QUOTE_MAX_AGE_MS,
+                crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+                Timestamp::now().to_string(),
+            )
+            .await;
+        if let Err(ref failure) = result {
+            let observed_at = now() as u64;
+            let quality = self
+                .public_ws
+                .risk_quality_snapshot(
+                    instrument,
+                    observed_at,
+                    crate::config::QUOTE_MAX_AGE_MS,
+                    crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+                )
+                .await;
+            if let Ok(quality) = quality {
+                tracing::warn!(
+                    owner = "execution.market",
+                    stage,
+                    instrument,
+                    checked_at,
+                    observed_at,
+                    remaining_ms = until.saturating_duration_since(Instant::now()).as_millis() as u64,
+                    reason = %quality.reason,
+                    readiness = ?quality.quality,
+                    connection_generation = quality.connection_generation,
+                    reference_generation = %quality.reference_generation,
+                    oldest_receive_ms = ?quality.oldest_required_receive_ms,
+                    sequence_continuity = quality.sequence_continuity_proven,
+                    book_seq = ?quality.order_book_seq_id,
+                    error = %failure,
+                    "market admission refused; subsequent source diagnostic"
+                );
+            } else {
+                tracing::warn!(
+                    owner = "execution.market",
+                    stage,
+                    instrument,
+                    checked_at,
+                    error = %failure,
+                    "market admission refused; source diagnostic unavailable"
+                );
+            }
+        }
+        result.map_err(err)
+    }
+
     pub fn new(
         accounts: Arc<AccountRuntimeRegistry>,
         public_ws: PublicWsHandle,

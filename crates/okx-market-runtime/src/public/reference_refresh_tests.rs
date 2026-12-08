@@ -26,6 +26,7 @@ impl okx_ws::WsConnector for PendingConnector {
 struct RawReference {
     pages: Mutex<VecDeque<(&'static str, Vec<u8>)>>,
     reads: AtomicUsize,
+    partition_barrier: Option<Arc<tokio::sync::Barrier>>,
 }
 impl HttpTransport for RawReference {
     fn send(&self, request: HttpRequest, _deadline: Instant) -> HttpSend<'_> {
@@ -36,17 +37,21 @@ impl HttpTransport for RawReference {
             {
                 return Err(OkxError::Response("REFERENCE_TEST_UNEXPECTED_ROUTE".into()));
             }
-            let (kind, body) = self
-                .pages
-                .lock()
-                .unwrap()
-                .pop_front()
-                .ok_or_else(|| OkxError::Response("REFERENCE_TEST_EXHAUSTED".into()))?;
-            assert_eq!(
-                request.url().query_pairs().collect::<Vec<_>>(),
-                vec![("instType".into(), kind.into())]
-            );
+            let query = request.url().query_pairs().collect::<Vec<_>>();
+            assert_eq!(query.len(), 1);
+            assert_eq!(query[0].0, "instType");
+            let body = {
+                let mut pages = self.pages.lock().unwrap();
+                let index = pages
+                    .iter()
+                    .position(|(kind, _)| query[0].1.as_ref() == *kind)
+                    .ok_or_else(|| OkxError::Response("REFERENCE_TEST_EXHAUSTED".into()))?;
+                pages.remove(index).unwrap().1
+            };
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(barrier) = &self.partition_barrier {
+                barrier.wait().await;
+            }
             Ok(RawHttpResponse {
                 status: HttpStatusCode::OK,
                 headers: Default::default(),
@@ -68,6 +73,14 @@ fn setup(
     tick: &str,
     futures_response: Vec<u8>,
 ) -> (PublicWsCoordinator, PublicWsHandle, Arc<RawReference>) {
+    setup_with_barrier(tick, futures_response, None)
+}
+
+fn setup_with_barrier(
+    tick: &str,
+    futures_response: Vec<u8>,
+    partition_barrier: Option<Arc<tokio::sync::Barrier>>,
+) -> (PublicWsCoordinator, PublicWsHandle, Arc<RawReference>) {
     let raw = Arc::new(RawReference {
         pages: Mutex::new(
             [
@@ -77,6 +90,7 @@ fn setup(
             .into(),
         ),
         reads: AtomicUsize::new(0),
+        partition_barrier,
     });
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
     let rate = RateBudget::new();
@@ -153,6 +167,34 @@ async fn risk_book_contract_reference_unchanged_rest_preserves_books_and_fresh_r
         2,
         "fresh rules do not poll REST"
     );
+}
+
+#[tokio::test]
+async fn independent_reference_partitions_both_start_before_atomic_publication() {
+    // A sequential implementation cannot pass this barrier: neither
+    // partition replies until the other actual REST request has arrived.
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let (mut coordinator, handle, raw) =
+        setup_with_barrier("0.1", envelope(json!([])), Some(barrier));
+    let old = handle.reference_snapshot().await;
+    let refresh = handle.ensure_fresh_instrument_rules("BTC-USDT-SWAP", deadline());
+    let owner = async {
+        let command = tokio::time::timeout_at(deadline().into(), coordinator.commands.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(raw.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            handle.reference_snapshot().await.source_received_at(),
+            old.source_received_at()
+        );
+        assert!(!coordinator.apply_command(command).await);
+    };
+    let (result, ()) = tokio::join!(refresh, owner);
+    let rules = result.unwrap();
+    assert_eq!(rules.reference_generation, old.generation().as_str());
+    assert_ne!(rules.source_received_at, old.source_received_at());
+    assert!(raw.pages.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -244,6 +286,7 @@ async fn uninitialized_owner_stays_unavailable_offline_then_recovers_through_ref
     let raw = Arc::new(RawReference {
         pages: Mutex::new(VecDeque::new()),
         reads: AtomicUsize::new(0),
+        partition_barrier: None,
     });
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
     let rate = RateBudget::new();
@@ -334,6 +377,7 @@ async fn first_instrument_request_acquires_initial_reference_without_prior_query
             .into(),
         ),
         reads: AtomicUsize::new(0),
+        partition_barrier: None,
     });
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
     let rate = RateBudget::new();

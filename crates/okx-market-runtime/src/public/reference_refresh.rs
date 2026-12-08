@@ -145,14 +145,20 @@ impl PublicWsHandle {
         // A single-symbol update cannot renew a registry-global source time.
         let source_floor = format!("{:.3}", Timestamp::now());
         let reference = tokio::time::timeout_at(deadline.into(), async {
-            let swap = api
-                .instruments(InstrumentType::Swap, None)
-                .await
-                .map_err(|error| PublicRuntimeError::ReferenceSource(error.to_string()))?;
-            let futures = api
-                .instruments(InstrumentType::Futures, None)
-                .await
-                .map_err(|error| PublicRuntimeError::ReferenceSource(error.to_string()))?;
+            // Independent partitions share the original deadline and rate
+            // budget. Neither is published until both have been validated.
+            let (swap, futures) = tokio::try_join!(
+                async {
+                    api.instruments(InstrumentType::Swap, None)
+                        .await
+                        .map_err(|error| PublicRuntimeError::ReferenceSource(error.to_string()))
+                },
+                async {
+                    api.instruments(InstrumentType::Futures, None)
+                        .await
+                        .map_err(|error| PublicRuntimeError::ReferenceSource(error.to_string()))
+                },
+            )?;
             if swap.iter().any(|row| row.instrument_type != "SWAP")
                 || futures.iter().any(|row| row.instrument_type != "FUTURES")
             {

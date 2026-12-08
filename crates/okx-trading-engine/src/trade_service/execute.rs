@@ -1633,16 +1633,8 @@ impl TradeService {
             return Err("POLICY_CHANGED".into());
         }
         let market = self
-            .public_ws
-            .risk_fresh_snapshot(
-                instrument,
-                now() as u64,
-                crate::config::QUOTE_MAX_AGE_MS,
-                crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
-                Timestamp::now().to_string(),
-            )
-            .await
-            .map_err(err)?;
+            .market_at_execution_boundary(instrument, "before_venue_send", until)
+            .await?;
         validate_generation(plan.source_generation, market.generation as i64)?;
         if increase
             && (!r.source_identity_ready().await
