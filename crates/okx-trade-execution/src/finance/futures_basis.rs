@@ -41,11 +41,22 @@ pub struct FuturesBasisHistory {
     pub fills: Vec<FuturesHistoricalFill>,
 }
 
+/// Distinct venue cash and strategy FIFO PnL for one original reduction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesHistoricalReduction {
+    pub fill_id: String,
+    pub bill_id: String,
+    pub instance_id: String,
+    pub venue_pnl: Decimal,
+    pub strategy_pnl: Decimal,
+}
+
 #[derive(Debug, Clone)]
 pub struct FuturesBasisReplay {
     pub contracts: Decimal,
     pub basis: FuturesVenueBasis,
     pub lots: Vec<PositionLot>,
+    pub reductions: Vec<FuturesHistoricalReduction>,
 }
 
 // Decimal checked multiplication/addition may round at its representable
@@ -132,6 +143,7 @@ pub fn replay_linear_futures_basis(
     }
     let mut owned_notional = entry_notional;
     let mut previous = history.anchor_at_ms;
+    let mut historical_reductions = Vec::new();
     for fill in &history.fills {
         if fill.fill_id.is_empty()
             || !fill_ids.insert(fill.fill_id.as_str())
@@ -221,6 +233,13 @@ pub fn replay_linear_futures_basis(
                 contracts = exact_sub(contracts, fill.contracts)?;
                 entry_notional = exact_sub(entry_notional, released)?;
                 difference = exact_add(difference, exact_sub(strategy_pnl, reported_venue_pnl)?)?;
+                historical_reductions.push(FuturesHistoricalReduction {
+                    fill_id: fill.fill_id.clone(),
+                    bill_id: fill.bill_id.clone(),
+                    instance_id: fill.instance_id.clone(),
+                    venue_pnl: reported_venue_pnl,
+                    strategy_pnl,
+                });
                 if contracts == Decimal::ZERO
                     && (entry_notional != Decimal::ZERO || difference != Decimal::ZERO)
                 {
@@ -266,6 +285,7 @@ pub fn replay_linear_futures_basis(
             prior_strategy_minus_venue_pnl: difference,
         },
         lots,
+        reductions: historical_reductions,
     })
 }
 
@@ -321,6 +341,16 @@ mod tests {
             assert_eq!(
                 replay.basis.prior_strategy_minus_venue_pnl,
                 Decimal::from(10) * side.direction()
+            );
+            assert_eq!(
+                replay.reductions,
+                vec![FuturesHistoricalReduction {
+                    fill_id: "c".into(),
+                    bill_id: "bill:c".into(),
+                    instance_id: "strategy-a".into(),
+                    venue_pnl: Decimal::from(20) * side.direction(),
+                    strategy_pnl: Decimal::from(30) * side.direction(),
+                }]
             );
             assert_eq!(replay.lots.len(), 1);
             assert_eq!(replay.lots[0].instance_id.as_deref(), Some("strategy-b"));

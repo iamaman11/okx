@@ -1264,6 +1264,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         let result = &results[index];
         assert_eq!(result.projection.venue_pnl, Decimal::from(expected));
         assert_eq!(result.projection.strategy_pnl, Decimal::from(expected));
+        assert!(result.prior_reductions.is_empty());
         assert_eq!(result.projection.lots[0].instance_id, "manual");
         assert_eq!(
             result.projection.lots[0].remaining_signed_qty,
@@ -1326,6 +1327,18 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .await
         .unwrap();
     assert_eq!(counts, (0, 1, 3, "25".into()));
+    let attributed = owner
+        .submit(|db| {
+            Ok(db.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM finance_entries
+                 WHERE component='REALIZED_PNL' AND instance_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(attributed, 0);
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }

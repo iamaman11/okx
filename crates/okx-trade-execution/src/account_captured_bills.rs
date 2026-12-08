@@ -71,6 +71,22 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
     matches!(bill.bill_sub_type.as_str(), "355" | "112" | "113")
 }
 
+fn futures_bill_owner(
+    bill: &CapturedBill,
+    component: &str,
+    owner: Option<&str>,
+) -> Option<String> {
+    let futures = bill
+        .futures_source
+        .as_ref()
+        .is_some_and(|source| source.instrument_type == "FUTURES");
+    if futures && component == "REALIZED_PNL" {
+        None
+    } else {
+        owner.map(str::to_owned)
+    }
+}
+
 fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
     if raw.is_empty() {
         return Ok(None);
@@ -113,6 +129,7 @@ pub struct FuturesLifecycleCandidate {
     pub event: crate::finance::LinearFuturesLifecycle,
     pub price_source: FuturesEventPriceReceipt,
     pub projection: crate::finance::FuturesLifecycleProjection,
+    pub prior_reductions: Vec<crate::finance::FuturesHistoricalReduction>,
 }
 
 /// Address of an original lifecycle bill and its independent public event.
@@ -447,6 +464,18 @@ impl AccountStore {
             reported_pnl,
         };
         let projection = project_linear_futures_lifecycle(&replay.lots, &event, &replay.basis)?;
+        // Cash was already recorded by the original bill ingress. A
+        // calculation may not create another account cash event.
+        Self::verify_futures_cash_sql(db, installation, account, bill_id, reported_pnl)?;
+        for reduction in &replay.reductions {
+            Self::verify_futures_cash_sql(
+                db,
+                installation,
+                account,
+                &reduction.bill_id,
+                reduction.venue_pnl,
+            )?;
+        }
         // E6 already reconciled the entire side. Preserve original lot IDs,
         // owners and opening times; only the proven daily reset cost changes.
         let lots = if event.kind == FuturesLifecycleKind::DailySettlement {
@@ -474,9 +503,61 @@ impl AccountStore {
                 event,
                 price_source,
                 projection,
+                prior_reductions: replay.reductions,
             },
             next,
         ))
+    }
+
+    /// Verify the original account cash leg without relying on a strategy
+    /// attribution or on the aggregate money total. Zero is not a missing
+    /// nonzero event. Previously misattributed immutable rows fail closed.
+    fn verify_futures_cash_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        bill_id: &str,
+        expected: Decimal,
+    ) -> StoreResult<()> {
+        let key = format!("bill:{bill_id}");
+        let mut stmt = db.prepare(
+            "SELECT e.amount,e.currency,e.instance_id,e.source_ref,e.time,b.time,
+                    e.allocation_leg,e.reverses_entry_id
+             FROM finance_entries e JOIN bills b
+               ON b.installation_id=e.installation_id AND b.account_key=e.account_key
+             WHERE e.installation_id=?1 AND e.account_key=?2 AND b.bill_id=?3
+             AND e.economic_event_key=?4 AND e.component='REALIZED_PNL'",
+        )?;
+        let mut rows = stmt.query(params![installation, account, bill_id, key])?;
+        if expected == Decimal::ZERO {
+            if rows.next()?.is_none() {
+                return Ok(());
+            }
+            return Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"));
+        }
+        let row = rows
+            .next()?
+            .ok_or(StoreError::Invalid("FUTURES_CASH_EVENT_MISSING"))?;
+        let amount: String = row.get(0)?;
+        let currency: String = row.get(1)?;
+        let instance: Option<String> = row.get(2)?;
+        let source: String = row.get(3)?;
+        let time: i64 = row.get(4)?;
+        let bill_time: i64 = row.get(5)?;
+        let leg: String = row.get(6)?;
+        let reversal: Option<String> = row.get(7)?;
+        if exact_optional_decimal(&amount)? != Some(expected)
+            || currency != "USDT"
+            || instance.is_some()
+            || source != key
+            || time != bill_time
+            || leg != "account"
+            || reversal.is_some()
+            || rows.next()?.is_some()
+        {
+            return Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"));
+        }
+        Ok(())
     }
 
     pub fn ingest_captured_bills(
@@ -619,7 +700,9 @@ impl AccountStore {
                     allocation_leg: "account".into(),
                     amount: value,
                     currency: b.currency.clone(),
-                    instance_id: instance.clone(),
+                    // Venue FUTURES realized PnL is account cash, not
+                    // the owning strategy's FIFO PnL. Fees retain ownership.
+                    instance_id: futures_bill_owner(b, component, instance.as_deref()),
                     source_ref: key.clone(),
                     time,
                     reverses_entry_id: None,
