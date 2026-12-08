@@ -919,7 +919,9 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         .await
         .unwrap();
     assert!(matches!(
-        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        owner
+            .futures_history_fill(key('a'), id.into(), deadline())
+            .await,
         Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))
     ));
     let mut page = bills(Decimal::ZERO);
@@ -942,7 +944,9 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         .await
         .unwrap();
     assert!(matches!(
-        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        owner
+            .futures_history_fill(key('a'), id.into(), deadline())
+            .await,
         Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))
     ));
     owner
@@ -950,7 +954,9 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         .await
         .unwrap();
     assert!(matches!(
-        owner.futures_history_fill(key('a'), id.into(), deadline()).await,
+        owner
+            .futures_history_fill(key('a'), id.into(), deadline())
+            .await,
         Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
     ));
     close(owner).await;

@@ -395,7 +395,9 @@ impl FuturesHistoryPair {
             || self.currency != "USDT"
             || self.margin_mode != "cross"
         {
-            return Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_IDENTITY_CONFLICT"));
+            return Err(StoreError::Invalid(
+                "FUTURES_HISTORY_PAIR_IDENTITY_CONFLICT",
+            ));
         }
         if self.time <= 0 || self.fill_time.parse::<i64>().ok() != Some(self.time) {
             return Err(StoreError::Invalid("FUTURES_HISTORY_FILL_TIME_UNPROVEN"));
@@ -437,5 +439,92 @@ impl FuturesHistoryPair {
             _ => return Err(StoreError::Invalid("FUTURES_HISTORY_DIRECTION_UNPROVEN")),
         };
         Ok((side, effect, quantity, price))
+    }
+}
+
+#[cfg(test)]
+mod futures_history_pair_tests {
+    use super::*;
+    use crate::finance::{FuturesHistoricalEffect as Effect, FuturesPositionSide as Side};
+
+    fn pair() -> FuturesHistoryPair {
+        FuturesHistoryPair {
+            instrument: "BTC-USDT-261225".into(),
+            trade: "trade".into(),
+            order: "order".into(),
+            intent: Some("intent".into()),
+            time: 150,
+            quantity: "2.0".into(),
+            price: "130".into(),
+            side: "sell".into(),
+            bill: "bill".into(),
+            client: "client".into(),
+            subtype: "5".into(),
+            position_side: "long".into(),
+            fill_pnl: "1.2500".into(),
+            fill_time: "150".into(),
+            bill_kind: "2:5".into(),
+            currency: "USDT".into(),
+            bill_instrument: "BTC-USDT-261225".into(),
+            margin_mode: "cross".into(),
+            bill_quantity: "2".into(),
+            bill_price: "130.00".into(),
+            bill_pnl: "1.25".into(),
+            linked_instrument: "BTC-USDT-261225".into(),
+            linked_order: "order".into(),
+            linked_trade: "trade".into(),
+        }
+    }
+
+    #[test]
+    fn exact_futures_pair_recognizes_four_ordinary_effects() {
+        for (subtype, direction, position, side, opening) in [
+            ("3", "buy", "long", Side::Long, true),
+            ("4", "sell", "short", Side::Short, true),
+            ("5", "sell", "long", Side::Long, false),
+            ("6", "buy", "short", Side::Short, false),
+        ] {
+            let mut fact = pair();
+            fact.subtype = subtype.into();
+            fact.bill_kind = format!("2:{subtype}");
+            fact.side = direction.into();
+            fact.position_side = position.into();
+            let expected = if opening {
+                fact.fill_pnl = "0.00".into();
+                fact.bill_pnl = "0".into();
+                Effect::Open
+            } else {
+                Effect::Reduce {
+                    reported_venue_pnl: Decimal::new(125, 2),
+                }
+            };
+            assert_eq!(
+                fact.verify().unwrap(),
+                (side, expected, Decimal::from(2), Decimal::from(130))
+            );
+        }
+    }
+
+    #[test]
+    fn futures_pair_rejects_missing_time_pnl_and_conflicting_evidence() {
+        let changes: [fn(&mut FuturesHistoryPair); 12] = [
+            |p| p.fill_pnl.clear(),
+            |p| p.bill_pnl.clear(),
+            |p| p.fill_time.clear(),
+            |p| p.fill_time = "151".into(),
+            |p| p.linked_trade = "foreign".into(),
+            |p| p.linked_order = "foreign".into(),
+            |p| p.bill_instrument = "ETH-USDT-261225".into(),
+            |p| p.bill_quantity = "3".into(),
+            |p| p.bill_price = "131".into(),
+            |p| p.bill_pnl = "0".into(),
+            |p| p.currency = "BTC".into(),
+            |p| p.position_side = "net".into(),
+        ];
+        for change in changes {
+            let mut fact = pair();
+            change(&mut fact);
+            assert!(fact.verify().is_err());
+        }
     }
 }
