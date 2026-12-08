@@ -432,9 +432,7 @@ async fn send_close(
         let id = {
             let posts = fixture.feed.outbound_posts.lock().unwrap();
             assert_eq!(posts.len(), before + 1, "one automatic reducing POST");
-            let client = posts.last().unwrap().2["clOrdId"]
-                .as_str()
-                .unwrap();
+            let client = posts.last().unwrap().2["clOrdId"].as_str().unwrap();
             format!("intent_{client}")
         };
         let stored = fixture
@@ -449,7 +447,7 @@ async fn send_close(
             .expect("original automatic Close intent");
         assert_eq!(stored.state, okx_trade_execution::IntentState::Unknown);
         assert_eq!(stored.plan.strategy_instance, AUTO_INSTANCE);
-        assert_eq!(stored.plan.quantity.to_string(), quantity);
+        assert_eq!(stored.plan.quantity, quantity.parse::<Decimal>().unwrap());
         assert!(!stored.risk_increase);
         assert_eq!(fixture.feed.unconsumed_reads(), 0);
         let TradeRequest::Close { reference, .. } = request else {
