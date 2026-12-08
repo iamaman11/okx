@@ -12,6 +12,25 @@ enum CloseScenario {
     Manual,
     AutomaticFlat,
     AutomaticShortTarget,
+    AutomaticExplicitPolicy,
+}
+
+impl CloseScenario {
+    fn automatic(self) -> bool {
+        !matches!(self, Self::Manual)
+    }
+
+    fn explicit_policy(self) -> bool {
+        matches!(self, Self::AutomaticExplicitPolicy)
+    }
+
+    fn price(self) -> &'static str {
+        if self.explicit_policy() { "999.2" } else { "999" }
+    }
+
+    fn expires(self) -> u64 {
+        if self.explicit_policy() { 15_000 } else { 10_000 }
+    }
 }
 
 #[tokio::test]
@@ -27,6 +46,11 @@ async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_sett
 #[tokio::test]
 async fn risk_book_contract_native_short_target_settles_long_and_refuses_unbounded_entry() {
     Box::pin(two_closes(CloseScenario::AutomaticShortTarget)).await;
+}
+
+#[tokio::test]
+async fn explicit_policy_automatic_flat_reduces_and_settles_original_lot() {
+    Box::pin(two_closes(CloseScenario::AutomaticExplicitPolicy)).await;
 }
 
 #[tokio::test]
@@ -565,7 +589,7 @@ async fn automatic_close_crash_witness() {
     ))
     .await
     .unwrap();
-    close_order(&feed, SECOND_CLOSE, second_at, "0.06", "0.06", "filled");
+    close_order(&feed, SECOND_CLOSE, second_at, "0.06", "0.06", "filled", "999");
     finance_turn(&feed, "99.999", "0");
     let status = |reference: String| {
         let resumed = &resumed;
@@ -707,11 +731,11 @@ async fn automatic_close_crash_witness() {
 }
 
 async fn two_closes(scenario: CloseScenario) {
-    let automatic = !matches!(scenario, CloseScenario::Manual);
+    let automatic = scenario.automatic();
     let short_target = matches!(scenario, CloseScenario::AutomaticShortTarget);
     let mut fixture = fixture().await;
     let configuration_digest = if automatic {
-        Some(register_flat_strategy(&mut fixture).await)
+        Some(register_flat_strategy(&mut fixture, scenario).await)
     } else {
         None
     };
@@ -791,12 +815,12 @@ async fn two_closes(scenario: CloseScenario) {
     close_market_after_recorded_updates(&socket, &public, prior_updates).await;
     let (first, first_request) = send_close(
         &fixture,
-        close_request("native_multi_close_first", &entry),
+        close_request("native_multi_close_first", &entry, scenario.expires()),
         CLOSE_ORDER,
         "0.1",
         "0.1",
         "99.9995",
-        automatic,
+        scenario,
     )
     .await;
     // A lost ACK leaves one durable intent. Repeated Close must share the
@@ -824,7 +848,7 @@ async fn two_closes(scenario: CloseScenario) {
     else {
         unreachable!("Close request");
     };
-    let conflicting = close_request(idempotency_key, "different-intent");
+    let conflicting = close_request(idempotency_key, "different-intent", scenario.expires());
     assert_eq!(
         fixture
             .trade
@@ -893,6 +917,7 @@ async fn two_closes(scenario: CloseScenario) {
         "0.1",
         "0.04",
         "canceled",
+        scenario.price(),
     );
     finance_turn(&fixture.feed, "99.9993", "0.06");
     let partial = fixture
@@ -961,12 +986,12 @@ async fn two_closes(scenario: CloseScenario) {
     close_market_after_recorded_updates(&socket, &public, prior_updates + 1).await;
     let (second, _) = send_close(
         &fixture,
-        close_request("native_multi_close_second", &entry),
+        close_request("native_multi_close_second", &entry, scenario.expires()),
         SECOND_CLOSE,
         "0.06",
         "0.06",
         "99.9993",
-        automatic,
+        scenario,
     )
     .await;
     let parent = if automatic {
@@ -1001,6 +1026,7 @@ async fn two_closes(scenario: CloseScenario) {
         "0.06",
         "0.06",
         "filled",
+        scenario.price(),
     );
     finance_turn(&fixture.feed, "99.999", "0");
     let flat = status(&fixture, &second).await;
@@ -1020,6 +1046,7 @@ async fn two_closes(scenario: CloseScenario) {
         "0.1",
         "0.04",
         "canceled",
+        scenario.price(),
     );
     finance_turn(&fixture.feed, "99.999", "0");
     let first_replay = fixture
@@ -1374,7 +1401,7 @@ async fn send_close(
     quantity: &str,
     position: &str,
     equity: &str,
-    automatic: bool,
+    scenario: CloseScenario,
 ) -> (String, TradeRequest) {
     fixture.feed.expect_current_public_clock();
     snapshot(&fixture.feed, equity, position); // close plan
@@ -1384,13 +1411,13 @@ async fn send_close(
         path: "/api/v5/trade/order".into(),
         expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
             "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"long",
-            "ordType":"ioc","sz":quantity,"px":"999"}),
+            "ordType":"ioc","sz":quantity,"px":scenario.price()}),
         raw_response: envelope(
             json!([{"ordId":order_id,"clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}]),
         ),
     });
     fixture.feed.arm_lost_next_create_ack();
-    if automatic {
+    if scenario.automatic() {
         let before = fixture.feed.outbound_posts.lock().unwrap().len();
         Box::pin(fixture.trade.recorded_strategy_turn()).await;
         let id = {
@@ -1417,7 +1444,10 @@ async fn send_close(
         let TradeRequest::Close { reference, .. } = request else {
             unreachable!("Close request");
         };
-        return (id, close_request(&stored.idempotency_key, &reference));
+        return (
+            id,
+            close_request(&stored.idempotency_key, &reference, scenario.expires()),
+        );
     }
     let result = fixture
         .trade
@@ -1432,11 +1462,11 @@ async fn send_close(
     (result["intent_id"].as_str().unwrap().to_owned(), request)
 }
 
-fn close_request(key: &str, entry: &str) -> TradeRequest {
+fn close_request(key: &str, entry: &str, expires_in_ms: u64) -> TradeRequest {
     TradeRequest::Close {
         idempotency_key: key.into(),
         reference: entry.into(),
-        expires_in_ms: 10_000,
+        expires_in_ms,
     }
 }
 
@@ -1447,6 +1477,7 @@ fn close_order(
     planned: &str,
     filled: &str,
     state: &str,
+    price: &str,
 ) {
     get(
         feed,
@@ -1455,7 +1486,7 @@ fn close_order(
         vec![("instId", INSTRUMENT)],
         json!([{"instId":INSTRUMENT,"ordId":order_id,"clOrdId":"__REQUEST_CL_ORD_ID__",
             "side":"sell","posSide":"long","tdMode":"cross","ordType":"ioc",
-            "px":"999","sz":planned,"accFillSz":filled,"avgPx":"1000","state":state,
+            "px":price,"sz":planned,"accFillSz":filled,"avgPx":"1000","state":state,
             "cTime":at.to_string(),"uTime":at.to_string()}]),
     );
 }
@@ -1568,7 +1599,7 @@ async fn close_origin(fixture: &NativeFixture, intent: &str) -> Value {
     serde_json::from_str(&receipt.result_ref).unwrap()
 }
 
-async fn register_flat_strategy(fixture: &mut NativeFixture) -> String {
+async fn register_flat_strategy(fixture: &mut NativeFixture, scenario: CloseScenario) -> String {
     use okx_ipc_contracts::{account_governance::StrategyLimits, trading::StrategyRequest};
 
     let created = fixture
@@ -1580,7 +1611,18 @@ async fn register_flat_strategy(fixture: &mut NativeFixture) -> String {
                 instance_id: AUTO_INSTANCE.into(),
                 definition_id: "close_momentum_v2".into(),
                 version: 1,
-                parameters: json!({"fast":10,"slow":20}),
+                parameters: if scenario.explicit_policy() {
+                    json!({
+                        "rule":{"fast":10,"slow":20},
+                        "execution_policy":{
+                            "entry_order":"fok","exit_order":"ioc",
+                            "entry_slippage_bps":4,"exit_slippage_bps":8,
+                            "stop_distance_bps":50,"expires_in_ms":15000
+                        }
+                    })
+                } else {
+                    json!({"fast":10,"slow":20})
+                },
                 instruments: vec![INSTRUMENT.into()],
                 timeframe_ms: AUTO_TIMEFRAME,
                 budget_usd: "1".into(),

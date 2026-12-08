@@ -2058,6 +2058,25 @@ const eventPlan={
  decision:{condition:3,when_true:'long',when_false:'hold'},
 };
 const eventCreate={...planCreate,parameters:eventPlan};
+const executionPolicy={
+ entry_order:'fok',exit_order:'ioc',entry_slippage_bps:3,exit_slippage_bps:7,
+ stop_distance_bps:60,expires_in_ms:15000,
+};
+const configured={rule:eventPlan,execution_policy:executionPolicy};
+fail(validTool('strategies',{...eventCreate,parameters:configured}),'explicit native policy with composed rule');
+fail(validTool('strategies',{...liveCreate,parameters:{rule:liveCreate.parameters,execution_policy:executionPolicy}}),'explicit native policy with named rule');
+fail(validTool('strategies',{...liveUpdate,parameters:configured}),'explicit policy update');
+fail(!validTool('strategies',{...liveCreate,parameters:configured}),'explicit rule definition mismatch');
+for(const policy of [
+ {...executionPolicy,entry_order:'market'},
+ {...executionPolicy,exit_order:'fok'},
+ {...executionPolicy,entry_slippage_bps:10001},
+ {...executionPolicy,exit_slippage_bps:-1},
+ {...executionPolicy,stop_distance_bps:0},
+ {...executionPolicy,expires_in_ms:30001},
+ {...executionPolicy,unsafe_override:true},
+])fail(!validTool('strategies',{...eventCreate,parameters:{rule:eventPlan,execution_policy:policy}}),'strict native execution policy rejects invalid constraints');
+fail(!validTool('strategies',{...eventCreate,parameters:{rule:eventPlan}}),'explicit policy cannot be omitted from envelope');
 const exclusivePlan={
  steps:[{op:'close'},{op:'return',input:0,bars:1},
   {op:'greater_bps',input:1,threshold_bps:300},{op:'less_bps',input:1,threshold_bps:-300},

@@ -416,13 +416,108 @@ pub use closed_price_plan::{
     ClosedPriceTarget,
 };
 
-/// The definition ID selects a disjoint parameter contract. Existing
-/// named rules retain their exact serialized fast/slow settings.
+/// Independent execution constraints, not inputs to the signal evaluator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyEntryOrder {
+    Fok,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyExitOrder {
+    Ioc,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrategyExecutionPolicy {
+    pub entry_order: StrategyEntryOrder,
+    pub exit_order: StrategyExitOrder,
+    pub entry_slippage_bps: u32,
+    pub exit_slippage_bps: u32,
+    pub stop_distance_bps: u32,
+    pub expires_in_ms: u64,
+}
+
+impl StrategyExecutionPolicy {
+    /// The immutable semantics of previously persisted bare rules.
+    pub const STANDARD: Self = Self {
+        entry_order: StrategyEntryOrder::Fok,
+        exit_order: StrategyExitOrder::Ioc,
+        entry_slippage_bps: 5,
+        exit_slippage_bps: 10,
+        stop_distance_bps: 50,
+        expires_in_ms: 10_000,
+    };
+
+    pub fn valid(self) -> bool {
+        self.entry_slippage_bps <= 10_000
+            && self.exit_slippage_bps <= 10_000
+            && (1..=10_000).contains(&self.stop_distance_bps)
+            && (1..=30_000).contains(&self.expires_in_ms)
+    }
+
+    pub fn entry_constraints(self) -> OrderConstraints {
+        OrderConstraints {
+            order_type: match self.entry_order {
+                StrategyEntryOrder::Fok => "fok",
+            }
+            .into(),
+            limit_price: None,
+            reference: None,
+            max_entry_usd: None,
+            max_slippage_bps: self.entry_slippage_bps,
+        }
+    }
+
+    pub fn exit_order_type(self) -> &'static str {
+        match self.exit_order {
+            StrategyExitOrder::Ioc => "ioc",
+        }
+    }
+
+    pub fn protection(self) -> Protection {
+        Protection::Distance {
+            stop_distance_bps: self.stop_distance_bps,
+        }
+    }
+}
+
+/// Rule parameters contain mathematical inputs only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StrategyRuleParameters {
+    Legacy(StrategyParametersV1),
+    ClosedPrice(ClosedPricePlanV1),
+}
+
+impl StrategyRuleParameters {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Legacy(p) => p.valid(),
+            Self::ClosedPrice(p) => p.required_history().is_ok(),
+        }
+    }
+
+    fn valid_for(&self, definition_id: &str) -> bool {
+        self.valid()
+            && matches!(self, Self::ClosedPrice(_)) == (definition_id == CLOSED_PRICE_PLAN_ID)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrategyConfiguredParameters {
+    pub rule: StrategyRuleParameters,
+    pub execution_policy: StrategyExecutionPolicy,
+}
+
+/// Explicit policies are part of the existing immutable definition preimage.
+/// Bare rules retain their exact historical meaning and serialized bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StrategyExecutionParameters {
-    Legacy(StrategyParametersV1),
-    ClosedPrice(ClosedPricePlanV1),
+    Configured(StrategyConfiguredParameters),
+    Rule(StrategyRuleParameters),
 }
 
 impl StrategyExecutionParameters {
@@ -431,20 +526,29 @@ impl StrategyExecutionParameters {
             return None;
         }
         let parsed: Self = serde_json::from_value(value.clone()).ok()?;
-        match &parsed {
-            Self::Legacy(p) if p.valid() => Some(parsed),
-            Self::ClosedPrice(p) if p.required_history().is_ok() => Some(parsed),
-            _ => None,
+        (parsed.rule().valid() && parsed.policy().valid()).then_some(parsed)
+    }
+
+    pub fn rule(&self) -> &StrategyRuleParameters {
+        match self {
+            Self::Configured(config) => &config.rule,
+            Self::Rule(rule) => rule,
         }
     }
 
-    pub fn valid_for(&self, definition_id: &str) -> bool {
+    pub fn policy(&self) -> StrategyExecutionPolicy {
         match self {
-            Self::Legacy(p) => definition_id != CLOSED_PRICE_PLAN_ID && p.valid(),
-            Self::ClosedPrice(p) => {
-                definition_id == CLOSED_PRICE_PLAN_ID && p.required_history().is_ok()
-            }
+            Self::Configured(config) => config.execution_policy,
+            Self::Rule(_) => StrategyExecutionPolicy::STANDARD,
         }
+    }
+
+    pub fn explicit_policy(&self) -> bool {
+        matches!(self, Self::Configured(_))
+    }
+
+    pub fn valid_for(&self, definition_id: &str) -> bool {
+        self.rule().valid_for(definition_id) && self.policy().valid()
     }
 }
 
@@ -599,6 +703,51 @@ mod typed_strategy_parameters_tests {
         let mut mixed = value;
         mixed["fast"] = serde_json::json!(10);
         assert!(StrategyExecutionParameters::parse(&mixed).is_none());
+    }
+
+    #[test]
+    fn explicit_execution_policy_is_typed_bounded_and_roundtrips() {
+        let rule = serde_json::json!({"fast":10,"slow":20});
+        let policy = serde_json::json!({
+            "entry_order":"fok","exit_order":"ioc","entry_slippage_bps":3,
+            "exit_slippage_bps":7,"stop_distance_bps":60,"expires_in_ms":15000
+        });
+        let value = serde_json::json!({"rule":rule,"execution_policy":policy});
+        let parsed = StrategyExecutionParameters::parse(&value).unwrap();
+        assert!(parsed.explicit_policy());
+        assert!(parsed.valid_for("ema_cross_v1"));
+        assert!(!parsed.valid_for(CLOSED_PRICE_PLAN_ID));
+        assert_eq!(parsed.policy().entry_constraints().max_slippage_bps, 3);
+        assert_eq!(parsed.policy().exit_order_type(), "ioc");
+        assert_eq!(
+            parsed.policy().protection(),
+            Protection::Distance {
+                stop_distance_bps: 60
+            }
+        );
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+        let bare = StrategyExecutionParameters::parse(&value["rule"]).unwrap();
+        assert!(!bare.explicit_policy());
+        assert_eq!(bare.policy(), StrategyExecutionPolicy::STANDARD);
+        for (field, invalid) in [
+            ("entry_order", serde_json::json!("market")),
+            ("exit_order", serde_json::json!("fok")),
+            ("entry_slippage_bps", serde_json::json!(10001)),
+            ("exit_slippage_bps", serde_json::json!(-1)),
+            ("stop_distance_bps", serde_json::json!(0)),
+            ("expires_in_ms", serde_json::json!(30001)),
+            ("unknown", serde_json::json!(true)),
+        ] {
+            let mut bad = value.clone();
+            bad["execution_policy"][field] = invalid;
+            assert!(StrategyExecutionParameters::parse(&bad).is_none());
+        }
+        let mut missing = value;
+        missing["execution_policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stop_distance_bps");
+        assert!(StrategyExecutionParameters::parse(&missing).is_none());
     }
 
     #[test]

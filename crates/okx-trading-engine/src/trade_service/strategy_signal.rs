@@ -1,6 +1,7 @@
 //! Closed-bar decisions and durable identities for installed Engine strategies.
 use okx_ipc_contracts::trading::{
     CLOSED_PRICE_PLAN_ID, PositionSide, StrategyExecutionParameters, StrategyParametersV1,
+    StrategyRuleParameters,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +59,9 @@ pub(super) fn supports_definition(definition_id: &str) -> bool {
 pub(super) fn configuration_history(
     parameters: &StrategyExecutionParameters,
 ) -> Result<usize, &'static str> {
-    match parameters {
-        StrategyExecutionParameters::Legacy(p) => Ok(history_limit(p)),
-        StrategyExecutionParameters::ClosedPrice(p) => p.required_history(),
+    match parameters.rule() {
+        StrategyRuleParameters::Legacy(p) => Ok(history_limit(p)),
+        StrategyRuleParameters::ClosedPrice(p) => p.required_history(),
     }
 }
 
@@ -72,9 +73,9 @@ pub(super) fn evaluate_configuration(
     if !parameters.valid_for(definition_id) {
         return Err("STRATEGY_PARAMETERS_INVALID");
     }
-    match parameters {
-        StrategyExecutionParameters::Legacy(p) => evaluate(definition_id, p, bars),
-        StrategyExecutionParameters::ClosedPrice(p) => super::strategy_plan::evaluate(p, bars),
+    match parameters.rule() {
+        StrategyRuleParameters::Legacy(p) => evaluate(definition_id, p, bars),
+        StrategyRuleParameters::ClosedPrice(p) => super::strategy_plan::evaluate(p, bars),
     }
 }
 

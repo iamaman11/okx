@@ -180,8 +180,14 @@ def check(root):
                 strict({'long_if':ref,'short_if':ref,'flat_if':ref}),
             ]},
         })
-        if expand(parameters)!={'oneOf':[legacy,plan]}:
-            errors.append('strategies.'+action+' must match both strict native parameter contracts')
+        policy=strict({
+            'entry_order':enum('fok'),'exit_order':enum('ioc'),
+            'entry_slippage_bps':integer(0,10000),'exit_slippage_bps':integer(0,10000),
+            'stop_distance_bps':integer(1,10000),'expires_in_ms':integer(1,30000),
+        })
+        configured=strict({'rule':{'oneOf':[legacy,plan]},'execution_policy':policy})
+        if expand(parameters)!={'oneOf':[legacy,plan,configured]}:
+            errors.append('strategies.'+action+' must match strict native rule and policy contracts')
         if action=='create' and rule['properties'].get('version',{}).get('maximum')!=1:
             errors.append('strategies.create must reject unsupported version > 1')
     start=variant('strategies','start') or {}
