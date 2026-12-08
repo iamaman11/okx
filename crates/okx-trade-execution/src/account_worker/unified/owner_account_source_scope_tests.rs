@@ -958,6 +958,50 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
         .await
         .unwrap();
     assert_eq!(projection, (1, 0, 0));
+
+    // The older FUTURES fill remains unacknowledged, but a bounded regular
+    // projection must commit the later independent SWAP fill.
+    let mut regular = fills(Decimal::ZERO);
+    let row = &mut regular.rows[0];
+    row.fill.fill_id = format!("{INSTRUMENT}:regular-trade:regular-order");
+    row.fill.trade_id = "regular-trade".into();
+    row.fill.exchange_order_id = "regular-order".into();
+    row.fill.time = 152;
+    row.client_order_id = "regular-client".into();
+    row.bill_id = "regular-bill".into();
+    owner
+        .ingest_captured_fills(key('a'), regular, conversion())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            owner.project_pending_fills(key('a'), 1).await,
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))
+        ));
+    }
+    let mixed = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM fill_projection_pending",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM position_lots WHERE instrument_id='BTC-USDT-SWAP'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM position_lots WHERE instrument_id='BTC-USDT-261225'",
+                    [],
+                    |row| row.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(mixed, (1, 1, 0));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }

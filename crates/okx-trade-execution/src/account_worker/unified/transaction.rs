@@ -148,7 +148,12 @@ fn apply_original_unified_finance_inner(
                     AccountStore::project_attributed_fill_sql(tx, scope, fill, effect, None)?;
                 AccountStore::ingest_unified_source_page_sql(tx, installation, &account, &page)?;
             }
-            Ok(UnifiedFinanceWriteReceipt::FillsProjected { count })
+            let futures_pending =
+                AccountStore::pending_futures_projection_sql(tx, installation, &account)?;
+            Ok(UnifiedFinanceWriteReceipt::FillsProjected {
+                count,
+                futures_pending,
+            })
         }
         UnifiedFinanceWrite::AttributePendingFunding {
             account,

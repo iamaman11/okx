@@ -338,13 +338,23 @@ impl UnifiedFinanceHandle {
         }
     }
 
-    /// Read pending facts, project FIFO lots and acknowledge them in one COMMIT.
+    /// Project and acknowledge ordinary FIFO lots in one COMMIT.
+    /// An unresolved FUTURES row leaves its own marker intact and reports
+    /// incomplete projection after that commit; it does not undo other products.
+    /// Repeating the operation cannot reapply an acknowledged ordinary fill.
     pub async fn project_pending_fills(&self, account: String, limit: usize) -> StoreResult<usize> {
         match self
             .apply_financial_write(UnifiedFinanceWrite::ProjectPendingFills { account, limit })
             .await?
         {
-            UnifiedFinanceWriteReceipt::FillsProjected { count } => Ok(count),
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                count,
+                futures_pending: false,
+            } => Ok(count),
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                futures_pending: true,
+                ..
+            } => Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED")),
             _ => Err(StoreError::Invalid(
                 "UNIFIED_FILL_PROJECTION_RECEIPT_UNEXPECTED",
             )),
