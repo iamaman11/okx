@@ -573,6 +573,11 @@ async fn capture_fills(
     if ws.status().await.connection_generation != generation as u64 {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
+    // Validate the entire raw response before deriving the pagination cursor,
+    // including rows older than this installation that are not booked.
+    if rows.iter().any(|row| row.instrument_type != partition) {
+        return Err(invalid("FILL_HISTORY_SOURCE_TYPE_MISMATCH"));
+    }
     let complete = rows.len() < 100;
     let next = window.cursor(
         "fills",
