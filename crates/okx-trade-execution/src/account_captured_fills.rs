@@ -242,7 +242,6 @@ impl AccountStore {
         ))
     }
 
-
     /// Assemble a read-only candidate from the flat native account opening.
     /// A complete local cursor and matching immutable rows are necessary but
     /// not sufficient for independent venue position/specification evidence.
