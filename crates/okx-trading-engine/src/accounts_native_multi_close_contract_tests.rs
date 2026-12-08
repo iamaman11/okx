@@ -25,11 +25,19 @@ impl CloseScenario {
     }
 
     fn price(self) -> &'static str {
-        if self.explicit_policy() { "999.2" } else { "999" }
+        if self.explicit_policy() {
+            "999.2"
+        } else {
+            "999"
+        }
     }
 
     fn expires(self) -> u64 {
-        if self.explicit_policy() { 15_000 } else { 10_000 }
+        if self.explicit_policy() {
+            15_000
+        } else {
+            10_000
+        }
     }
 }
 
@@ -589,7 +597,15 @@ async fn automatic_close_crash_witness() {
     ))
     .await
     .unwrap();
-    close_order(&feed, SECOND_CLOSE, second_at, "0.06", "0.06", "filled", "999");
+    close_order(
+        &feed,
+        SECOND_CLOSE,
+        second_at,
+        "0.06",
+        "0.06",
+        "filled",
+        "999",
+    );
     finance_turn(&feed, "99.999", "0");
     let status = |reference: String| {
         let resumed = &resumed;

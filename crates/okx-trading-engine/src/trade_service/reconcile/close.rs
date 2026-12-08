@@ -93,12 +93,15 @@ impl TradeService {
             protection: None,
             expires_in_ms: expires,
         };
-        let strategy = activation.map(|(origin, _)| crate::trade_service::execute::StrategyDispatch {
-            revision: origin.claim.activation_revision,
-            definition_version: origin.claim.expected_version.clone(),
-            opening_claim: None,
-            close_origin: Some(origin),
-        });
+        let strategy =
+            activation.map(
+                |(origin, _)| crate::trade_service::execute::StrategyDispatch {
+                    revision: origin.claim.activation_revision,
+                    definition_version: origin.claim.expected_version.clone(),
+                    opening_claim: None,
+                    close_origin: Some(origin),
+                },
+            );
         self.execute_inner(r, &command, governance, Some(bound_hash), strategy, None)
             .await
     }

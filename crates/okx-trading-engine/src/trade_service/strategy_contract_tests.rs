@@ -289,7 +289,10 @@ async fn explicit_policy_only_update_requires_new_activation_and_cannot_disappea
         *expected_revision = 3;
         *idempotency_key = "policy_active_update".into();
     }
-    rejected(fixture.request(next).await, "STRATEGY_UPDATE_REQUIRES_STOPPED");
+    rejected(
+        fixture.request(next).await,
+        "STRATEGY_UPDATE_REQUIRES_STOPPED",
+    );
     let status = completed_data(
         fixture
             .request(StrategyRequest::Status {
