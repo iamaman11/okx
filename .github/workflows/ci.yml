@@ -1054,7 +1054,7 @@ jobs:
                 $cause = [string]$witness.cause_code
                 if ($package -cmatch '^[A-Za-z0-9_.:-]{1,64}$' -and
                     $test -cmatch '^[A-Za-z0-9_.:-]{1,256}$' -and
-                    @('LIBTEST_FAILED', 'TEST_PANIC', 'CLOCK_EVIDENCE_REJECTED', 'TEST_READINESS_TIMEOUT') -ccontains $cause) {
+                    @('LIBTEST_FAILED', 'TEST_PANIC', 'CLOCK_EVIDENCE_REJECTED', 'TEST_READINESS_TIMEOUT', 'TEST_SOURCE_IDENTITY_TIMEOUT', 'TEST_CAMPAIGN_OPENING_TIMEOUT', 'TEST_POST_HELD_GATE_TIMEOUT', 'TEST_EXECUTE_COMPLETION_TIMEOUT', 'TEST_TEARDOWN_TIMEOUT', 'TEST_TIMEOUT_PHASE_UNKNOWN') -ccontains $cause) {
                   Write-Host "::error title=Native finance failed witness::$package / $test / $cause"
                 }
               }
@@ -1113,7 +1113,7 @@ jobs:
                 $cause = [string]$witness.cause_code
                 if ($package -cmatch '^[A-Za-z0-9_.:-]{1,64}$' -and
                     $test -cmatch '^[A-Za-z0-9_.:-]{1,256}$' -and
-                    @('LIBTEST_FAILED', 'TEST_PANIC', 'CLOCK_EVIDENCE_REJECTED', 'TEST_READINESS_TIMEOUT') -ccontains $cause) {
+                    @('LIBTEST_FAILED', 'TEST_PANIC', 'CLOCK_EVIDENCE_REJECTED', 'TEST_READINESS_TIMEOUT', 'TEST_SOURCE_IDENTITY_TIMEOUT', 'TEST_CAMPAIGN_OPENING_TIMEOUT', 'TEST_POST_HELD_GATE_TIMEOUT', 'TEST_EXECUTE_COMPLETION_TIMEOUT', 'TEST_TEARDOWN_TIMEOUT', 'TEST_TIMEOUT_PHASE_UNKNOWN') -ccontains $cause) {
                   $diagnostics += "- $package / $test / $cause"
                 }
               }
