@@ -635,6 +635,25 @@ async fn capture_fills(
         .await?;
     Ok(complete)
 }
+// The signed account history provides the product separately from bill
+// subtype. A daily settlement is a cross-margin FUTURES event; delivery is
+// not an option exercise or a SWAP order. Missing margin mode is not positive
+// evidence of cross: the later position projection must prove it separately.
+fn verify_lifecycle_bill_product(row: &AccountBill) -> StoreResult<()> {
+    if matches!(row.bill_sub_type.as_str(), "355" | "112" | "113")
+        && row.instrument_type != "FUTURES"
+    {
+        return Err(StoreError::Invalid("LIFECYCLE_BILL_PRODUCT_UNVERIFIED"));
+    }
+    if row.bill_sub_type == "355"
+        && !row.margin_mode.is_empty()
+        && row.margin_mode != "cross"
+    {
+        return Err(StoreError::Invalid("SETTLEMENT_MARGIN_MODE_CONFLICT"));
+    }
+    Ok(())
+}
+
 async fn capture_bills(
     execution: &ExecutionRuntime,
     ws: &PrivateWsHandle,
@@ -667,6 +686,9 @@ async fn capture_bills(
         .map_err(|_| invalid("BILLS_SOURCE_UNAVAILABLE"))?;
     if ws.status().await.connection_generation != generation as u64 {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
+    }
+    for row in &rows {
+        verify_lifecycle_bill_product(row)?;
     }
     let complete = rows.len() < 100;
     let next = window.cursor(
@@ -714,6 +736,46 @@ async fn capture_bills(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_bill_product_and_margin_mode_cannot_be_inferred_from_subtype() {
+        let bill: AccountBill = serde_json::from_value(serde_json::json!({
+            "instType": "FUTURES",
+            "instId": "BTC-USDT-261225",
+            "type": "34",
+            "subType": "355",
+            "mgnMode": "cross"
+        }))
+        .unwrap();
+        assert!(verify_lifecycle_bill_product(&bill).is_ok());
+        let mut wrong = bill.clone();
+        wrong.instrument_type = "SWAP".into();
+        assert!(matches!(
+            verify_lifecycle_bill_product(&wrong),
+            Err(StoreError::Invalid("LIFECYCLE_BILL_PRODUCT_UNVERIFIED"))
+        ));
+        wrong.instrument_type.clear();
+        assert!(verify_lifecycle_bill_product(&wrong).is_err());
+        wrong = bill.clone();
+        wrong.margin_mode = "isolated".into();
+        assert!(matches!(
+            verify_lifecycle_bill_product(&wrong),
+            Err(StoreError::Invalid("SETTLEMENT_MARGIN_MODE_CONFLICT"))
+        ));
+        wrong.margin_mode.clear();
+        assert!(verify_lifecycle_bill_product(&wrong).is_ok());
+        for sub_type in ["112", "113"] {
+            wrong.bill_sub_type = sub_type.into();
+            wrong.bill_type = "3".into();
+            assert!(verify_lifecycle_bill_product(&wrong).is_ok());
+            wrong.instrument_type = "OPTION".into();
+            assert!(verify_lifecycle_bill_product(&wrong).is_err());
+            wrong.instrument_type = "FUTURES".into();
+        }
+        wrong.instrument_type = "SWAP".into();
+        wrong.bill_sub_type = "173".into();
+        assert!(verify_lifecycle_bill_product(&wrong).is_ok());
+    }
 
     #[test]
     fn account_snapshot_failures_keep_their_stage_code_at_capture_boundary() {

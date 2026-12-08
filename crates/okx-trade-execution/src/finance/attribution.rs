@@ -116,6 +116,147 @@ pub fn reduce_fifo(
     }
     Ok(result)
 }
+/// The calculation has no order, venue or financial-writer authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuturesLifecycleKind {
+    DailySettlement,
+    Delivery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuturesPositionSide {
+    Long,
+    Short,
+}
+
+impl FuturesPositionSide {
+    fn direction(self) -> Decimal {
+        match self {
+            Self::Long => Decimal::ONE,
+            Self::Short => -Decimal::ONE,
+        }
+    }
+
+    fn matches(self, quantity: Decimal) -> bool {
+        match self {
+            Self::Long => quantity > Decimal::ZERO,
+            Self::Short => quantity < Decimal::ZERO,
+        }
+    }
+}
+
+/// Input is an event-time position for one authenticated account, instrument
+/// and side. The caller must independently verify the source, cross-margin
+/// mode for daily settlement, product specification and historical lot set.
+/// A bill alone does not establish those facts or authorize a write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearFuturesLifecycle {
+    pub kind: FuturesLifecycleKind,
+    pub instrument_id: String,
+    pub side: FuturesPositionSide,
+    pub event_at: i64,
+    pub contract_value: Decimal,
+    pub contracts: Decimal,
+    pub settlement_price: Decimal,
+    pub reported_pnl: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLotProjection {
+    pub lot_id: String,
+    pub instance_id: String,
+    pub settled_pnl: Decimal,
+    pub remaining_signed_qty: Decimal,
+    pub unit_cost: Decimal,
+}
+
+/// Compute the entire side before returning any changes. Exact reconciliation
+/// with the reported account amount is mandatory. No inferred rounding,
+/// missing ownership, partial position coverage or cross-product allocation.
+/// The caller may commit the projection only once, with its source receipt.
+pub fn project_linear_futures_lifecycle(
+    lots: &[PositionLot],
+    event: &LinearFuturesLifecycle,
+) -> StoreResult<Vec<FuturesLotProjection>> {
+    let dated_usdt = event
+        .instrument_id
+        .rsplit_once('-')
+        .is_some_and(|(family, expiry)| {
+            expiry.len() == 6
+                && expiry.bytes().all(|b| b.is_ascii_digit())
+                && family.strip_suffix("-USDT").is_some_and(|base| {
+                    !base.is_empty()
+                        && base
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                })
+        });
+    if !dated_usdt
+        || event.event_at <= 0
+        || event.contracts <= Decimal::ZERO
+        || event.contract_value <= Decimal::ZERO
+        || event.settlement_price <= Decimal::ZERO
+    {
+        return Err(StoreError::Invalid("FUTURES_LIFECYCLE_INPUT_INVALID"));
+    }
+    let mut quantity = Decimal::ZERO;
+    let mut pnl = Decimal::ZERO;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut projection = Vec::new();
+    for lot in lots.iter().filter(|lot| {
+        lot.instrument_id == event.instrument_id && event.side.matches(lot.signed_qty)
+    }) {
+        let owner = lot
+            .instance_id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_OWNER_UNVERIFIED"))?;
+        if lot.lot_id.is_empty()
+            || !seen.insert(lot.lot_id.as_str())
+            || lot.opened_at <= 0
+            || lot.opened_at >= event.event_at
+            || lot.inverse
+            || lot.contract_value != event.contract_value
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"));
+        }
+        let absolute = lot.signed_qty.abs();
+        let realized = position_pnl(
+            absolute,
+            lot.unit_cost,
+            event.settlement_price,
+            event.contract_value,
+            false,
+            event.side.direction(),
+        )?;
+        quantity = quantity
+            .checked_add(absolute)
+            .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        pnl = pnl
+            .checked_add(realized)
+            .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        let (remaining_signed_qty, unit_cost) = match event.kind {
+            FuturesLifecycleKind::DailySettlement => (lot.signed_qty, event.settlement_price),
+            FuturesLifecycleKind::Delivery => (Decimal::ZERO, lot.unit_cost),
+        };
+        projection.push(FuturesLotProjection {
+            lot_id: lot.lot_id.clone(),
+            instance_id: owner.clone(),
+            settled_pnl: realized,
+            remaining_signed_qty,
+            unit_cost,
+        });
+    }
+    if quantity != event.contracts {
+        return Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"));
+    }
+    if pnl != event.reported_pnl {
+        return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"));
+    }
+    projection.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
+    Ok(projection)
+}
+
 /// Signed exposure allocation preserves the account amount; rounding is explicit.
 pub fn allocate_funding(
     amount: Decimal,
@@ -185,6 +326,134 @@ mod tests {
         assert_eq!(lots[0].signed_qty, Decimal::ONE);
         assert_eq!(r[0].realized_pnl, Decimal::ONE);
     }
+    fn futures_lot(id: &str, owner: &str, qty: i64, cost: i64, opened_at: i64) -> PositionLot {
+        PositionLot {
+            contract_value: Decimal::new(1, 2),
+            inverse: false,
+            lot_id: id.into(),
+            instance_id: Some(owner.into()),
+            instrument_id: "BTC-USDT-261225".into(),
+            signed_qty: Decimal::from(qty),
+            unit_cost: Decimal::from(cost),
+            opened_at,
+        }
+    }
+
+    fn futures_event() -> LinearFuturesLifecycle {
+        LinearFuturesLifecycle {
+            kind: FuturesLifecycleKind::DailySettlement,
+            instrument_id: "BTC-USDT-261225".into(),
+            side: FuturesPositionSide::Long,
+            event_at: 20,
+            contract_value: Decimal::new(1, 2),
+            contracts: Decimal::from(10),
+            settlement_price: Decimal::from(155_000),
+            reported_pnl: Decimal::from(5_500),
+        }
+    }
+
+    #[test]
+    fn futures_daily_rebase_and_delivery_do_not_realize_the_same_price_move_twice() {
+        // OKX example: 0.1 BTC, daily settlement, then another 0.05 BTC.
+        // The two lots are kept separate; no rounded average basis is needed.
+        let mut lots = vec![futures_lot("a", "strategy-a", 10, 100_000, 10)];
+        let event = futures_event();
+        let daily = project_linear_futures_lifecycle(&lots, &event).unwrap();
+        assert_eq!(daily[0].settled_pnl, Decimal::from(5_500));
+        assert_eq!(daily[0].remaining_signed_qty, Decimal::from(10));
+        assert_eq!(daily[0].unit_cost, Decimal::from(155_000));
+        assert_eq!(lots[0].unit_cost, Decimal::from(100_000));
+        lots[0].unit_cost = daily[0].unit_cost;
+        lots.push(futures_lot("b", "strategy-b", 5, 160_000, 25));
+        let short = futures_lot("short", "strategy-c", -3, 140_000, 10);
+        lots.push(short);
+        let delivery = LinearFuturesLifecycle {
+            kind: FuturesLifecycleKind::Delivery,
+            event_at: 30,
+            contracts: Decimal::from(15),
+            settlement_price: Decimal::from(162_000),
+            reported_pnl: Decimal::from(800),
+            ..event.clone()
+        };
+        let final_projection = project_linear_futures_lifecycle(&lots, &delivery).unwrap();
+        assert_eq!(final_projection.len(), 2);
+        assert_eq!(final_projection[0].settled_pnl, Decimal::from(700));
+        assert_eq!(final_projection[1].settled_pnl, Decimal::from(100));
+        assert_eq!(final_projection[0].instance_id, "strategy-a");
+        assert_eq!(final_projection[1].instance_id, "strategy-b");
+        assert!(
+            final_projection
+                .iter()
+                .all(|lot| lot.remaining_signed_qty == Decimal::ZERO)
+        );
+        assert_eq!(
+            daily[0].settled_pnl
+                + final_projection.iter().map(|lot| lot.settled_pnl).sum::<Decimal>(),
+            Decimal::from(6_300)
+        );
+        let short_delivery = LinearFuturesLifecycle {
+            side: FuturesPositionSide::Short,
+            contracts: Decimal::from(3),
+            reported_pnl: Decimal::from(-660),
+            ..delivery
+        };
+        let short_projection =
+            project_linear_futures_lifecycle(&lots, &short_delivery).unwrap();
+        assert_eq!(short_projection.len(), 1);
+        assert_eq!(short_projection[0].lot_id, "short");
+        assert_eq!(short_projection[0].settled_pnl, Decimal::from(-660));
+        assert_eq!(short_projection[0].remaining_signed_qty, Decimal::ZERO);
+    }
+
+    #[test]
+    fn futures_lifecycle_requires_exact_original_position_and_money() {
+        let original = futures_lot("a", "strategy", 10, 100_000, 10);
+        let lots = vec![original.clone()];
+        let event = futures_event();
+        let mut bad = event.clone();
+        bad.reported_pnl += Decimal::ONE;
+        assert!(matches!(
+            project_linear_futures_lifecycle(&lots, &bad),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"))
+        ));
+        bad = event.clone();
+        bad.contracts += Decimal::ONE;
+        assert!(matches!(
+            project_linear_futures_lifecycle(&lots, &bad),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"))
+        ));
+        bad = event.clone();
+        bad.instrument_id = "BTC-USDT-SWAP".into();
+        assert!(matches!(
+            project_linear_futures_lifecycle(&lots, &bad),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_INPUT_INVALID"))
+        ));
+        let mut foreign = original.clone();
+        foreign.instance_id = None;
+        assert!(matches!(
+            project_linear_futures_lifecycle(&[foreign], &event),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_OWNER_UNVERIFIED"))
+        ));
+        let mut future = original.clone();
+        future.opened_at = event.event_at;
+        assert!(matches!(
+            project_linear_futures_lifecycle(&[future], &event),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
+        ));
+        let mut inverse = original.clone();
+        inverse.inverse = true;
+        assert!(matches!(
+            project_linear_futures_lifecycle(&[inverse], &event),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
+        ));
+        assert!(matches!(
+            project_linear_futures_lifecycle(&[original.clone(), original], &event),
+            Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
+        ));
+        assert_eq!(lots[0].unit_cost, Decimal::from(100_000));
+        assert_eq!(lots[0].signed_qty, Decimal::from(10));
+    }
+
     #[test]
     fn funding_allocation_sums_to_account() {
         let a = Decimal::ONE;
