@@ -103,6 +103,63 @@ impl FuturesBillSource {
     }
 }
 
+/// Locally reconstructed lifecycle arithmetic, not an independent venue
+/// position attestation or permission to mutate the financial journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleCandidate {
+    pub bill_id: String,
+    pub bill_posted_at_ms: i64,
+    pub event: crate::finance::LinearFuturesLifecycle,
+    pub price_source: FuturesEventPriceReceipt,
+    pub projection: crate::finance::FuturesLifecycleProjection,
+}
+
+struct FuturesLifecycleBill {
+    instrument: String,
+    kind: String,
+    currency: String,
+    posted_at: i64,
+    margin_mode: String,
+    size: String,
+    price: String,
+    pnl: String,
+    fee: String,
+}
+
+impl FuturesLifecycleBill {
+    fn verify(
+        &self,
+        event_at_ms: i64,
+        side: crate::finance::FuturesPositionSide,
+    ) -> StoreResult<(FuturesEventPriceKind, Decimal, Decimal)> {
+        use crate::finance::FuturesPositionSide as Side;
+        let kind = match (self.kind.as_str(), side) {
+            ("34:355", _) => FuturesEventPriceKind::DailySettlement,
+            ("3:112", Side::Long) | ("3:113", Side::Short) => FuturesEventPriceKind::Delivery,
+            _ => return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_KIND_CONFLICT")),
+        };
+        if self.instrument.is_empty()
+            || self.currency != "USDT"
+            || self.margin_mode != "cross"
+            || event_at_ms <= 0
+            || self.posted_at < event_at_ms
+        {
+            return Err(StoreError::Invalid(
+                "FUTURES_LIFECYCLE_BILL_SCOPE_CONFLICT",
+            ));
+        }
+        let size = exact_optional_decimal(&self.size)?
+            .filter(|qty| *qty > Decimal::ZERO)
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_SIZE_UNPROVEN"))?;
+        let pnl = exact_optional_decimal(&self.pnl)?
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_UNPROVEN"))?;
+        if exact_optional_decimal(&self.fee)? != Some(Decimal::ZERO) {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_FEE_UNPROVEN"));
+        }
+        Ok((kind, size, pnl))
+    }
+}
+
 impl AccountStore {
     /// Native futures source receipt belongs to the SAME command savepoint as
     /// its bill, accounting entries and history cursor. No second commit.
@@ -183,6 +240,143 @@ impl AccountStore {
             }
         }
         Ok(())
+    }
+
+    /// Resolve a single explicitly addressed lifecycle bill and public event
+    /// price in one snapshot. No caller-supplied quantity, cost basis or PnL.
+    /// A delayed posting is not proof of the event time: this result remains
+    /// a candidate until independent event-time position evidence is bound.
+    pub(crate) fn futures_lifecycle_candidate_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        region: FuturesSourceRegion,
+        bill_id: &str,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+    ) -> StoreResult<FuturesLifecycleCandidate> {
+        use crate::finance::{
+            FuturesLifecycleKind, FuturesPositionSide, LinearFuturesLifecycle,
+            project_linear_futures_lifecycle, replay_linear_futures_basis,
+        };
+        Self::verify_source_account_sql(db, installation, account)?;
+        let bill = db
+            .query_row(
+                "SELECT s.instrument_id,b.kind,b.currency,b.time,s.margin_mode,
+                        s.reported_size,s.reported_price,s.reported_pnl,s.reported_fee
+                 FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3",
+                params![installation, account, bill_id],
+                |r| {
+                    Ok(FuturesLifecycleBill {
+                        instrument: r.get(0)?,
+                        kind: r.get(1)?,
+                        currency: r.get(2)?,
+                        posted_at: r.get(3)?,
+                        margin_mode: r.get(4)?,
+                        size: r.get(5)?,
+                        price: r.get(6)?,
+                        pnl: r.get(7)?,
+                        fee: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_UNAVAILABLE"))?;
+        let (kind, contracts, reported_pnl) = bill.verify(event_at_ms, side)?;
+        let price_source = Self::futures_event_price_sql(
+            db,
+            installation,
+            account,
+            region,
+            &bill.instrument,
+            kind,
+            event_at_ms,
+        )?;
+        let reported_price = exact_optional_decimal(&bill.price)?;
+        if reported_price.is_some_and(|price| price != price_source.price)
+            || (kind == FuturesEventPriceKind::Delivery && reported_price.is_none())
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PRICE_CONFLICT"));
+        }
+        // Both streams must cover the later posting as well as the event.
+        // Reject intervening executions rather than guessing which position
+        // the balance update describes.
+        let state = Self::source_capture_state_sql(db, Some((installation, account)))?;
+        super::captured_fills::futures_history_frontier(&state, bill.posted_at)?;
+        let ambiguous: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1 AND account_key=?2
+                 AND instrument_id=?3 AND time BETWEEN ?4 AND ?5)
+             OR EXISTS(SELECT 1 FROM futures_bill_sources s
+                 JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
+                 AND b.kind IN ('34:355','3:112','3:113')
+                 AND b.time BETWEEN ?4 AND ?5 AND b.bill_id<>?6)",
+            params![
+                installation,
+                account,
+                bill.instrument,
+                event_at_ms,
+                bill.posted_at,
+                bill_id
+            ],
+            |r| r.get(0),
+        )?;
+        if ambiguous {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_AMBIGUOUS"));
+        }
+        let history = Self::futures_basis_history_candidate_sql(
+            db,
+            installation,
+            account,
+            &bill.instrument,
+            side,
+            event_at_ms,
+        )?;
+        let replay = replay_linear_futures_basis(&history)?;
+        // Daily settlement bills carry no long/short identity. A two-sided
+        // position cannot be assigned by matching the PnL or quantity.
+        if kind == FuturesEventPriceKind::DailySettlement {
+            let other_side = match side {
+                FuturesPositionSide::Long => FuturesPositionSide::Short,
+                FuturesPositionSide::Short => FuturesPositionSide::Long,
+            };
+            let other = Self::futures_basis_history_candidate_sql(
+                db,
+                installation,
+                account,
+                &bill.instrument,
+                other_side,
+                event_at_ms,
+            )?;
+            if replay_linear_futures_basis(&other)?.contracts != Decimal::ZERO {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SIDE_AMBIGUOUS"));
+            }
+        }
+        if replay.contracts != contracts {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"));
+        }
+        let event = LinearFuturesLifecycle {
+            kind: match kind {
+                FuturesEventPriceKind::DailySettlement => FuturesLifecycleKind::DailySettlement,
+                FuturesEventPriceKind::Delivery => FuturesLifecycleKind::Delivery,
+            },
+            instrument_id: bill.instrument,
+            side,
+            event_at: event_at_ms,
+            contract_value: history.contract_value,
+            contracts,
+            settlement_price: price_source.price,
+            reported_pnl,
+        };
+        let projection = project_linear_futures_lifecycle(&replay.lots, &event, &replay.basis)?;
+        Ok(FuturesLifecycleCandidate {
+            bill_id: bill_id.into(),
+            bill_posted_at_ms: bill.posted_at,
+            event,
+            price_source,
+            projection,
+        })
     }
 
     pub fn ingest_captured_bills(
@@ -350,5 +544,62 @@ impl AccountStore {
             }
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod futures_lifecycle_bill_tests {
+    use super::*;
+    use crate::finance::FuturesPositionSide;
+
+    fn bill() -> FuturesLifecycleBill {
+        FuturesLifecycleBill {
+            instrument: "BTC-USDT-261225".into(),
+            kind: "34:355".into(),
+            currency: "USDT".into(),
+            posted_at: 151,
+            margin_mode: "cross".into(),
+            size: "2.0".into(),
+            price: String::new(),
+            pnl: "-1.2500".into(),
+            fee: "0".into(),
+        }
+    }
+
+    #[test]
+    fn lifecycle_bill_preserves_separate_posting_time_and_exact_reported_values() {
+        let mut original = bill();
+        assert_eq!(
+            original.verify(150, FuturesPositionSide::Long).unwrap(),
+            (
+                FuturesEventPriceKind::DailySettlement,
+                Decimal::from(2),
+                Decimal::new(-125, 2)
+            )
+        );
+        assert!(original.verify(152, FuturesPositionSide::Long).is_err());
+        original.kind = "3:112".into();
+        assert!(original.verify(150, FuturesPositionSide::Short).is_err());
+        assert_eq!(
+            original.verify(150, FuturesPositionSide::Long).unwrap().0,
+            FuturesEventPriceKind::Delivery
+        );
+    }
+
+    #[test]
+    fn lifecycle_bill_does_not_infer_missing_money_quantity_or_margin_mode() {
+        let changes: [fn(&mut FuturesLifecycleBill); 6] = [
+            |b| b.pnl.clear(),
+            |b| b.size.clear(),
+            |b| b.size = "-2".into(),
+            |b| b.fee.clear(),
+            |b| b.currency = "BTC".into(),
+            |b| b.margin_mode = "isolated".into(),
+        ];
+        for change in changes {
+            let mut original = bill();
+            change(&mut original);
+            assert!(original.verify(150, FuturesPositionSide::Long).is_err());
+        }
     }
 }

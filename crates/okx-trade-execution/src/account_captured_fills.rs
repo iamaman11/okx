@@ -456,7 +456,10 @@ impl AccountStore {
     }
 }
 
-fn futures_history_frontier(state: &AccountSourceState, event_at_ms: i64) -> StoreResult<i64> {
+pub(super) fn futures_history_frontier(
+    state: &AccountSourceState,
+    event_at_ms: i64,
+) -> StoreResult<i64> {
     if state.initialized_at <= 0 || event_at_ms <= state.initialized_at {
         return Err(StoreError::Invalid("FUTURES_HISTORY_WINDOW_INVALID"));
     }

@@ -338,6 +338,21 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
             .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"))
     ));
+    // The bill exists, but without an independently captured public price
+    // it cannot become a lifecycle calculation.
+    assert!(matches!(
+        owner
+            .futures_lifecycle_candidate(
+                key('a'),
+                crate::FuturesSourceRegion::Global,
+                "same-settlement".into(),
+                crate::finance::FuturesPositionSide::Long,
+                150,
+                deadline(),
+            )
+            .await,
+        Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND"))
+    ));
     close(owner).await;
     let reopened = UnifiedFinanceHandle::open_native(root, INSTALLATION.into())
         .await

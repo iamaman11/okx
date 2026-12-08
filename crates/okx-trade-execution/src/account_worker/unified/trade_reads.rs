@@ -142,4 +142,32 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Read a lifecycle calculation candidate. No ledger or position mutation.
+    pub async fn futures_lifecycle_candidate(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        bill_id: String,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::FuturesLifecycleCandidate> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::futures_lifecycle_candidate_sql(
+                &tx,
+                &installation,
+                &account,
+                region,
+                &bill_id,
+                side,
+                event_at_ms,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
 }
