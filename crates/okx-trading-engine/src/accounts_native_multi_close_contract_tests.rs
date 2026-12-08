@@ -373,6 +373,7 @@ async fn two_closes(automatic: bool) {
         "entry fee0.0005 + two independently billed exit fees0.0002+0.0003"
     );
     assert_eq!(stops, 0);
+    let mut durable_receipts = Vec::new();
     if let Some(parent) = parent {
         // Only after both reducing orders and the original reservation
         // settle can the same causal target be completed as flat.
@@ -390,6 +391,27 @@ async fn two_closes(automatic: bool) {
         assert_eq!(terminal.kind, "strategy_target_flat");
         assert_eq!(terminal.result_ref, "TARGET_FLAT_SQL_OBSERVED");
         Box::pin(fixture.trade.recorded_strategy_turn()).await;
+        // Preserve the actual committed source-backed receipts for comparison
+        // after the original owner has fully terminated, not a reconstruction.
+        for operation in [
+            format!("strategy-target-flat:{parent}"),
+            format!("strategy-close-origin:{first}"),
+            format!("strategy-close-origin:{second}"),
+            format!("local-close-evidence:{first}"),
+            format!("local-terminal-release:{first}"),
+        ] {
+            let receipt = fixture
+                .owner
+                .operation(
+                    Instant::now() + Duration::from_secs(3),
+                    account_key.clone(),
+                    operation.clone(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            durable_receipts.push((operation, receipt));
+        }
     }
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
@@ -403,7 +425,88 @@ async fn two_closes(automatic: bool) {
         .unwrap();
     drop(timer_capture);
     drop(account);
-    fixture.finish().await;
+    if !automatic {
+        fixture.finish().await;
+        return;
+    }
+    assert!(!fixture.root.join("accounts").exists());
+    fixture.registry.shutdown().await;
+    let root = fixture.root.clone();
+    let installation = fixture.owner.installation_id().to_owned();
+    let campaign = fixture.campaign.clone();
+    let mut closed = fixture.owner.termination_signal();
+    drop(fixture);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
+        .unwrap();
+    let owner = okx_trade_execution::account_worker::UnifiedFinanceHandle::open_native(
+        root.clone(),
+        installation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.campaign_summary(campaign).await.unwrap(), final_book);
+    assert!(
+        owner
+            .active_lots(
+                account_key.clone(),
+                INSTRUMENT.into(),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (reference, state) in [
+        (entry, okx_trade_execution::IntentState::Filled),
+        (first, okx_trade_execution::IntentState::Cancelled),
+        (second, okx_trade_execution::IntentState::Filled),
+    ] {
+        let intent = owner
+            .lookup_intent(
+                account_key.clone(),
+                okx_trade_execution::TradeIntentLookup::Reference(reference.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(intent.state, state);
+        assert!(
+            owner
+                .reservation_receipt(
+                    account_key.clone(),
+                    reference,
+                    okx_trade_execution::CentralReceiptView::ActiveExposure,
+                    Instant::now() + Duration::from_secs(3),
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    for (operation, expected) in durable_receipts {
+        let receipt = owner
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                account_key.clone(),
+                operation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.kind, expected.kind);
+        assert_eq!(receipt.request_hash, expected.request_hash);
+        assert_eq!(receipt.result_ref, expected.result_ref);
+    }
+    let mut closed = owner.termination_signal();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 async fn send_close(

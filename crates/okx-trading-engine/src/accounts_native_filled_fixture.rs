@@ -745,14 +745,14 @@ pub(super) async fn close_market_after_recorded_updates(
                     jiff::Timestamp::now().to_string(),
                 )
                 .await
-                .is_ok()
+                .is_ok_and(|snapshot| snapshot.order_book.seq_id == Some(sequence))
             {
                 break;
             }
         }
     })
     .await
-    .expect("single named Close market observation");
+    .expect("single named Close market observation reaches its exact sequence");
 }
 
 pub(super) fn cleanup(feed: &RecordedAccountHttp, stop_client: &str) {
