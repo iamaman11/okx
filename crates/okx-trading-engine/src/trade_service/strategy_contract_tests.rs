@@ -980,7 +980,10 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         .await
         .unwrap();
     let observation = &replay_status["data"]["runtime_observation"];
-    assert_eq!(observation["last_turn_ok"], false, "{replay_status}");
+    assert_eq!(
+        observation["state"], "TURN_RETURNED_ERROR",
+        "{replay_status}"
+    );
     assert_eq!(
         observation["last_failure_kind"], "UNKNOWN",
         "{replay_status}"

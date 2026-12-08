@@ -840,16 +840,16 @@ async fn risk_book_contract_campaign_add_strategy_preserves_original_held_reserv
                 .collect(),
         }],
     };
-    let applied = owner
-        .apply_campaign_policy(deadline(), policy)
-        .await
-        .unwrap();
+    let applied = owner.apply_campaign_policy(deadline(), policy).await.unwrap();
     assert_eq!(applied.policy_revision, 2);
     assert_eq!(applied.book_sequence, sequence);
     assert_durable(&owner, &receipt, false).await;
     let after = owner.campaign_summary(campaign()).await.unwrap();
     assert_eq!(before.campaign_started_at_ms, after.campaign_started_at_ms);
-    assert_eq!(before.opening, after.opening);
+    assert_eq!(
+        serde_json::to_value(&before.opening).unwrap(),
+        serde_json::to_value(&after.opening).unwrap()
+    );
     let reserves: Vec<(String, String)> = owner
         .submit(|db| {
             let mut query = db.prepare(
