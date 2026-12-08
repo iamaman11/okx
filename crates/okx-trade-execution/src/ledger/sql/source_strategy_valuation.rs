@@ -128,7 +128,12 @@ impl AccountStore {
             }
             if !matches!(
                 component.as_str(),
-                "FEE" | "FUNDING" | "REALIZED_PNL" | "LIQUIDATION_COST" | "CAMPAIGN_LOSS_USD"
+                "FEE"
+                    | "FUNDING"
+                    | "REALIZED_PNL"
+                    | "LIQUIDATION_COST"
+                    | "CAMPAIGN_LOSS_USD"
+                    | crate::finance::FUTURES_STRATEGY_PNL_COMPONENT
             ) {
                 return Err(StoreError::Invalid("STRATEGY_NAV_COMPONENT_UNKNOWN"));
             }

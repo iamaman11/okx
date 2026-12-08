@@ -27,6 +27,13 @@ impl AccountStore {
         };
         let mut added_loss = Decimal::ZERO;
         for e in entries {
+            if crate::finance::FinanceComponentScope::of(&e.component)
+                == crate::finance::FinanceComponentScope::StrategyOnly
+            {
+                return Err(StoreError::Invalid(
+                    "FUTURES_STRATEGY_WRITE_REQUIRES_RECONCILIATION",
+                ));
+            }
             if e.component == "INTERNAL_CAPITAL_USD" {
                 return Err(StoreError::Invalid(
                     "CAPITAL_WRITE_REQUIRES_AUTHORIZED_OPERATION",

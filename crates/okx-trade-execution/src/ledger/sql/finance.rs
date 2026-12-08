@@ -988,6 +988,12 @@ impl AccountStore {
         let mut totals = std::collections::BTreeMap::new();
         while let Some(row) = rows.next()? {
             let key = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+            if instances.is_empty()
+                && crate::finance::FinanceComponentScope::of(&key.1)
+                    == crate::finance::FinanceComponentScope::StrategyOnly
+            {
+                continue;
+            }
             let amount = decimal(row.get(2)?)?;
             let old = *totals.get(&key).unwrap_or(&Decimal::ZERO);
             totals.insert(
@@ -1055,6 +1061,12 @@ impl AccountStore {
         let mut totals = std::collections::BTreeMap::new();
         while let Some(row) = rows.next()? {
             let key = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+            if instance.is_none()
+                && crate::finance::FinanceComponentScope::of(&key.1)
+                    == crate::finance::FinanceComponentScope::StrategyOnly
+            {
+                continue;
+            }
             let amount = decimal(row.get(2)?)?;
             let old = *totals.get(&key).unwrap_or(&Decimal::ZERO);
             totals.insert(

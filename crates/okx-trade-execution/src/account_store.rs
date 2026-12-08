@@ -468,7 +468,7 @@ pub struct StrategyDefinitionVersion {
     pub parameters_digest: String,
     pub created_at: i64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinanceEntry {
     pub entry_id: String,
     pub economic_event_key: String,

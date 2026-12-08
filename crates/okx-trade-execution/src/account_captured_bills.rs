@@ -147,10 +147,17 @@ pub struct FuturesLifecycleBatch {
     pub projected_lots: Vec<StoredLot>,
     pub projected_fill_ids: Vec<String>,
     pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
+    /// Prepared strategy-only journal rows; not yet authorized for insertion.
+    pub strategy_entries: Vec<FinanceEntry>,
 }
 
 impl FuturesLifecycleBatch {
-    fn from_events(events: Vec<FuturesLifecycleCandidate>) -> StoreResult<Self> {
+    fn from_events(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        events: Vec<FuturesLifecycleCandidate>,
+    ) -> StoreResult<Self> {
+        use sha2::{Digest, Sha256};
         use std::collections::{BTreeMap, BTreeSet};
 
         let mut lots = BTreeMap::<String, StoredLot>::new();
@@ -184,11 +191,38 @@ impl FuturesLifecycleBatch {
                 }
             }
         }
+        let strategy_attribution: Vec<_> = allocations.into_values().collect();
+        let mut strategy_entries = Vec::with_capacity(strategy_attribution.len());
+        for allocation in &strategy_attribution {
+            let time: i64 = db.query_row(
+                "SELECT time FROM bills
+                 WHERE installation_id=?1 AND account_key=?2 AND bill_id=?3",
+                params![installation, account, allocation.bill_id],
+                |row| row.get(0),
+            )?;
+            let identity = serde_json::to_vec(&(&allocation.bill_id, &allocation.instance_id))
+                .map_err(|_| invalid)?;
+            let digest = Sha256::digest(identity);
+            let key = format!("bill:{}", allocation.bill_id);
+            strategy_entries.push(FinanceEntry {
+                entry_id: format!("futures-strategy-pnl:{digest:x}"),
+                economic_event_key: key.clone(),
+                component: crate::finance::FUTURES_STRATEGY_PNL_COMPONENT.into(),
+                allocation_leg: allocation.instance_id.clone(),
+                amount: allocation.pnl,
+                currency: "USDT".into(),
+                instance_id: Some(allocation.instance_id.clone()),
+                source_ref: key,
+                time,
+                reverses_entry_id: None,
+            });
+        }
         Ok(Self {
             events,
             projected_lots: lots.into_values().collect(),
             projected_fill_ids: fills.into_iter().collect(),
-            strategy_attribution: allocations.into_values().collect(),
+            strategy_attribution,
+            strategy_entries,
         })
     }
 }
@@ -405,7 +439,7 @@ impl AccountStore {
             results.push(candidate);
             anchor = Some(next);
         }
-        FuturesLifecycleBatch::from_events(results)
+        FuturesLifecycleBatch::from_events(db, scope, results)
     }
 
     fn futures_lifecycle_step_sql(
