@@ -1267,7 +1267,11 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         assert_eq!(result.projection.lots[0].instance_id, "manual");
         assert_eq!(
             result.projection.lots[0].remaining_signed_qty,
-            if index == 2 { Decimal::ZERO } else { Decimal::ONE }
+            if index == 2 {
+                Decimal::ZERO
+            } else {
+                Decimal::ONE
+            }
         );
     }
     assert_eq!(read().await.unwrap(), results);

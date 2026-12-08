@@ -1,6 +1,6 @@
 //! Parsed bill facts; classifications and ownership stay with the SQL owner.
-use super::*;
 use super::captured_fills::FuturesHistoryAnchor;
+use super::*;
 #[derive(Debug, Clone)]
 pub struct CapturedBill {
     pub bill_id: String,
@@ -297,12 +297,17 @@ impl AccountStore {
             {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
             }
-            let (candidate, next) =
-                Self::futures_lifecycle_step_sql(db, scope, region, address, side, anchor.as_ref())?;
-            if results
-                .last()
-                .is_some_and(|previous| previous.event.instrument_id != candidate.event.instrument_id)
-            {
+            let (candidate, next) = Self::futures_lifecycle_step_sql(
+                db,
+                scope,
+                region,
+                address,
+                side,
+                anchor.as_ref(),
+            )?;
+            if results.last().is_some_and(|previous| {
+                previous.event.instrument_id != candidate.event.instrument_id
+            }) {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
             }
             results.push(candidate);

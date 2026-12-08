@@ -295,7 +295,14 @@ impl AccountStore {
              WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
              AND b.kind IN ('34:355','3:112','3:113') AND b.time>=?4 AND b.time<?5
              AND (?6 IS NULL OR b.bill_id<>?6))",
-            params![installation, account, instrument, anchor, event_at_ms, previous_bill],
+            params![
+                installation,
+                account,
+                instrument,
+                anchor,
+                event_at_ms,
+                previous_bill
+            ],
             |r| r.get(0),
         )?;
         if prior_lifecycle {
@@ -355,7 +362,14 @@ impl AccountStore {
                  AND b.time>=?4 AND b.time<?5 AND (?6 IS NULL OR b.bill_id<>?6)",
             )?
             .query_map(
-                params![installation, account, instrument, anchor, event_at_ms, previous_bill],
+                params![
+                    installation,
+                    account,
+                    instrument,
+                    anchor,
+                    event_at_ms,
+                    previous_bill
+                ],
                 |r| r.get::<_, String>(0),
             )?
             .collect::<Result<Vec<_>, _>>()?;
