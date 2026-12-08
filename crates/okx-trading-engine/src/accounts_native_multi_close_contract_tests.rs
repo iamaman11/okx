@@ -4,12 +4,31 @@ use super::*;
 use rust_decimal::Decimal;
 
 const SECOND_CLOSE: &str = "native-second-close-002";
+const AUTO_INSTANCE: &str = "native_auto_flat";
+const AUTO_TIMEFRAME: u64 = 14_400_000;
 
 #[tokio::test]
 async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal() {
+    Box::pin(two_closes(false)).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_settles() {
+    Box::pin(two_closes(true)).await;
+}
+
+async fn two_closes(automatic: bool) {
     let mut fixture = fixture().await;
+    let configuration_digest = if automatic {
+        Some(register_flat_strategy(&mut fixture).await)
+    } else {
+        None
+    };
     let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
-    let entry = create_entry(&fixture).await;
+    if let Some(configuration_digest) = configuration_digest {
+        Box::pin(activate_flat_strategy(&fixture, configuration_digest)).await;
+    }
+    let entry = create_entry(&fixture, automatic).await;
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;
@@ -48,21 +67,26 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
 
     // The first Close is sized from the actual attributed 0.1 lot. Its IOC
     // order independently executes 0.04 and cancels the unexecuted remainder.
-    close_market(&socket, &public).await;
-    let first_request = close_request("native_multi_close_first", &entry);
-    let first = send_close(
+    let prior_updates = fixture.market_boundary.updates.load(Ordering::SeqCst);
+    close_market_after_recorded_updates(&socket, &public, prior_updates).await;
+    let (first, first_request) = send_close(
         &fixture,
-        &first_request,
+        close_request("native_multi_close_first", &entry),
         CLOSE_ORDER,
         "0.1",
         "0.1",
         "99.9995",
+        automatic,
     )
     .await;
     // A lost ACK leaves one durable intent. Repeated Close must share the
     // existing Execute replay owner and must not read the venue or send again
     // while that owner's reconciliation is in flight.
     let replay_owner = account.execute_replay_reconciliation.try_acquire().unwrap();
+    if automatic {
+        Box::pin(fixture.trade.recorded_strategy_turn()).await;
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    }
     let replay = fixture
         .trade
         .trade(&fixture.config.alias, &first_request, None)
@@ -74,7 +98,13 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         replay["reason_code"],
         "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT"
     );
-    let conflicting = close_request("native_multi_close_first", "different-intent");
+    let TradeRequest::Close {
+        idempotency_key, ..
+    } = &first_request
+    else {
+        unreachable!("Close request");
+    };
+    let conflicting = close_request(idempotency_key, "different-intent");
     assert_eq!(
         fixture
             .trade
@@ -208,17 +238,33 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
 
     // A separate named public market update precedes the second Close. No
     // replay of the first Create can substitute for this exact 0.06 request.
-    refresh_second_close_market(&socket, &public).await;
-    let second_request = close_request("native_multi_close_second", &entry);
-    let second = send_close(
+    close_market_after_recorded_updates(&socket, &public, prior_updates + 1).await;
+    let (second, _) = send_close(
         &fixture,
-        &second_request,
+        close_request("native_multi_close_second", &entry),
         SECOND_CLOSE,
         "0.06",
         "0.06",
         "99.9993",
+        automatic,
     )
     .await;
+    let parent = if automatic {
+        let first_origin = close_origin(&fixture, &first).await;
+        let second_origin = close_origin(&fixture, &second).await;
+        assert_eq!(first_origin["original_intent_id"], entry);
+        assert!(first_origin["predecessor_intent_id"].is_null());
+        assert_eq!(second_origin["original_intent_id"], entry);
+        assert_eq!(second_origin["predecessor_intent_id"], first);
+        assert_eq!(first_origin["decision_id"], second_origin["decision_id"]);
+        assert_eq!(
+            first_origin["last_closed_ms"],
+            second_origin["last_closed_ms"]
+        );
+        Some(first_origin["decision_id"].as_str().unwrap().to_owned())
+    } else {
+        None
+    };
     let second_at = jiff::Timestamp::now().as_millisecond();
     snapshot(&fixture.feed, "99.999", "0");
     history_amount(
@@ -327,6 +373,46 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         "entry fee0.0005 + two independently billed exit fees0.0002+0.0003"
     );
     assert_eq!(stops, 0);
+    let mut durable_receipts = Vec::new();
+    if let Some(parent) = parent {
+        // Only after both reducing orders and the original reservation
+        // settle can the same causal target be completed as flat.
+        Box::pin(fixture.trade.recorded_strategy_turn()).await;
+        let terminal = fixture
+            .owner
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                account_key.clone(),
+                format!("strategy-target-flat:{parent}"),
+            )
+            .await
+            .unwrap()
+            .expect("automatic flat completion after verified financial release");
+        assert_eq!(terminal.kind, "strategy_target_flat");
+        assert_eq!(terminal.result_ref, "TARGET_FLAT_SQL_OBSERVED");
+        Box::pin(fixture.trade.recorded_strategy_turn()).await;
+        // Preserve the actual committed source-backed receipts for comparison
+        // after the original owner has fully terminated, not a reconstruction.
+        for operation in [
+            format!("strategy-target-flat:{parent}"),
+            format!("strategy-close-origin:{first}"),
+            format!("strategy-close-origin:{second}"),
+            format!("local-close-evidence:{first}"),
+            format!("local-terminal-release:{first}"),
+        ] {
+            let receipt = fixture
+                .owner
+                .operation(
+                    Instant::now() + Duration::from_secs(3),
+                    account_key.clone(),
+                    operation.clone(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            durable_receipts.push((operation, receipt));
+        }
+    }
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
@@ -339,17 +425,99 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         .unwrap();
     drop(timer_capture);
     drop(account);
-    fixture.finish().await;
+    if !automatic {
+        fixture.finish().await;
+        return;
+    }
+    assert!(!fixture.root.join("accounts").exists());
+    fixture.registry.shutdown().await;
+    let root = fixture.root.clone();
+    let installation = fixture.owner.installation_id().to_owned();
+    let campaign = fixture.campaign.clone();
+    let mut closed = fixture.owner.termination_signal();
+    drop(fixture);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
+        .unwrap();
+    let owner = okx_trade_execution::account_worker::UnifiedFinanceHandle::open_native(
+        root.clone(),
+        installation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.campaign_summary(campaign).await.unwrap(), final_book);
+    assert!(
+        owner
+            .active_lots(
+                account_key.clone(),
+                INSTRUMENT.into(),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (reference, state) in [
+        (entry, okx_trade_execution::IntentState::Filled),
+        (first, okx_trade_execution::IntentState::Cancelled),
+        (second, okx_trade_execution::IntentState::Filled),
+    ] {
+        let intent = owner
+            .lookup_intent(
+                account_key.clone(),
+                okx_trade_execution::TradeIntentLookup::Reference(reference.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(intent.state, state);
+        assert!(
+            owner
+                .reservation_receipt(
+                    account_key.clone(),
+                    reference,
+                    okx_trade_execution::CentralReceiptView::ActiveExposure,
+                    Instant::now() + Duration::from_secs(3),
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    for (operation, expected) in durable_receipts {
+        let receipt = owner
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                account_key.clone(),
+                operation,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.kind, expected.kind);
+        assert_eq!(receipt.request_hash, expected.request_hash);
+        assert_eq!(receipt.result_ref, expected.result_ref);
+    }
+    let mut closed = owner.termination_signal();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 async fn send_close(
     fixture: &NativeFixture,
-    request: &TradeRequest,
+    request: TradeRequest,
     order_id: &str,
     quantity: &str,
     position: &str,
     equity: &str,
-) -> String {
+    automatic: bool,
+) -> (String, TradeRequest) {
     fixture.feed.expect_current_public_clock();
     snapshot(&fixture.feed, equity, position); // close plan
     snapshot(&fixture.feed, equity, position); // final signed position
@@ -364,9 +532,38 @@ async fn send_close(
         ),
     });
     fixture.feed.arm_lost_next_create_ack();
+    if automatic {
+        let before = fixture.feed.outbound_posts.lock().unwrap().len();
+        Box::pin(fixture.trade.recorded_strategy_turn()).await;
+        let id = {
+            let posts = fixture.feed.outbound_posts.lock().unwrap();
+            assert_eq!(posts.len(), before + 1, "one automatic reducing POST");
+            let client = posts.last().unwrap().2["clOrdId"].as_str().unwrap();
+            format!("intent_{client}")
+        };
+        let stored = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::Reference(id.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .expect("original automatic Close intent");
+        assert_eq!(stored.state, okx_trade_execution::IntentState::Unknown);
+        assert_eq!(stored.plan.strategy_instance, AUTO_INSTANCE);
+        assert_eq!(stored.plan.quantity, quantity.parse::<Decimal>().unwrap());
+        assert!(!stored.risk_increase);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        let TradeRequest::Close { reference, .. } = request else {
+            unreachable!("Close request");
+        };
+        return (id, close_request(&stored.idempotency_key, &reference));
+    }
     let result = fixture
         .trade
-        .trade(&fixture.config.alias, request, None)
+        .trade(&fixture.config.alias, &request, None)
         .await
         .unwrap();
     assert_eq!(
@@ -374,7 +571,7 @@ async fn send_close(
         "{result}"
     );
     assert_eq!(fixture.feed.unconsumed_reads(), 0, "{result}");
-    result["intent_id"].as_str().unwrap().to_owned()
+    (result["intent_id"].as_str().unwrap().to_owned(), request)
 }
 
 fn close_request(key: &str, entry: &str) -> TradeRequest {
@@ -452,49 +649,7 @@ async fn assert_lot(fixture: &NativeFixture, entry: &str, expected: Decimal) {
     );
 }
 
-async fn refresh_second_close_market(
-    socket: &RecordedWsConnector,
-    public: &okx_market_runtime::PublicWsHandle,
-) {
-    let at = jiff::Timestamp::now().as_millisecond().to_string();
-    let mut parsed = public.subscribe_market_updates();
-    for frame in [
-        json!({"arg":{"channel":"tickers","instId":INSTRUMENT},"data":[{
-            "instType":"SWAP","instId":INSTRUMENT,"last":"1000","lastSz":"1",
-            "askPx":"1000","askSz":"10","bidPx":"999.9","bidSz":"10","ts":at}]}),
-        json!({"arg":{"channel":"mark-price","instId":INSTRUMENT},"data":[{
-            "instType":"SWAP","instId":INSTRUMENT,"markPx":"1000","ts":at}]}),
-        json!({"arg":{"channel":"index-tickers","instId":"BTC-USDT"},"data":[{
-            "instId":"BTC-USDT","idxPx":"1000","ts":at}]}),
-        json!({"arg":{"channel":"books","instId":INSTRUMENT},"action":"update","data":[{
-            "asks":[["1000","10","0","1"]],"bids":[["999.9","10","0","1"]],
-            "seqId":14,"prevSeqId":13,"ts":at}]}),
-    ] {
-        socket.send_public_frame(frame.to_string());
-    }
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            parsed.changed().await.unwrap();
-            if public
-                .risk_fresh_snapshot(
-                    INSTRUMENT,
-                    jiff::Timestamp::now().as_millisecond() as u64,
-                    2000,
-                    180000,
-                    jiff::Timestamp::now().to_string(),
-                )
-                .await
-                .is_ok()
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("second Close's independently parsed fresh market event");
-}
-
-async fn create_entry(fixture: &NativeFixture) -> String {
+async fn create_entry(fixture: &NativeFixture, automatic: bool) -> String {
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &now);
@@ -517,8 +672,16 @@ async fn create_entry(fixture: &NativeFixture) -> String {
     });
     fixture.feed.arm_lost_next_create_ack();
     let mut request = execute();
-    if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
+    if let TradeRequest::Execute {
+        expires_in_ms,
+        strategy_instance,
+        ..
+    } = &mut request
+    {
         *expires_in_ms = 10_000;
+        if automatic {
+            *strategy_instance = AUTO_INSTANCE.into();
+        }
     }
     let result = fixture
         .trade
@@ -530,4 +693,157 @@ async fn create_entry(fixture: &NativeFixture) -> String {
         "{result}"
     );
     result["intent_id"].as_str().unwrap().to_owned()
+}
+
+async fn close_origin(fixture: &NativeFixture, intent: &str) -> Value {
+    let receipt = fixture
+        .owner
+        .operation(
+            Instant::now() + Duration::from_secs(3),
+            fixture.config.account_key.wire(),
+            format!("strategy-close-origin:{intent}"),
+        )
+        .await
+        .unwrap()
+        .expect("original automatic reducing origin receipt");
+    assert_eq!(receipt.kind, "STRATEGY_CLOSE_ORIGIN");
+    serde_json::from_str(&receipt.result_ref).unwrap()
+}
+
+async fn register_flat_strategy(fixture: &mut NativeFixture) -> String {
+    use okx_ipc_contracts::{account_governance::StrategyLimits, trading::StrategyRequest};
+
+    let created = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Create {
+                idempotency_key: "native_auto_flat_create".into(),
+                instance_id: AUTO_INSTANCE.into(),
+                definition_id: "close_momentum_v2".into(),
+                version: 1,
+                parameters: json!({"fast":10,"slow":20}),
+                instruments: vec![INSTRUMENT.into()],
+                timeframe_ms: AUTO_TIMEFRAME,
+                budget_usd: "1".into(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    fixture.authority.state.revision += 1;
+    let revision = fixture.authority.state.revision;
+    fixture.authority.state.accounts[0].policy_revision = revision;
+    fixture.authority.state.accounts[0].strategies = vec![StrategyLimits {
+        id: AUTO_INSTANCE.into(),
+        enabled: true,
+        allocated_capital_usdt: "10".into(),
+        max_modelled_loss_usdt: "1".into(),
+        max_daily_realized_loss_usdt: Some("1".into()),
+        max_drawdown_ratio: Some("0.2".into()),
+    }];
+    fixture.authority.issued_at_ms = jiff::Timestamp::now().as_millisecond() as _;
+    assert!(fixture.authority.valid());
+    fixture
+        .trade
+        .update_governance(&fixture.authority)
+        .await
+        .unwrap();
+    created["data"]["configuration_digest"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+async fn activate_flat_strategy(fixture: &NativeFixture, configuration_digest: String) {
+    use okx_api::{
+        HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
+        RawHttpResponse, Region,
+    };
+    use okx_ipc_contracts::trading::{CapitalDirection, StrategyRequest};
+
+    // Equal closed prices are the existing v2 Flat rule. All timestamps
+    // derive from the real requested closed boundary; no clock override.
+    struct FlatCloses;
+    impl HttpTransport for FlatCloses {
+        fn send(&self, request: HttpRequest, _: Instant) -> HttpSend<'_> {
+            assert_eq!(request.method().as_str(), "GET");
+            assert_eq!(request.url().path(), "/api/v5/market/history-candles");
+            let boundary = request
+                .url()
+                .query_pairs()
+                .find(|(key, _)| key == "after")
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap();
+            assert_eq!(boundary % AUTO_TIMEFRAME, 0);
+            let rows = (1..=100)
+                .map(|n| {
+                    json!([
+                        (boundary - n * AUTO_TIMEFRAME).to_string(),
+                        "1000",
+                        "1001",
+                        "998",
+                        "1000",
+                        "3",
+                        "3",
+                        "3",
+                        "1"
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let body = serde_json::to_vec(&json!({"code":"0","msg":"","data":rows})).unwrap();
+            Box::pin(async move {
+                Ok(RawHttpResponse {
+                    status: okx_api::HttpStatusCode::OK,
+                    headers: Default::default(),
+                    body,
+                })
+            })
+        }
+    }
+    fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::CapitalAssign {
+                idempotency_key: "native_auto_flat_capital".into(),
+                instance_id: AUTO_INSTANCE.into(),
+                direction: CapitalDirection::Assign,
+                amount_usd: "10".into(),
+                expected_authority_revision: fixture.authority.state.revision,
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Start {
+                idempotency_key: "native_auto_flat_start".into(),
+                instance_id: AUTO_INSTANCE.into(),
+                expected_revision: 1,
+                configuration_digest,
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["data"]["instance"]["enabled"], true);
+    let client = OkxPublicClient::with_http_transport(
+        OkxEnvironment::new(Region::Global, false),
+        RateBudget::new(),
+        Arc::new(FlatCloses),
+    )
+    .unwrap();
+    fixture
+        .trade
+        .set_live_source(okx_market_runtime::live_source::LiveCandleSource::new(
+            okx_market_runtime::market_bootstrap::MarketBootstrapper::new(client),
+        ))
+        .await;
+    refresh_flat_entry_evidence(fixture).await;
 }
