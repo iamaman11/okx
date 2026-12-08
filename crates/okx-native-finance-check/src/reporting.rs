@@ -687,7 +687,8 @@ mod tests {
             &BTreeSet::from([test.to_owned()]),
         );
         assert!(
-            diagnostic_lines(&report)[0].ends_with("opening_reason=UNIFIED_OPENING_IDENTITY_INVALID")
+            diagnostic_lines(&report)[0]
+                .ends_with("opening_reason=UNIFIED_OPENING_IDENTITY_INVALID")
         );
         report["failed_witnesses"][0]["opening_reason"] = json!("SECRET_PASSWORD");
         assert!(!diagnostic_lines(&report)[0].contains("opening_reason="));
@@ -695,9 +696,8 @@ mod tests {
             let output = format!("{heading}production captured-source opening failed: {unknown}\n");
             assert!(opening_failure_reason(&output, test).is_none());
         }
-        let conflicting = format!(
-            "{output}production captured-source opening failed: COMMAND_EXPIRED\n"
-        );
+        let conflicting =
+            format!("{output}production captured-source opening failed: COMMAND_EXPIRED\n");
         assert!(opening_failure_reason(&conflicting, test).is_none());
     }
 
