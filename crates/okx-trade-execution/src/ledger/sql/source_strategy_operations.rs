@@ -1793,6 +1793,98 @@ mod tests {
             AccountStore::verify_strategy_close_origin_sql(&tx, scope, &stale, &residual, 60_007),
             Err(StoreError::Invalid("STRATEGY_CLOSE_SUCCESSOR_CHANGED"))
         ));
+        // Reversal uses the same original claim, but its next opening has
+        // the opposite side. A proven reducing predecessor grants only
+        // another reduction, not permission to increase risk.
+        automatic_open.instrument_id = origin.claim.instrument.clone();
+        automatic_open.plan.side = "sell".into();
+        automatic_open.plan.position_side = "short".into();
+        automatic_open.plan.stop_price = Some(Decimal::from(101));
+        let reversal = |tx: &rusqlite::Transaction<'_>| {
+            AccountStore::verify_strategy_open_origin_sql(
+                tx,
+                scope,
+                &open_origin,
+                &opening_decision,
+                &automatic_open,
+                60_008,
+            )
+        };
+        assert!(matches!(
+            reversal(&tx),
+            Err(StoreError::Invalid(
+                "STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"
+            ))
+        ));
+        // SQL-state fixture only: represent venue-flat exposure with the
+        // original central reservation and local close marker still held.
+        // The shipping terminal-release witness independently tests the
+        // signed source proofs required to retire these receipts.
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='0' WHERE lot_id='owned'",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO risk_receipts VALUES('central:original','original','strategy-A',
+               'installation','same-instance','open-plan',1,'receipt','1','fx','OPEN')",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            reversal(&tx),
+            Err(StoreError::Invalid(
+                "STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"
+            ))
+        ));
+        tx.commit().unwrap();
+        drop(db);
+
+        let mut db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(reversal(&tx).is_err());
+        tx.execute(
+            "UPDATE risk_receipts SET state='RELEASED' WHERE intent_id='close'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            reversal(&tx),
+            Err(StoreError::Invalid(
+                "STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"
+            ))
+        ));
+        // Central release is a separate necessary condition even after
+        // all lots reach zero and the local marker has been retired.
+        tx.execute(
+            "UPDATE risk_receipts SET state='RELEASED' WHERE intent_id='original'",
+            [],
+        )
+        .unwrap();
+        reversal(&tx).unwrap();
+        AccountStore::require_strategy_transition_clear_sql(
+            &tx,
+            scope,
+            &a.instance_id,
+            &origin.claim.instrument,
+            &automatic_open.intent_id,
+            false,
+        )
+        .unwrap();
+        // This is admissibility at the strategy-origin fence only.
+        // The independent venue quote and central reservation are NOT
+        // proven by these synthetic SQL rows; no Short send is authorized.
+        assert!(
+            AccountStore::find_intent_sql(
+                &tx,
+                Some(scope),
+                "intent_id",
+                &automatic_open.intent_id,
+            )
+            .unwrap()
+            .is_none()
+        );
         tx.commit().unwrap();
         drop(db);
         std::fs::remove_file(path).unwrap();
