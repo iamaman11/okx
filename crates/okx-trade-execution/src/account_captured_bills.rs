@@ -23,6 +23,10 @@ pub struct CapturedBillPage {
 pub fn captured_bill_pnl(sub_type: &str, value: Option<Decimal>) -> StoreResult<Decimal> {
     if matches!(sub_type, "173" | "174") {
         value.ok_or(StoreError::Invalid("FUNDING_AMOUNT_SOURCE_UNAVAILABLE"))
+    } else if sub_type == "355" {
+        value.ok_or(StoreError::Invalid("SETTLEMENT_PNL_SOURCE_UNAVAILABLE"))
+    } else if matches!(sub_type, "112" | "113") {
+        value.ok_or(StoreError::Invalid("DELIVERY_PNL_SOURCE_UNAVAILABLE"))
     } else {
         Ok(value.unwrap_or(Decimal::ZERO))
     }
@@ -85,7 +89,29 @@ impl AccountStore {
                 });
             }
             let owner = Self::source_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
+            if owner
+                .as_ref()
+                .is_some_and(|intent| intent.instrument_id != b.instrument_id)
+            {
+                return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+            }
             let fee = b.fee.unwrap_or(Decimal::ZERO);
+            // Exchange settlement is a balance event, not an ordinary order
+            // fill. Preserve its original bill kind and explicit PnL. It
+            // cannot prove a strategy's position close or cost-basis reset.
+            if b.bill_sub_type == "355" {
+                if b.bill_type != "34" || b.instrument_id.is_empty() || owner.is_some() {
+                    return Err(StoreError::Invalid("SETTLEMENT_BILL_IDENTITY_UNVERIFIED"));
+                }
+                if fee != Decimal::ZERO {
+                    return Err(StoreError::Invalid("SETTLEMENT_FEE_UNEXPECTED"));
+                }
+            }
+            if matches!(b.bill_sub_type.as_str(), "112" | "113")
+                && (b.bill_type != "3" || b.instrument_id.is_empty() || owner.is_some())
+            {
+                return Err(StoreError::Invalid("DELIVERY_BILL_IDENTITY_UNVERIFIED"));
+            }
             if fee < Decimal::ZERO
                 && let Some(i) = owner.as_ref().filter(|i| i.risk_increase)
                 && i.exchange_order_id.as_deref() == Some(b.order_id.as_str())

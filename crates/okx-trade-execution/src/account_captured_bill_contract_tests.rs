@@ -136,6 +136,20 @@ fn risk_book_contract_unified_captured_bills_fee_funding_transfer() {
         apply(bad_transfer),
         Err(StoreError::Invalid("CASH_FLOW_LINKAGE_INVALID"))
     ));
+    let mut foreign_bill = source_page("order-B");
+    foreign_bill.rows[0].bill_id = "foreign-instrument-fee".into();
+    foreign_bill.rows[0].instrument_id = "ETH-USDT-SWAP".into();
+    assert!(matches!(
+        apply(foreign_bill),
+        Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"))
+    ));
+    let mut missing_instrument = source_page("order-B");
+    missing_instrument.rows[0].bill_id = "missing-instrument-fee".into();
+    missing_instrument.rows[0].instrument_id.clear();
+    assert!(matches!(
+        apply(missing_instrument),
+        Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"))
+    ));
     let mut interest = source_bill("source-interest");
     interest.bill_type = "7".into();
     interest.balance_change = Some(Decimal::new(-3, 2));
@@ -180,6 +194,106 @@ fn risk_book_contract_unified_captured_bills_fee_funding_transfer() {
         apply(oversized),
         Err(StoreError::Invalid("BILL_HISTORY_PAGE_TOO_LARGE"))
     ));
+    // Account-level daily settlement and final delivery do not authorize
+    // order attribution, another position mutation or release of a reserve.
+    let mut settlement = source_bill("future-settlement");
+    settlement.bill_type = "34".into();
+    settlement.bill_sub_type = "355".into();
+    settlement.instrument_id = "BTC-USDT-261225".into();
+    settlement.pnl = Some(Decimal::new(2, 2));
+    settlement.balance_change = settlement.pnl;
+    let mut delivery = settlement.clone();
+    delivery.bill_id = "future-delivery".into();
+    delivery.bill_type = "3".into();
+    delivery.bill_sub_type = "112".into();
+    delivery.pnl = Some(Decimal::new(3, 2));
+    delivery.balance_change = delivery.pnl;
+    let mut lifecycle = source_page("order-B");
+    lifecycle.rows = vec![settlement, delivery];
+    lifecycle.cursor.watermark = 11;
+    let read_cursor = || {
+        AccountStore::entry_settlement_cursor_sql(
+            &tx,
+            Some(("installation", "bill-B")),
+            "bills",
+            "account",
+        )
+        .unwrap()
+        .unwrap()
+        .watermark
+    };
+    let before = read_cursor();
+    for (index, expected) in [
+        (0, "SETTLEMENT_PNL_SOURCE_UNAVAILABLE"),
+        (1, "DELIVERY_PNL_SOURCE_UNAVAILABLE"),
+    ] {
+        let mut missing = lifecycle.clone();
+        missing.rows[index].pnl = None;
+        assert!(matches!(
+            apply(missing),
+            Err(StoreError::Invalid(reason)) if reason == expected
+        ));
+        assert_eq!(read_cursor(), before);
+    }
+    let mut invalid_fee = lifecycle.clone();
+    invalid_fee.rows[0].fee = Some(Decimal::new(-1, 2));
+    assert!(matches!(
+        apply(invalid_fee),
+        Err(StoreError::Invalid("SETTLEMENT_FEE_UNEXPECTED"))
+    ));
+    let mut invalid_type = lifecycle.clone();
+    invalid_type.rows[1].bill_type = "2".into();
+    assert!(matches!(
+        apply(invalid_type),
+        Err(StoreError::Invalid("DELIVERY_BILL_IDENTITY_UNVERIFIED"))
+    ));
+    assert_eq!(read_cursor(), before);
+    assert_eq!(
+        tx.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM bills WHERE bill_id IN ('future-settlement','future-delivery','foreign-instrument-fee','missing-instrument-fee')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap(),
+        0
+    );
+    for _ in 0..2 {
+        apply(lifecycle.clone()).unwrap();
+    }
+    assert_eq!(read_cursor(), 11);
+    for (id, kind, amount) in [
+        ("future-settlement", "34:355", "0.02"),
+        ("future-delivery", "3:112", "0.03"),
+    ] {
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT kind FROM bills WHERE account_key='bill-B' AND bill_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            kind
+        );
+        let key = format!("bill:{id}");
+        assert_eq!(
+            tx.query_row::<(String, Option<String>), _, _>(
+                "SELECT amount,instance_id FROM finance_entries WHERE account_key='bill-B' AND economic_event_key=?1 AND component='REALIZED_PNL'",
+                [&key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap(),
+            (amount.into(), None)
+        );
+    }
+    assert_eq!(
+        tx.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM bill_order_sources WHERE bill_id IN ('future-settlement','future-delivery')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap(),
+        0
+    );
     tx.commit().unwrap();
     drop(db);
     let reopened = Connection::open(file).unwrap();
