@@ -105,28 +105,9 @@ async fn campaign_readiness_requires_capture_of_new_source_frontier() {
 #[tokio::test]
 async fn recovery_prepared_account_reopens_catalog_and_original_sql() {
     let fixture = fixture().await;
-    let (shutdown, stopped) = watch::channel(false);
-    let service = fixture.trade.clone();
-    let maintenance = tokio::spawn(async move { service.run(stopped).await });
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            if fixture
-                .owner
-                .campaign_summary(fixture.campaign.clone())
-                .await
-                .unwrap()
-                .opening
-                .is_some()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("production maintenance establishes the original campaign opening");
-    shutdown.send(true).unwrap();
-    maintenance.await.unwrap();
+    // This witness owns cold catalog/diagnostic recovery. The separate
+    // maintenance-opening witness exercises the background scheduler.
+    super::filled_fixture::install_fixture_opening(&fixture).await;
     let key = fixture.config.account_key.wire();
     let definition = fixture
         .owner

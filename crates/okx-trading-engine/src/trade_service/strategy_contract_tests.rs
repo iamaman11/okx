@@ -878,6 +878,11 @@ async fn automatic_open_witness(short: bool) {
         .await;
     // The production capture must independently value the assigned capital.
     // Reuse the same source/readiness/market fixture as public manual Execute.
+    // Account NAV and the independent strategy NAV are separate committed
+    // projections within one capture. Do not sample between them while the
+    // test is verifying a completed named strategy capture and finite POST.
+    let account_resources = fixture._account.clone();
+    let capture_gate = account_resources.recorded_capture_gate.write().await;
     Box::pin(refresh_flat_entry_evidence(&fixture)).await;
     let account = fixture.config.account_key.wire();
     let (risk, _) = fixture
@@ -885,7 +890,18 @@ async fn automatic_open_witness(short: bool) {
         .financial_readiness(account.clone(), Some(INSTANCE.into()), deadline())
         .await
         .unwrap();
-    assert!(risk.nav_complete, "named strategy risk proof: {risk:?}");
+    if !risk.nav_complete {
+        let cursor = fixture
+            .owner
+            .source_cursor(
+                account.clone(),
+                "strategy_valuation".into(),
+                "account".into(),
+            )
+            .await
+            .unwrap();
+        panic!("named strategy risk proof: {risk:?}; valuation_cursor={cursor:?}");
+    }
     assert_eq!(risk.drawdown_ratio, Decimal::ZERO);
 
     let at = now().to_string();
@@ -1035,6 +1051,8 @@ async fn automatic_open_witness(short: bool) {
         .await
         .unwrap()
         .unwrap();
+    drop(capture_gate);
+    drop(account_resources);
     fixture.registry.shutdown().await;
     let root = fixture.root.clone();
     let installation = fixture.owner.installation_id().to_owned();

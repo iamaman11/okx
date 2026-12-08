@@ -100,7 +100,9 @@ impl ExecuteMarketBoundary {
                         jiff::Timestamp::now().to_string(),
                     )
                     .await
-                    .is_ok()
+                    .is_ok_and(|snapshot| {
+                        snapshot.order_book.seq_id == i64::try_from(11 + index).ok()
+                    })
                 {
                     break;
                 }
@@ -166,18 +168,34 @@ impl HttpTransport for ExecuteMarketBoundary {
             // before Execute can persist the transport outcome. Only this
             // precise test flag and original lost-ACK response arm the probe.
             if create
-                && std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref()
-                    == Ok("POST_CREATE_PRE_RESULT")
                 && matches!(&result, Err(okx_api::OkxError::Response(reason))
                     if reason == "TRANSCRIPT_POST_ACK_LOST_AFTER_SEND")
             {
-                assert!(self.feed.lost_create_ack_was_consumed());
-                assert_eq!(self.feed.outbound_posts.lock().unwrap().len(), 1);
-                use std::io::Write;
-                println!("OKX_NATIVE_OS_CRASH_POST_CREATE_PRE_RESULT");
-                std::io::stdout().flush().unwrap();
-                std::future::pending::<()>().await;
-                unreachable!();
+                let mode = std::env::var("OKX_NATIVE_CRASH_CHILD");
+                let marker = {
+                    let posts = self.feed.outbound_posts.lock().unwrap();
+                    match mode.as_deref() {
+                        Ok("POST_CREATE_PRE_RESULT") => {
+                            assert_eq!(posts.len(), 1);
+                            Some("OKX_NATIVE_OS_CRASH_POST_CREATE_PRE_RESULT")
+                        }
+                        Ok("AUTO_CLOSE_PRE_RESULT") if posts.len() == 2 => {
+                            assert_eq!(posts[1].2["side"], "sell");
+                            assert_eq!(posts[1].2["ordType"], "ioc");
+                            assert_eq!(posts[1].2["sz"], "0.1");
+                            Some("OKX_NATIVE_OS_CRASH_AUTO_CLOSE_PRE_RESULT")
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(marker) = marker {
+                    assert!(self.feed.lost_create_ack_was_consumed());
+                    use std::io::Write;
+                    println!("{marker}");
+                    std::io::stdout().flush().unwrap();
+                    std::future::pending::<()>().await;
+                    unreachable!();
+                }
             }
             let mut response = result?;
             if create && self.foreign_create_ack.swap(false, Ordering::SeqCst) {
@@ -369,8 +387,10 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
     );
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).unwrap();
-    let root = if std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref() == Ok("POST_CREATE_PRE_RESULT")
-    {
+    let root = if matches!(
+        std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref(),
+        Ok("POST_CREATE_PRE_RESULT" | "AUTO_CLOSE_PRE_RESULT")
+    ) {
         let root = PathBuf::from(std::env::var_os("OKX_NATIVE_CRASH_ROOT").unwrap());
         assert!(root.is_absolute());
         assert_eq!(
