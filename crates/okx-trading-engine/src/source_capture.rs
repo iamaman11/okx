@@ -600,13 +600,12 @@ async fn capture_fills(
         if r.fee_currency.is_empty() {
             return Err(StoreError::Invalid("FILL_FEE_CURRENCY_UNAVAILABLE").into());
         }
-        let futures_source = (partition == "FUTURES").then(|| {
-            okx_trade_execution::FuturesFillSource {
+        let futures_source =
+            (partition == "FUTURES").then(|| okx_trade_execution::FuturesFillSource {
                 reported_fill_pnl: r.fill_pnl,
                 reported_fill_time_ms: r.fill_time_ms,
                 reported_timestamp_ms: r.timestamp_ms,
-            }
-        });
+            });
         parsed.push(okx_trade_execution::CapturedFill {
             futures_source,
             client_order_id: r.client_order_id,
@@ -712,20 +711,19 @@ async fn capture_bills(
         let futures_trade = row.instrument_type == "FUTURES"
             && row.bill_type == "2"
             && matches!(row.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
-        let futures_source =
-            (matches!(row.bill_sub_type.as_str(), "355" | "112" | "113") || futures_trade).then(|| {
-                okx_trade_execution::FuturesBillSource {
-                    instrument_type: row.instrument_type,
-                    margin_mode: row.margin_mode,
-                    reported_size: row.sz,
-                    reported_price: row.px,
-                    reported_pnl: row.pnl.clone(),
-                    reported_fee: row.fee.clone(),
-                    reported_balance_change: row.balance_change.clone(),
-                    reported_position_balance_change: row.position_balance_change,
-                    reported_position_balance: row.position_balance,
-                    reported_balance: row.bal,
-                }
+        let futures_source = (matches!(row.bill_sub_type.as_str(), "355" | "112" | "113")
+            || futures_trade)
+            .then(|| okx_trade_execution::FuturesBillSource {
+                instrument_type: row.instrument_type,
+                margin_mode: row.margin_mode,
+                reported_size: row.sz,
+                reported_price: row.px,
+                reported_pnl: row.pnl.clone(),
+                reported_fee: row.fee.clone(),
+                reported_balance_change: row.balance_change.clone(),
+                reported_position_balance_change: row.position_balance_change,
+                reported_position_balance: row.position_balance,
+                reported_balance: row.bal,
             });
         parsed.push(okx_trade_execution::CapturedBill {
             bill_id: row.bill_id,

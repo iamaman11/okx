@@ -81,8 +81,8 @@ fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
 
 impl FuturesBillSource {
     fn verify(&self, bill: &CapturedBill) -> StoreResult<()> {
-        let ordinary_trade = bill.bill_type == "2"
-            && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
+        let ordinary_trade =
+            bill.bill_type == "2" && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6");
         if !(lifecycle_bill(bill) || ordinary_trade)
             || self.instrument_type != "FUTURES"
             || bill.instrument_id.is_empty()

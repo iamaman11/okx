@@ -262,7 +262,11 @@ fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
         .unwrap(),
         "1"
     );
-    for table in ["futures_bill_sources", "futures_event_prices", "futures_fill_sources"] {
+    for table in [
+        "futures_bill_sources",
+        "futures_event_prices",
+        "futures_fill_sources",
+    ] {
         assert_eq!(
             db.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap(),
@@ -395,7 +399,9 @@ async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
 fn forward_v9_preserves_original_source_evidence() {
     let (path, mut db) = database();
     original_v8(&mut db);
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
     tx.execute_batch(V9_SCHEMA).unwrap();
     tx.execute(
         "INSERT INTO futures_bill_sources VALUES('installation_test','okx:real:test','old-bill','BTC-USDT-261225','FUTURES','cross','','','1','','1','','','')",
@@ -415,9 +421,30 @@ fn forward_v9_preserves_original_source_evidence() {
     let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
     assert_eq!(current.storage_schema_version, 10);
     assert_eq!(current.request_sha256, old.request_sha256);
-    assert_eq!(db.query_row::<String, _, _>("SELECT reported_pnl FROM futures_bill_sources WHERE bill_id='old-bill'", [], |r| r.get(0)).unwrap(), "1");
-    assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_fill_sources", [], |r| r.get(0)).unwrap(), 0);
-    assert_eq!(db.query_row::<(String, Vec<u8>), _, _>("SELECT raw_sha256,raw_response FROM futures_event_prices", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap(), (digest, raw.to_vec()));
+    assert_eq!(
+        db.query_row::<String, _, _>(
+            "SELECT reported_pnl FROM futures_bill_sources WHERE bill_id='old-bill'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_fill_sources", [], |r| r
+            .get(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row::<(String, Vec<u8>), _, _>(
+            "SELECT raw_sha256,raw_response FROM futures_event_prices",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        )
+        .unwrap(),
+        (digest, raw.to_vec())
+    );
     drop(db);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

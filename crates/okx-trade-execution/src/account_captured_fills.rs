@@ -55,7 +55,11 @@ impl AccountStore {
         }
         let initialized_at =
             Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
-        for row in input.rows.iter().filter(|row| row.fill.time >= initialized_at) {
+        for row in input
+            .rows
+            .iter()
+            .filter(|row| row.fill.time >= initialized_at)
+        {
             let source = row
                 .futures_source
                 .as_ref()
@@ -81,10 +85,17 @@ impl AccountStore {
                 return Err(StoreError::Invalid("FUTURES_FILL_SOURCE_PNL_INVALID"));
             }
             let values = rusqlite::params![
-                installation, account, row.fill.fill_id, row.bill_id,
-                row.client_order_id, row.instrument_type, row.sub_type,
-                row.position_side, source.reported_fill_pnl,
-                source.reported_fill_time_ms, source.reported_timestamp_ms,
+                installation,
+                account,
+                row.fill.fill_id,
+                row.bill_id,
+                row.client_order_id,
+                row.instrument_type,
+                row.sub_type,
+                row.position_side,
+                source.reported_fill_pnl,
+                source.reported_fill_time_ms,
+                source.reported_timestamp_ms,
             ];
             tx.execute(
                 "INSERT INTO futures_fill_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
@@ -101,7 +112,9 @@ impl AccountStore {
                 |r| r.get(0),
             )?;
             if !exact {
-                return Err(StoreError::Invalid("IMMUTABLE_FUTURES_FILL_SOURCE_CONFLICT"));
+                return Err(StoreError::Invalid(
+                    "IMMUTABLE_FUTURES_FILL_SOURCE_CONFLICT",
+                ));
             }
         }
         Ok(())
