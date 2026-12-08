@@ -9,6 +9,31 @@ pub struct AccountSourceCursors {
     pub options: Option<SourceCursor>,
     pub bills: Option<SourceCursor>,
 }
+impl AccountSourceCursors {
+    /// Latest common completed monetary-history frontier. This is a read
+    /// hint, not a seal: the financial SQL owner rechecks all six streams,
+    /// source generations, continuity and economic provenance at commit.
+    pub fn completed_through_ms(&self) -> Option<i64> {
+        [
+            self.spot.as_ref(),
+            self.margin.as_ref(),
+            self.swap.as_ref(),
+            self.futures.as_ref(),
+            self.options.as_ref(),
+            self.bills.as_ref(),
+        ]
+        .into_iter()
+        .try_fold(i64::MAX, |through, cursor| {
+            let cursor = cursor?;
+            (cursor.generation > 0
+                && cursor.cursor.is_empty()
+                && cursor.coverage_gaps.is_empty()
+                && cursor.watermark > 0)
+                .then_some(through.min(cursor.watermark))
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AccountSourceState {
     pub account_key: String,
@@ -80,5 +105,48 @@ impl AccountStore {
             generation_base,
             cursors,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_completed_frontier_never_uses_an_incomplete_or_newer_partition() {
+        let cursor = |watermark| {
+            Some(SourceCursor {
+                source: "fills".into(),
+                stream_partition: "test".into(),
+                cursor: String::new(),
+                watermark,
+                generation: 1,
+                coverage_gaps: String::new(),
+            })
+        };
+        let complete = AccountSourceCursors {
+            spot: cursor(10),
+            margin: cursor(20),
+            swap: cursor(30),
+            futures: cursor(40),
+            options: cursor(50),
+            bills: cursor(9),
+        };
+        assert_eq!(complete.completed_through_ms(), Some(9));
+        let mut missing = complete.clone();
+        missing.bills = None;
+        assert_eq!(missing.completed_through_ms(), None);
+        let mut partial = complete.clone();
+        partial.swap.as_mut().unwrap().cursor = "next".into();
+        assert_eq!(partial.completed_through_ms(), None);
+        let mut gap = complete.clone();
+        gap.futures.as_mut().unwrap().coverage_gaps = "gap".into();
+        assert_eq!(gap.completed_through_ms(), None);
+        let mut invalid = complete.clone();
+        invalid.margin.as_mut().unwrap().generation = 0;
+        assert_eq!(invalid.completed_through_ms(), None);
+        let mut zero = complete;
+        zero.options.as_mut().unwrap().watermark = 0;
+        assert_eq!(zero.completed_through_ms(), None);
     }
 }

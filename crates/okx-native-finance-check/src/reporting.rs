@@ -40,6 +40,11 @@ pub(super) fn record_failures(
             "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"});
         if let Some((file, line, column)) = panic_site(text, test) {
             row["panic_site"] = json!({"file":file,"line":line,"column":column});
+            if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
+                && let Some(reason) = opening_failure_reason(text, test)
+            {
+                row["opening_reason"] = json!(reason);
+            }
         }
         rows.as_array_mut().unwrap().push(row);
     }
@@ -59,6 +64,49 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
     ];
     FILES.iter().copied().find(|file| *file == path)
+}
+
+// Only named source-owner refusals are safe to publish. Never pass
+// arbitrary error text through, even if it looks like an uppercase code.
+fn known_opening_reason(reason: &str) -> Option<&'static str> {
+    const REASONS: &[&str] = &[
+        "ENTRY_BASELINE_CAPTURE_PENDING",
+        "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
+        "COMPLETE_ACCOUNT_CENSUS_UNPROVEN",
+        "UNIFIED_OPENING_IDENTITY_INVALID",
+        "UNIFIED_OPENING_CENSUS_INVALID",
+        "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        "UNIFIED_FINANCE_QUEUE_FULL",
+        "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+        "ENTRY_OPENING_SOURCE_INVALID",
+        "ENTRY_OPENING_IDENTITY_UNVERIFIED",
+        "ENTRY_OPENING_LIVE_CENSUS_INCOMPLETE",
+        "ENTRY_OPENING_FINANCE_PROVENANCE_UNSEALED",
+        "ENTRY_OPENING_CENTRAL_SUMMARY_UNAVAILABLE",
+        "ENTRY_OPENING_CENTRAL_BUDGET_MISSING",
+        "ENTRY_CENSUS_SOURCE_DEADLINE",
+        "COHORT_ACCOUNT_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_STALE",
+        "COHORT_EVIDENCE_STALE",
+        "COHORT_ALGO_SOURCE_STALE",
+        "COHORT_EVIDENCE_INCOMPLETE",
+        "COHORT_SOURCE_GENERATION_UNVERIFIED",
+        "COHORT_SOURCE_GENERATION_CHANGED",
+        "NATIVE_OPENING_OUTCOME_UNKNOWN",
+        "NATIVE_OPENING_READBACK_UNPROVEN",
+        "COMMAND_EXPIRED",
+    ];
+    REASONS.iter().copied().find(|known| *known == reason)
+}
+
+fn opening_failure_reason(output: &str, test: &str) -> Option<&'static str> {
+    let section = witness_section(output, test)?;
+    let mut reasons = section.lines().filter_map(|line| {
+        let reason = line.strip_prefix("production captured-source opening failed: ")?;
+        known_opening_reason(reason)
+    });
+    let reason = reasons.next()?;
+    reasons.all(|other| other == reason).then_some(reason)
 }
 
 fn valid_panic_coordinates(line: u64, column: u64) -> bool {
@@ -231,6 +279,13 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
             {
                 use std::fmt::Write as _;
                 let _ = write!(diagnostic, " site={file}:{line}:{column}");
+                if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
+                    && let Some(reason) = failed["opening_reason"]
+                        .as_str()
+                        .and_then(known_opening_reason)
+                {
+                    let _ = write!(diagnostic, " opening_reason={reason}");
+                }
             }
             rows.push(diagnostic);
         }
@@ -613,6 +668,35 @@ mod tests {
         assert!(panic_site(&conflicting, test).is_none());
         report["failed_witnesses"][0]["panic_site"]["file"] = json!("secret=DO_NOT_EMIT");
         assert!(!diagnostic_lines(&report)[0].contains("site="));
+    }
+
+    #[test]
+    fn opening_failure_reason_is_finite_and_never_copies_payloads() {
+        let test = "native::witness";
+        let file = "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:385:28:\n"
+        );
+        let output = format!(
+            "{heading}production captured-source opening failed: UNIFIED_OPENING_IDENTITY_INVALID\n"
+        );
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert!(
+            diagnostic_lines(&report)[0]
+                .ends_with("opening_reason=UNIFIED_OPENING_IDENTITY_INVALID")
+        );
+        report["failed_witnesses"][0]["opening_reason"] = json!("SECRET_PASSWORD");
+        assert!(!diagnostic_lines(&report)[0].contains("opening_reason="));
+        for unknown in ["SECRET_PASSWORD", "COMMAND_EXPIRED secret=payload"] {
+            let output = format!("{heading}production captured-source opening failed: {unknown}\n");
+            assert!(opening_failure_reason(&output, test).is_none());
+        }
     }
 
     #[test]

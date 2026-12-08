@@ -761,18 +761,54 @@ impl TradeService {
         if !self.accounts.failures().await.is_empty() {
             return Err("ENTRY_OPENING_COHORT_UNAVAILABLE".into());
         }
-        let through = now().saturating_sub(2_000);
+        // Select a single already-completed common cutoff, not a moving
+        // wall-clock target that may be ahead of an independently scheduled
+        // source capture. Keep the existing 2s completion lag and 5s age
+        // fence. Each account SQL seal and the final RiskBook transaction
+        // still verify all original economic, generation and census facts.
+        let mut through = now().saturating_sub(2_000);
         if through <= from {
-            // A newly configured campaign has not yet reached the existing
-            // completed-history cutoff. Keep this normal state pending;
-            // do not send an invalid interval to the financial SQL owner.
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
         }
+        let mut captured_cohort = Vec::with_capacity(cohort.len());
         for account in cohort {
             if Instant::now() >= until {
                 return Err("COMMAND_EXPIRED".into());
             }
             let resource = self.resources(&account.account_key).await?;
+            if !resource.source_identity_ready().await {
+                return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
+            }
+            let captured = resource
+                .execution
+                .store
+                .source_capture_state(until)
+                .await
+                .map_err(err)?;
+            if captured.account_key != account.account_key {
+                return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
+            }
+            through = through.min(
+                captured
+                    .cursors
+                    .completed_through_ms()
+                    .ok_or("ENTRY_BASELINE_CAPTURE_PENDING")?,
+            );
+            captured_cohort.push((account, resource));
+        }
+        if through <= from
+            || !crate::config::evidence_fresh(
+                through,
+                now(),
+                crate::config::ACCOUNT_MAX_AGE_MS,
+            )
+        {
+            return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
+        }
+        for (account, resource) in captured_cohort {
+            if Instant::now() >= until {
+                return Err("COMMAND_EXPIRED".into());
+            }
             if !resource.source_identity_ready().await {
                 return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
             }
