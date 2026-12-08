@@ -1389,12 +1389,6 @@ impl TradeService {
         }
     }
 
-    // PREPARED is already durable when this phase starts. Only native,
-    // authenticated price/fee/funds sources may produce the immutable quote
-    // and the corresponding verified USD reservation upper. An incomplete
-    // cost proof is persisted as Unknown (not zero), and the caller must
-    // terminate the SQL intent as unsent before attempting central RESERVE.
-    #[allow(clippy::too_many_arguments)] // The quote binds one original Execute request.
     /// Every refusal after PREPARE but before RESERVE needs an original
     /// terminal no-send proof, including unsupported entry-cost dimensions.
     /// A failed owner commit remains UNKNOWN, never permission to resubmit.
@@ -1436,6 +1430,12 @@ impl TradeService {
         )
     }
 
+    // PREPARED is already durable when this phase starts. Only native,
+    // authenticated price/fee/funds sources may produce the immutable quote
+    // and the corresponding verified USD reservation upper. An incomplete
+    // cost proof is persisted as Unknown (not zero), and the caller must
+    // terminate the SQL intent as unsent before attempting central RESERVE.
+    #[allow(clippy::too_many_arguments)] // The quote binds one original Execute request.
     async fn bind_real_entry_quote(
         &self,
         r: &AccountResources,

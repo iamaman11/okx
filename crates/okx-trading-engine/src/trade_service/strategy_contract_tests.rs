@@ -945,8 +945,7 @@ async fn automatic_open_witness(short: bool) {
         "automatic admission and recorded POST: {observed}"
     );
     assert_eq!(
-        observed["data"]["runtime_observation"]["last_failure_kind"],
-        expected_failure,
+        observed["data"]["runtime_observation"]["last_failure_kind"], expected_failure,
         "{observed}"
     );
     if short {
