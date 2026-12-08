@@ -1,7 +1,9 @@
 //! Two public Execute callers and their original whole-cohort census share
 //! one Native financial owner. A recorded caller can wait after durable HELD
 //! and before fresh observations; no fixture constructs a plan or money fact.
-use super::filled_fixture::{opened_market, publish_original_instrument_reference};
+use super::filled_fixture::{
+    keep_captured_readiness_current, opened_market_with_public_client, stop_captured_readiness,
+};
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 use rust_decimal::Decimal;
@@ -515,13 +517,19 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .update_governance(&fixture.authority)
         .await
         .unwrap();
-    let (stop, market, socket, public) = opened_market(&mut fixture).await;
-    // A pre-reserve census, B pre-reserve census and A post-HELD census each
-    // complete one inventory for each independently verified account: 3 * 2.
-    fixture
-        .market_boundary
-        .market_updates_expected
-        .store(6, Ordering::SeqCst);
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, market, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    // Quotes and reference observations are independent of signed inventory.
+    // The same six full account inventories remain mandatory; no source
+    // freshness threshold or original Execute lifetime is changed.
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let gate = Arc::new(crate::trade_service::RecordedPostHeldGate::default());
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at); // A plan
@@ -543,7 +551,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     let deadline = || Instant::now() + Duration::from_secs(3);
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
     let b = fixture.registry.resolve("fixture-b").await.unwrap();
@@ -592,7 +606,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     // not the timing of an unrelated periodic campaign maintenance tick.
     let campaign_started_at = i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap();
     refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
-    publish_original_instrument_reference(&socket, &public).await;
 
     // B receives exactly its own two assessments. It must independently read
     // BOTH accounts and observe A's durable receipt before the shared-cap decision.
@@ -610,7 +623,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         denied_b["data"]["primary_reason"], "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED",
         "{denied_b}"
     );
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        4
+    );
     assert_eq!(
         fixture
             .owner
@@ -633,6 +652,16 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .await
         .unwrap()
         .unwrap();
+    // Exclude the fixture's independent background capture from the exact
+    // zero-private-request diagnostic witness, not from either Execute.
+    let diagnostic_capture_a =
+        tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
+            .await
+            .expect("A diagnostic capture boundary");
+    let diagnostic_capture_b =
+        tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
+            .await
+            .expect("B diagnostic capture boundary");
     let reads_before_diagnostic = fixture.feed.requests.lock().unwrap().clone();
     let reference = format!("intent:{}", b_denied.intent_id);
     let started = Instant::now();
@@ -684,11 +713,12 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         reads_before_diagnostic
     );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    drop(diagnostic_capture_b);
+    drop(diagnostic_capture_a);
     // The read-only diagnostic is complete. Refresh the actual source
     // evidence once for A's independent post-HELD decision, without touching
     // either reservation or extending A's original command deadline.
     refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
-    publish_original_instrument_reference(&socket, &public).await;
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at);
     leverage(&fixture.feed, "fixture-observer-a");
@@ -709,6 +739,11 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .expect("A public Execute continues from its original HELD receipt");
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
     // A known local owner denial must be durable and definitive. Otherwise
     // B's unresolved attempt poisons A's next whole-cohort admission fence.
     assert_eq!(denied_b["status"], "completed", "{denied_b}; A={result_a}");
@@ -751,7 +786,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     assert_eq!(result_a["data"]["exchange_code"], "51008", "{result_a}");
     assert_eq!(result_a["data"]["state"], "REJECTED", "{result_a}");
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 6);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        6
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap()[0].0,
