@@ -605,9 +605,7 @@ mod tests {
             let forged = format!("{heading}thread '{test}' panicked at {location}\n");
             assert!(panic_site(&forged, test).is_none());
         }
-        let foreign = format!(
-            "{heading}thread 'another::witness' panicked at {file}:543:10:\n"
-        );
+        let foreign = format!("{heading}thread 'another::witness' panicked at {file}:543:10:\n");
         assert!(panic_site(&foreign, test).is_none());
         let conflicting = format!(
             "{heading}thread '{test}' panicked at {file}:543:10:\nthread '{test}' panicked at {file}:544:10:\n"
