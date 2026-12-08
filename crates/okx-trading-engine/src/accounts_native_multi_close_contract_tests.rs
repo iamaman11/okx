@@ -98,7 +98,10 @@ async fn two_closes(automatic: bool) {
         replay["reason_code"],
         "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT"
     );
-    let TradeRequest::Close { idempotency_key, .. } = &first_request else {
+    let TradeRequest::Close {
+        idempotency_key, ..
+    } = &first_request
+    else {
         unreachable!("Close request");
     };
     let conflicting = close_request(idempotency_key, "different-intent");
