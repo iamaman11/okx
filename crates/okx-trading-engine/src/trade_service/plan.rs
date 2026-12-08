@@ -631,25 +631,13 @@ impl TradeService {
         candidate: Decimal,
         record_risk_state: bool,
     ) -> Result<(), PlanningError> {
-        let rate = dec(&Self::usd_conversion(snapshot)?.usd_per_usdt)?;
-        let daily = dec(control
-            .limits
-            .max_daily_realized_loss_usdt
-            .as_deref()
-            .ok_or("DAILY_LOSS_LIMIT_UNCONFIGURED")?)?
-            * rate;
-        let drawdown = dec(control
-            .limits
-            .max_drawdown_ratio
-            .as_deref()
-            .ok_or("DRAWDOWN_LIMIT_UNCONFIGURED")?)?;
-        let request = okx_trade_execution::FinancialAdmissionRequest {
-            daily_loss_limit_usd: daily,
-            max_drawdown_ratio: drawdown,
-            candidate_loss_usd: candidate,
-            strategy_instance: instance.to_owned(),
+        let request = Self::financial_admission_request(
+            control,
+            instance,
+            snapshot,
+            candidate,
             record_risk_state,
-        };
+        )?;
         let decision = {
             let (owner, account) = r.execution.store.scope();
 
@@ -663,6 +651,68 @@ impl TradeService {
         }
         Ok(())
     }
+    pub(super) fn financial_admission_request(
+        control: &AccountControl,
+        instance: &str,
+        snapshot: &okx_observation::AccountSnapshot,
+        candidate: Decimal,
+        record_risk_state: bool,
+    ) -> Result<okx_trade_execution::FinancialAdmissionRequest, PlanningError> {
+        let rate = dec(&Self::usd_conversion(snapshot)?.usd_per_usdt)?;
+        let daily = dec(control
+            .limits
+            .max_daily_realized_loss_usdt
+            .as_deref()
+            .ok_or("DAILY_LOSS_LIMIT_UNCONFIGURED")?)?
+            * rate;
+        let drawdown = dec(control
+            .limits
+            .max_drawdown_ratio
+            .as_deref()
+            .ok_or("DRAWDOWN_LIMIT_UNCONFIGURED")?)?;
+        let strategy_limits = if instance == "manual" {
+            None
+        } else {
+            match control
+                .strategies
+                .iter()
+                .find(|strategy| strategy.id == instance)
+            {
+                Some(strategy) if strategy.enabled => {
+                    let usd = |amount: &str| {
+                        dec(amount)?
+                            .checked_mul(rate)
+                            .ok_or_else(|| "MONEY_OVERFLOW".to_owned())
+                    };
+                    Some(okx_trade_execution::StrategyFinancialAdmissionLimits {
+                        daily_loss_limit_usd: usd(strategy
+                            .max_daily_realized_loss_usdt
+                            .as_deref()
+                            .ok_or("STRATEGY_DAILY_LOSS_LIMIT_UNCONFIGURED")?)?,
+                        max_drawdown_ratio: dec(strategy
+                            .max_drawdown_ratio
+                            .as_deref()
+                            .ok_or("STRATEGY_DRAWDOWN_LIMIT_UNCONFIGURED")?)?,
+                        max_modelled_loss_usd: usd(&strategy.max_modelled_loss_usdt)?,
+                        allocated_capital_usd: usd(&strategy.allocated_capital_usdt)?,
+                    })
+                }
+                _ if record_risk_state => {
+                    return Err("STRATEGY_RISK_LIMITS_UNCONFIGURED".into());
+                }
+                _ => None,
+            }
+        };
+        Ok(okx_trade_execution::FinancialAdmissionRequest {
+            daily_loss_limit_usd: daily,
+            max_drawdown_ratio: drawdown,
+            candidate_loss_usd: candidate,
+            strategy_instance: instance.to_owned(),
+            strategy_limits,
+            record_risk_state,
+        })
+    }
+
     pub(super) fn usd_conversion(
         snapshot: &okx_observation::AccountSnapshot,
     ) -> Result<UsdConversion, String> {

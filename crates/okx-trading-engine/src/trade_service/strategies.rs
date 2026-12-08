@@ -1022,6 +1022,47 @@ impl TradeService {
                 .await
                 .map_err(err)?;
             let Some(claimed_decision_id) = claimed else {
+                // SQL has already consumed this bar. Observe its existing
+                // opening intent without performing Status/network recovery
+                // on the decision lane or granting any new send capability.
+                let existing = r
+                    .execution
+                    .store
+                    .lookup_intent(
+                        deadline(),
+                        crate::execution_store::IntentLookup::new(
+                            okx_trade_execution::TradeIntentLookup::IdempotencyKey(
+                                decision_key.clone(),
+                            ),
+                        )
+                        .map_err(err)?,
+                    )
+                    .await
+                    .map_err(err)?;
+                if let Some(intent) = existing {
+                    match intent.state {
+                        IntentState::Posting | IntentState::Unknown => {
+                            return Err(StrategyTurnFailure::new(
+                                StrategyFailureKind::Unknown,
+                                "STRATEGY_DISPATCH_UNKNOWN",
+                            ));
+                        }
+                        IntentState::Prepared
+                        | IntentState::Reserved
+                        | IntentState::Acknowledged
+                        | IntentState::PartiallyFilled => {
+                            return Err(StrategyTurnFailure::new(
+                                StrategyFailureKind::ReconciliationPending,
+                                "STRATEGY_DISPATCH_RECONCILIATION_PENDING",
+                            ));
+                        }
+                        IntentState::Filled | IntentState::Cancelled | IntentState::Rejected => {
+                            // This observation is only about dispatch
+                            // eligibility. Terminal settlement is still
+                            // reported by the financial owner.
+                        }
+                    }
+                }
                 continue;
             };
             let completion = |completion| StrategyDecisionCompletionCommand {

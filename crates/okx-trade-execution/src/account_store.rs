@@ -36,7 +36,9 @@ pub use authority_reads::{AccountPolicySnapshot, CentralReceiptView};
 #[path = "account_financial_admission.rs"]
 mod financial_admission;
 pub use self::sql::finance_installation::{FinanceInstallationReceipt, NewFinanceInstallation};
-pub use financial_admission::{FinancialAdmissionRequest, instance_nav_gate};
+pub use financial_admission::{
+    FinancialAdmissionRequest, StrategyFinancialAdmissionLimits, instance_nav_gate,
+};
 #[path = "account_trade_reads.rs"]
 mod trade_reads;
 pub use trade_reads::{TradeDiagnosticSubject, TradeIntentLookup, TradeSubjectDiagnosticSnapshot};
@@ -671,6 +673,13 @@ pub struct OpeningSnapshot {
     pub balances: Vec<(String, Decimal)>,
 }
 pub const FINANCIAL_SOURCE_MAX_AGE_MS: i64 = 5000;
+
+pub(crate) struct StrategyRiskNav {
+    pub(crate) drawdown_ratio: Decimal,
+    pub(crate) equity_usd: Decimal,
+    pub(crate) principal_usd: Decimal,
+    pub(crate) as_of: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinancialRisk {

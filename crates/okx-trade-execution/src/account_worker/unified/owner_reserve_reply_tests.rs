@@ -472,6 +472,7 @@ async fn post(owner: &UnifiedFinanceHandle, sequence: u64, held_at: Instant) -> 
     nav(owner, at).await;
     let completed = held_at.elapsed().as_millis() as u64;
     NativePostRequest {
+        strategy_finance: None,
         reservation_key: crate::account_worker::AdmissionReservationKey::new(reservation())
             .unwrap(),
         plan_sha256: "e".repeat(64),
@@ -772,6 +773,111 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     assert_no_second_send(&owner, post, &sends).await;
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     assert_durable(&owner, &golden, true).await;
+    cleanup(root, owner).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_campaign_add_strategy_preserves_original_held_reservation() {
+    use crate::account_worker::{
+        NativeCampaignAccountPolicy, NativeCampaignPolicy, NativeCampaignStrategyPolicy,
+        StrategyMutationCommand,
+    };
+    let (root, owner, request) = setup().await;
+    let reported = reserve_census(&request);
+    let (receipt, sequence) = held(
+        owner
+            .reserve_reported(campaign(), request, reported)
+            .await
+            .unwrap(),
+    );
+    assert_durable(&owner, &receipt, false).await;
+    let before = owner.campaign_summary(campaign()).await.unwrap();
+    owner
+        .mutate_strategy_instance(
+            deadline(),
+            account(),
+            StrategyMutationCommand {
+                operation_id: "register_beta_001".into(),
+                request_hash: "f".repeat(64),
+                action: "create".into(),
+                instance: crate::StrategyInstance {
+                    instance_id: "beta".into(),
+                    definition_id: "close_momentum".into(),
+                    definition_version: "1".into(),
+                    parameters: "{}".into(),
+                    enabled: false,
+                    policy_revision: 1,
+                    budget: Decimal::ONE,
+                    last_decision_key: None,
+                },
+                expected_revision: None,
+                confirmed_configuration_digest: None,
+                restore_revision: None,
+                time: now(),
+            },
+        )
+        .await
+        .unwrap();
+    let policy = NativeCampaignPolicy {
+        campaign_id: campaign(),
+        policy_revision: 2,
+        generation: 1,
+        global_limit_usdt: "10".into(),
+        loss_limit_usd: "10".into(),
+        entry_limit_usd: "20".into(),
+        accounts: vec![NativeCampaignAccountPolicy {
+            account_key: account(),
+            paused: false,
+            limit_usdt: "10".into(),
+            order_limit_usdt: "2".into(),
+            entry_limit_usd: "20".into(),
+            strategies: ["alpha", "beta", "manual"]
+                .into_iter()
+                .map(|strategy| NativeCampaignStrategyPolicy {
+                    strategy_id: strategy.into(),
+                    limit_usdt: "10".into(),
+                })
+                .collect(),
+        }],
+    };
+    let applied = owner
+        .apply_campaign_policy(deadline(), policy)
+        .await
+        .unwrap();
+    assert_eq!(applied.policy_revision, 2);
+    assert_eq!(applied.book_sequence, sequence);
+    assert_durable(&owner, &receipt, false).await;
+    let after = owner.campaign_summary(campaign()).await.unwrap();
+    assert_eq!(before.campaign_started_at_ms, after.campaign_started_at_ms);
+    assert_eq!(
+        serde_json::to_value(&before.opening).unwrap(),
+        serde_json::to_value(&after.opening).unwrap()
+    );
+    let reserves: Vec<(String, String)> = owner
+        .submit(|db| {
+            let mut query = db.prepare(
+                "SELECT strategy_id,reserved_usdt FROM risk_strategy_occupied
+                 ORDER BY strategy_id",
+            )?;
+            Ok(query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reserves,
+        vec![
+            ("alpha".into(), "0".into()),
+            ("beta".into(), "0".into()),
+            ("manual".into(), "0.1".into()),
+        ]
+    );
+    close(owner).await;
+    let owner = UnifiedFinanceHandle::open_native(root.clone(), INSTALLATION.into())
+        .await
+        .unwrap();
+    assert_durable(&owner, &receipt, false).await;
     cleanup(root, owner).await;
 }
 

@@ -1,11 +1,20 @@
 //! Account/strategy financial admission against one original SQL snapshot.
 use super::*;
 #[derive(Debug, Clone)]
+pub struct StrategyFinancialAdmissionLimits {
+    pub daily_loss_limit_usd: Decimal,
+    pub max_drawdown_ratio: Decimal,
+    pub max_modelled_loss_usd: Decimal,
+    pub allocated_capital_usd: Decimal,
+}
+
+#[derive(Debug, Clone)]
 pub struct FinancialAdmissionRequest {
     pub daily_loss_limit_usd: Decimal,
     pub max_drawdown_ratio: Decimal,
     pub candidate_loss_usd: Decimal,
     pub strategy_instance: String,
+    pub strategy_limits: Option<StrategyFinancialAdmissionLimits>,
     pub record_risk_state: bool,
 }
 /// Incomplete strategy NAV permits only a read-only preview.
@@ -23,6 +32,41 @@ pub fn instance_nav_gate(
 }
 
 impl AccountStore {
+    pub(crate) fn check_strategy_post_admission_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent: &StoredIntent,
+        request: Option<&FinancialAdmissionRequest>,
+        now: i64,
+    ) -> StoreResult<Option<String>> {
+        if intent.plan.strategy_instance == "manual" {
+            if request.is_some() {
+                return Err(StoreError::Invalid(
+                    "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+                ));
+            }
+            return Ok(None);
+        }
+        if intent.state != IntentState::Reserved
+            || !intent.risk_increase
+            || !matches!(intent.plan.operation.as_str(), "open" | "add" | "replace")
+            || now >= intent.deadline
+        {
+            return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"));
+        }
+        let request = request.ok_or(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))?;
+        if !request.record_risk_state
+            || request.strategy_limits.is_none()
+            || request.strategy_instance != intent.plan.strategy_instance
+            || request.candidate_loss_usd != intent.plan.planned_loss_usd
+        {
+            return Err(StoreError::Invalid(
+                "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+            ));
+        }
+        Self::check_financial_admission_sql(db, Some(scope), request, now)
+    }
+
     pub(crate) fn active_stops_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
@@ -117,27 +161,57 @@ impl AccountStore {
             return Ok(Some("DRAWDOWN_LIMIT".into()));
         }
         let instance = &request.strategy_instance;
-        if instance != "manual" && Self::instance_sql(db, scope, instance)?.is_some() {
-            let own = Self::financial_risk_sql(db, scope, now, Some(instance))?;
-            // Preserve original instance_nav_gate: preview can quote with
-            // incomplete strategy NAV; actual admission must fail closed.
-            let nav_valid = instance_nav_gate(own.nav_complete, request.record_risk_state)
+        if instance != "manual" {
+            if Self::instance_sql(db, scope, instance)?.is_none() {
+                return Err(StoreError::Invalid("STRATEGY_INSTANCE_NOT_FOUND"));
+            }
+            let (own, witness) = Self::financial_risk_with_nav_sql(db, scope, now, Some(instance))?;
+            instance_nav_gate(own.nav_complete, request.record_risk_state)
                 .map_err(StoreError::Invalid)?;
-            if nav_valid
-                && (own.daily_loss_usd >= request.daily_loss_limit_usd
-                    || own.drawdown_ratio >= request.max_drawdown_ratio)
-            {
+            let Some(limits) = &request.strategy_limits else {
                 if request.record_risk_state {
-                    Self::latch_stop_sql(
-                        db,
-                        scope,
-                        &format!("instance:{instance}:risk"),
-                        instance,
-                        "INSTANCE_LOSS_LIMIT",
-                        now,
-                    )?;
+                    return Err(StoreError::Invalid("STRATEGY_RISK_LIMITS_UNCONFIGURED"));
                 }
-                return Ok(Some("INSTANCE_LOSS_LIMIT".into()));
+                return Ok(None);
+            };
+            if limits.daily_loss_limit_usd <= Decimal::ZERO
+                || limits.max_drawdown_ratio <= Decimal::ZERO
+                || limits.max_drawdown_ratio > Decimal::ONE
+                || limits.max_modelled_loss_usd <= Decimal::ZERO
+                || limits.allocated_capital_usd < limits.max_modelled_loss_usd
+            {
+                return Err(StoreError::Invalid("STRATEGY_RISK_LIMITS_INVALID"));
+            }
+            if let Some(nav) = witness {
+                if own.daily_loss_usd >= limits.daily_loss_limit_usd
+                    || own.drawdown_ratio >= limits.max_drawdown_ratio
+                    || nav.equity_usd <= Decimal::ZERO
+                {
+                    if request.record_risk_state {
+                        Self::latch_stop_sql(
+                            db,
+                            scope,
+                            &format!("instance:{instance}:risk"),
+                            instance,
+                            "INSTANCE_LOSS_LIMIT",
+                            now,
+                        )?;
+                    }
+                    return Ok(Some("INSTANCE_LOSS_LIMIT".into()));
+                }
+                if nav.principal_usd > limits.allocated_capital_usd
+                    || request.candidate_loss_usd > nav.equity_usd.min(limits.max_modelled_loss_usd)
+                {
+                    return Ok(Some("INSTANCE_RISK_CAPACITY_INSUFFICIENT".into()));
+                }
+                if own
+                    .daily_loss_usd
+                    .checked_add(request.candidate_loss_usd)
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?
+                    > limits.daily_loss_limit_usd
+                {
+                    return Ok(Some("INSTANCE_DAILY_LOSS_HEADROOM_INSUFFICIENT".into()));
+                }
             }
         }
         Ok(None)
@@ -173,6 +247,7 @@ mod tests {
             max_drawdown_ratio: Decimal::new(2, 1),
             candidate_loss_usd: Decimal::ONE,
             strategy_instance: "manual".into(),
+            strategy_limits: None,
             record_risk_state: record,
         }
     }

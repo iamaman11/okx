@@ -114,7 +114,8 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             },
         )
     };
-    let a_scope = Some(("installation", "strategy-A"));
+    let scope = ("installation", "strategy-A");
+    let a_scope = Some(scope);
     let latest = AccountStore::latest_capital_assignment_time_sql(&tx, a_scope).unwrap();
     assert_eq!(latest, Some(8));
     let filtered = AccountStore::finance_attribution_filtered_sql(
@@ -211,6 +212,14 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
         )
         .unwrap();
     assert_eq!(receipts, 0);
+    let risk_marks: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM nav_watermarks WHERE scope_id LIKE 'strategy-risk:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(risk_marks, 0);
     tx.execute_batch("ROLLBACK TO stale_cursor; RELEASE stale_cursor")
         .unwrap();
     for (account, expected, capital, unrealized) in [
@@ -232,6 +241,292 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             );
         }
     }
+    // Current source proof authorizes a real per-strategy financial read;
+    // a later assignment must invalidate the old valuation immediately.
+    for account in ["strategy-A", "strategy-B"] {
+        let scope = Some(("installation", account));
+        let risk = AccountStore::financial_risk_sql(&tx, scope, 5, Some("alpha")).unwrap();
+        assert!(risk.nav_complete, "{account}: {risk:?}");
+        assert_eq!(risk.source_as_of, 5);
+        assert_eq!(risk.drawdown_ratio, Decimal::ZERO);
+        assert!(
+            !AccountStore::financial_risk_sql(&tx, scope, 8, Some("alpha"))
+                .unwrap()
+                .nav_complete
+        );
+    }
+    tx.execute_batch("SAVEPOINT risk_gap").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET coverage_gaps='missing'
+         WHERE account_key='strategy-A' AND source='strategy_valuation'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    assert!(
+        AccountStore::financial_risk_sql(
+            &tx,
+            Some(("installation", "strategy-B")),
+            5,
+            Some("alpha"),
+        )
+        .unwrap()
+        .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO risk_gap; RELEASE risk_gap")
+        .unwrap();
+
+    // A later stream gap or generation change must revoke the earlier
+    // complete risk mark even BEFORE the next strategy valuation turn.
+    tx.execute_batch("SAVEPOINT source_gap").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET coverage_gaps='missing'
+         WHERE account_key='strategy-A' AND source='bills'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO source_gap; RELEASE source_gap")
+        .unwrap();
+    tx.execute_batch("SAVEPOINT source_generation").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET generation=2
+         WHERE account_key='strategy-A' AND source='fills' AND stream_partition='MARGIN'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO source_generation; RELEASE source_generation")
+        .unwrap();
+
+    let mut admission = FinancialAdmissionRequest {
+        daily_loss_limit_usd: Decimal::from(10),
+        max_drawdown_ratio: Decimal::new(5, 1),
+        candidate_loss_usd: Decimal::ONE,
+        strategy_instance: "alpha".into(),
+        strategy_limits: Some(StrategyFinancialAdmissionLimits {
+            daily_loss_limit_usd: Decimal::from(2),
+            max_drawdown_ratio: Decimal::new(2, 1),
+            max_modelled_loss_usd: Decimal::from(3),
+            allocated_capital_usd: Decimal::from(25),
+        }),
+        record_risk_state: true,
+    };
+    assert!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 5)
+            .unwrap()
+            .is_none()
+    );
+    // The final POST gate uses the same original risk calculation with the
+    // exact persisted strategy/loss identity, never a caller-selected amount.
+    let mut post_intent = AccountStore::find_intent_sql(&tx, a_scope, "intent_id", "same-fill")
+        .unwrap()
+        .unwrap();
+    // Model the already reserved, immutable original plan. The native
+    // integration scenario separately exercises the live reservation owner.
+    post_intent.state = IntentState::Reserved;
+    post_intent.deadline = 1000;
+    assert!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        )
+        .unwrap()
+        .is_none()
+    );
+    // The existing public Add/Replace operations are also risk increases.
+    // They must use the same financial gate, not become unsupported merely
+    // because the automatic strategy currently issues Open only.
+    for operation in ["add", "replace"] {
+        post_intent.plan.operation = operation.into();
+        assert!(
+            AccountStore::check_strategy_post_admission_sql(
+                &tx,
+                scope,
+                &post_intent,
+                Some(&admission),
+                5,
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    post_intent.plan.operation = "close".into();
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"))
+    ));
+    post_intent.plan.operation = "open".into();
+    post_intent.state = IntentState::Unknown;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"))
+    ));
+    post_intent.state = IntentState::Reserved;
+    let mut preview = admission.clone();
+    preview.record_risk_state = false;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&preview),
+            5,
+        ),
+        Err(StoreError::Invalid(
+            "POST_STRATEGY_FINANCE_BINDING_MISMATCH"
+        ))
+    ));
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(&tx, scope, &post_intent, None, 5,),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))
+    ));
+    let mut wrong = admission.clone();
+    wrong.candidate_loss_usd = Decimal::ZERO;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(&tx, scope, &post_intent, Some(&wrong), 5,),
+        Err(StoreError::Invalid(
+            "POST_STRATEGY_FINANCE_BINDING_MISMATCH"
+        ))
+    ));
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            8,
+        ),
+        Err(StoreError::Invalid("INSTANCE_NAV_INCOMPLETE"))
+    ));
+    let limits = admission.strategy_limits.take().unwrap();
+    assert!(matches!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 5),
+        Err(StoreError::Invalid("STRATEGY_RISK_LIMITS_UNCONFIGURED"))
+    ));
+    admission.strategy_limits = Some(limits);
+    admission.candidate_loss_usd = Decimal::new(25, 1);
+    assert_eq!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 5)
+            .unwrap()
+            .as_deref(),
+        Some("INSTANCE_DAILY_LOSS_HEADROOM_INSUFFICIENT")
+    );
+    admission.candidate_loss_usd = Decimal::from(4);
+    assert_eq!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 5)
+            .unwrap()
+            .as_deref(),
+        Some("INSTANCE_RISK_CAPACITY_INSUFFICIENT")
+    );
+    admission.candidate_loss_usd = Decimal::ONE;
+    assert!(matches!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 8),
+        Err(StoreError::Invalid("INSTANCE_NAV_INCOMPLETE"))
+    ));
+
+    // Independently observed mark-to-market move: historical PnL peak
+    // +0.1, current PnL -0.1, principal 20, drawdown 0.2 / 20.1.
+    tx.execute_batch("SAVEPOINT risk_drawdown").unwrap();
+    AccountStore::record_nav_points_sql(
+        &tx,
+        a_scope,
+        &[NavPoint {
+            scope_id: "account".into(),
+            time: 6,
+            source_version: "verified-next".into(),
+            equity: Decimal::new(1008, 1),
+            pnl: Decimal::new(8, 1),
+            flows: Decimal::ZERO,
+            currency: "USD".into(),
+            coverage: "COMPLETE".into(),
+            mark_source: "account-next".into(),
+        }],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 6, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    for (source, partition) in [
+        ("fills", "SPOT"),
+        ("fills", "MARGIN"),
+        ("fills", "SWAP"),
+        ("fills", "FUTURES"),
+        ("fills", "OPTION"),
+        ("bills", "account"),
+        ("account_snapshot", "account"),
+    ] {
+        AccountStore::upsert_source_cursor_sql(
+            &tx,
+            a_scope,
+            &SourceCursor {
+                source: source.into(),
+                stream_partition: partition.into(),
+                watermark: 6,
+                ..cursor()
+            },
+        )
+        .unwrap();
+    }
+    let mut down = evidence("strategy-A");
+    down.as_of = 6;
+    down.conversion.observed_at = 6;
+    down.account_nav_source = "account-next".into();
+    down.venue_positions[0].mark_price = Decimal::from(90);
+    let next_cursor = SourceCursor {
+        watermark: 6,
+        ..cursor()
+    };
+    apply("strategy-A", down, next_cursor).unwrap();
+    let risk = AccountStore::financial_risk_sql(&tx, a_scope, 6, Some("alpha")).unwrap();
+    assert!(risk.nav_complete);
+    assert_eq!(
+        risk.drawdown_ratio,
+        Decimal::new(2, 1) / Decimal::new(201, 1)
+    );
+    admission
+        .strategy_limits
+        .as_mut()
+        .unwrap()
+        .max_drawdown_ratio = Decimal::new(5, 3);
+    assert_eq!(
+        AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 6)
+            .unwrap()
+            .as_deref(),
+        Some("INSTANCE_LOSS_LIMIT")
+    );
+    tx.execute_batch("ROLLBACK TO risk_drawdown; RELEASE risk_drawdown")
+        .unwrap();
+
     let revision = AccountStore::strategy_valuation_revision_sql(&tx, a_scope, 5).unwrap();
     tx.execute_batch("SAVEPOINT foreign_pending").unwrap();
     AccountStore::ingest_unified_source_page_sql(
@@ -320,7 +615,18 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(highwaters, 0, "valuation cannot grant risk authority");
+    assert_eq!(
+        highwaters, 0,
+        "report-only scope cannot grant risk authority"
+    );
+    let risk_marks: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM nav_watermarks WHERE scope_id='strategy-risk:alpha'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(risk_marks, 2, "independently scoped risk projections");
     for account in ["strategy-A", "strategy-B"] {
         let c = AccountStore::scoped_source_cursor_sql(
             &db,

@@ -274,7 +274,10 @@ impl EntryCostProof {
         snapshot: &okx_observation::AccountSnapshot,
         leverage: Decimal,
     ) -> Result<Self, String> {
-        if !matches!(order_type, "limit" | "post_only")
+        // A priced FOK buy has the same maximum execution price as a
+        // limit buy; cancellation cannot increase the entry upper bound.
+        // Market orders and sells still lack this specific upper proof.
+        if !matches!(order_type, "limit" | "post_only" | "fok")
             || plan.side != "buy"
             || rules.instrument.instrument_id != instrument
             || rules.instrument.state != "live"
@@ -1123,6 +1126,41 @@ mod tests {
             .unwrap();
         assert_eq!(assessed.proven_upper_usd().unwrap(), Some(known.total_usd));
         assert_eq!(assessed.missing_reasons(), Vec::<&'static str>::new());
+        let fok = applicant
+            .clone()
+            .attest_linear_usdt_sources(
+                &open_plan,
+                "fok",
+                "BTC-USDT-SWAP",
+                &rules,
+                &live_fees,
+                &config,
+                &snap,
+                dec("2").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(fok.proven_upper_usd().unwrap(), Some(known.total_usd));
+        let short = IntentPlan {
+            side: "sell".into(),
+            position_side: "short".into(),
+            ..open_plan.clone()
+        };
+        assert_eq!(
+            applicant
+                .clone()
+                .attest_linear_usdt_sources(
+                    &short,
+                    "fok",
+                    "BTC-USDT-SWAP",
+                    &rules,
+                    &live_fees,
+                    &config,
+                    &snap,
+                    dec("2").unwrap(),
+                )
+                .unwrap_err(),
+            "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED"
+        );
         // r4 extension gate: the *production* source assessor, not a
         // ticker-specific quote helper, accepts two authenticated linear
         // models with different ctVal, lot, minimum and tick metadata.

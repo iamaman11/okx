@@ -7,6 +7,7 @@ pub(crate) struct ProducedReserve {
 }
 pub(crate) struct ProducedPost {
     command: RiskCommand,
+    strategy_finance: Option<okx_trade_execution::FinancialAdmissionRequest>,
 }
 impl ProducedReserve {
     pub(super) fn from_production(
@@ -47,14 +48,25 @@ impl ProducedReserve {
     }
 }
 impl ProducedPost {
-    pub(super) fn from_production(command: RiskCommand) -> Result<Self, String> {
+    pub(super) fn from_production(
+        command: RiskCommand,
+        strategy_finance: Option<okx_trade_execution::FinancialAdmissionRequest>,
+    ) -> Result<Self, String> {
         if !command.valid() || !matches!(command.action, RiskCommandAction::BeginPost { .. }) {
             return Err("NATIVE_POST_PRODUCER_INVALID".into());
         }
-        Ok(Self { command })
+        Ok(Self {
+            command,
+            strategy_finance,
+        })
     }
-    pub(crate) fn into_parts(self) -> RiskCommand {
-        self.command
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        RiskCommand,
+        Option<okx_trade_execution::FinancialAdmissionRequest>,
+    ) {
+        (self.command, self.strategy_finance)
     }
 }
 

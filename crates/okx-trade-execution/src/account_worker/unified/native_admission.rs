@@ -36,6 +36,7 @@ pub struct NativeReserveRequest {
 }
 #[derive(Debug, Clone)]
 pub struct NativePostRequest {
+    pub strategy_finance: Option<crate::FinancialAdmissionRequest>,
     pub reservation_key: AdmissionReservationKey,
     pub plan_sha256: String,
     pub source_proof_digest: String,
@@ -359,6 +360,63 @@ pub(super) fn begin_post_reported_on_connection(
     require_verified_live_finance_authority(&tx, &installation)?;
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
+    // Identify the actual reservation with an indexed lookup. Preserve the
+    // original RiskBook path for manual orders and absent/replayed keys.
+    // Named orders must present their complete post-HELD financial request.
+    use rusqlite::OptionalExtension;
+    let subject: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT account_key,intent_id,strategy_id FROM risk_entries
+             WHERE installation_id=?1 AND campaign_id=?2 AND reservation_key=?3",
+            rusqlite::params![installation, campaign, request.reservation_key.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match subject {
+        Some((account, intent_id, strategy)) if strategy != "manual" => {
+            let scope = (&*installation, &*account);
+            let intent = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", &intent_id)?
+                .ok_or(StoreError::Invalid("POST_FINANCIAL_INTENT_MISSING"))?;
+            let revision = i64::try_from(request.policy_revision)
+                .map_err(|_| StoreError::Invalid("POST_STRATEGY_FINANCE_POLICY_CHANGED"))?;
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_policy p
+                 JOIN risk_meta m ON m.installation_id=p.installation_id
+                 AND m.campaign_id=p.campaign_id AND m.singleton=1
+                 WHERE p.installation_id=?1 AND p.account_key=?2 AND p.singleton=1
+                 AND p.campaign_id=?3 AND p.revision=?4 AND m.policy_revision=?4)",
+                rusqlite::params![installation, account, campaign, revision],
+                |row| row.get(0),
+            )?;
+            if !current
+                || intent.policy_revision != revision
+                || intent.plan_hash != request.plan_sha256
+                || intent.plan.strategy_instance != strategy
+            {
+                return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_POLICY_CHANGED"));
+            }
+            if let Some(reason) = AccountStore::check_strategy_post_admission_sql(
+                &tx,
+                scope,
+                &intent,
+                request.strategy_finance.as_ref(),
+                now,
+            )? {
+                // Preserve risk stops only under the current policy. No
+                // RiskBook or AccountStore POST transition has been attempted.
+                tx.commit().map_err(|_| {
+                    StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+                })?;
+                return Ok(NativePostDecision::Denied { reason });
+            }
+        }
+        _ if request.strategy_finance.is_some() => {
+            return Err(StoreError::Invalid(
+                "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+            ));
+        }
+        _ => {}
+    }
     let input = crate::risk::PostFenceInput {
         reservation_key: request.reservation_key.as_str().to_owned(),
         plan_sha256: request.plan_sha256.clone(),

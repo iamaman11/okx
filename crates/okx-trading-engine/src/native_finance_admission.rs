@@ -196,7 +196,7 @@ impl NativeFinanceRisk {
     ) -> Result<PostAdmission, AdmissionFailure> {
         let input = |code| AdmissionFailure::local(AdmissionStage::PostInput, code);
         let output = |code| AdmissionFailure::local(AdmissionStage::PostResult, code);
-        let command = packet.into_parts();
+        let (command, strategy_finance) = packet.into_parts();
         if !command.valid() || command.installation_id != self.installation {
             return Err(input("NATIVE_POST_PRODUCER_INVALID"));
         }
@@ -213,6 +213,7 @@ impl NativeFinanceRisk {
             return Err(input("NATIVE_POST_COMMAND_REQUIRED"));
         };
         let request = NativePostRequest {
+            strategy_finance,
             reservation_key: AdmissionReservationKey::new(reservation_key.clone())
                 .map_err(|_| input("NATIVE_ADMISSION_IDENTITY_REQUIRED"))?,
             plan_sha256: plan_sha256.clone(),

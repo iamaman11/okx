@@ -134,12 +134,76 @@ impl AccountStore {
                 },
                 params_from_iter(values(vec![scope_id.clone().into()])),
             )?;
-            // No strategy high-water or risk admission from this read model:
-            // strategy drawdown and authorization need independent acceptance.
+            // Only the scoped production reconciliation with its exact
+            // source cursor can update the independent financial projection.
+            // Raw NAV ingest and historical report-only writes cannot do so.
+            if let (Some(scope), Some(_)) = (scope, cursor) {
+                Self::project_strategy_risk_nav_sql(tx, scope, row, evidence.as_of)?;
+            }
         }
         if let Some(cursor) = cursor {
             Self::upsert_source_cursor_sql(tx, scope, cursor)?;
         }
         Ok(summary)
+    }
+
+    /// Cash-flow-neutral absolute loss: preserve the maximum observed
+    /// cumulative economic PnL (at least zero), not the maximum principal.
+    /// The risk readback uses current principal + peak PnL as the denominator.
+    /// A capital allocation never resets the accumulated profit/loss peak.
+    fn project_strategy_risk_nav_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        row: &StrategyValuation,
+        as_of: i64,
+    ) -> StoreResult<()> {
+        let risk_scope = format!("strategy-risk:{}", row.instance_id);
+        let pnl = row
+            .equity_usd
+            .checked_sub(row.capital_usd)
+            .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        let prior: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT highwater,time FROM nav_watermarks
+                 WHERE installation_id=?1 AND account_key=?2 AND scope_id=?3",
+                params![scope.0, scope.1, risk_scope],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if prior.as_ref().is_some_and(|(_, time)| *time > as_of) {
+            return Ok(());
+        }
+        let mut peak = Decimal::ZERO.max(pnl);
+        if let Some((saved, _)) = prior {
+            peak = peak.max(decimal(saved)?);
+        } else {
+            // First projection on an existing database: retain the
+            // conservative high-water of all independently witnessed marks.
+            // Subsequent captures are constant-size indexed updates.
+            let nav_scope = format!("strategy:{}", row.instance_id);
+            let mut query = tx.prepare(
+                "SELECT n.pnl FROM nav_points n JOIN operation_receipts o
+                 ON o.installation_id=n.installation_id AND o.account_key=n.account_key
+                 AND o.operation_id='strategy-nav:'||n.scope_id||':'||n.time||':'||n.source_version
+                 WHERE n.installation_id=?1 AND n.account_key=?2 AND n.scope_id=?3
+                   AND n.time<=?4 AND n.currency='USD' AND n.coverage='COMPLETE'
+                   AND n.source_version LIKE 'strategy-reconciled-v1:revision:%'
+                   AND o.kind='STRATEGY_NAV_RECONCILED' AND o.result_ref=n.mark_source
+                   AND o.request_hash=substr(n.source_version,length('strategy-reconciled-v1:')+1)",
+            )?;
+            let mut rows = query.query(params![scope.0, scope.1, nav_scope, as_of])?;
+            while let Some(mark) = rows.next()? {
+                peak = peak.max(decimal(mark.get::<_, String>(0)?)?);
+            }
+        }
+        tx.execute(
+            "INSERT INTO nav_watermarks(installation_id,account_key,scope_id,highwater,
+                adjusted_equity,time,coverage) VALUES(?1,?2,?3,?4,?5,?6,'COMPLETE')
+             ON CONFLICT(installation_id,account_key,scope_id) DO UPDATE SET
+                highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,
+                time=excluded.time,coverage=excluded.coverage",
+            params![scope.0, scope.1, risk_scope, exact(peak), exact(pnl), as_of],
+        )?;
+        Ok(())
     }
 }

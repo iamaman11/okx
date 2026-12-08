@@ -18,6 +18,11 @@ impl AccountStore {
             original
         };
         for n in points {
+            if n.scope_id.starts_with("strategy-risk:") {
+                return Err(StoreError::Invalid(
+                    "STRATEGY_RISK_NAV_REQUIRES_RECONCILIATION",
+                ));
+            }
             if n.scope_id.starts_with("strategy:")
                 && n.source_version.starts_with("strategy-reconciled-v1")
             {

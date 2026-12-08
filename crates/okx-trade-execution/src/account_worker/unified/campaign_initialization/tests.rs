@@ -228,6 +228,125 @@ async fn risk_book_contract_native_campaign_policy_two_accounts_replay_and_no_op
     close(root, owner).await;
 }
 
+#[tokio::test]
+async fn risk_book_contract_native_campaign_add_registered_strategy_without_reset() {
+    use crate::account_worker::StrategyMutationCommand;
+    let (root, owner) = setup().await;
+    let p = policy();
+    owner
+        .apply_campaign_policy(deadline(), p.clone())
+        .await
+        .unwrap();
+    let before = owner.campaign_summary(p.campaign_id.clone()).await.unwrap();
+    let original = snapshot(&owner).await;
+    let mut next = p.clone();
+    next.policy_revision = 2;
+    next.accounts[0]
+        .strategies
+        .push(NativeCampaignStrategyPolicy {
+            strategy_id: "momentum".into(),
+            limit_usdt: "1".into(),
+        });
+    assert!(matches!(
+        owner.apply_campaign_policy(deadline(), next.clone()).await,
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"
+        ))
+    ));
+    assert_eq!(snapshot(&owner).await, original);
+
+    owner
+        .mutate_strategy_instance(
+            deadline(),
+            key('a'),
+            StrategyMutationCommand {
+                operation_id: "register_momentum".into(),
+                request_hash: "f".repeat(64),
+                action: "create".into(),
+                instance: crate::StrategyInstance {
+                    instance_id: "momentum".into(),
+                    definition_id: "close_momentum".into(),
+                    definition_version: "1".into(),
+                    parameters: "{}".into(),
+                    enabled: false,
+                    policy_revision: 1,
+                    budget: Decimal::ONE,
+                    last_decision_key: None,
+                },
+                expected_revision: None,
+                confirmed_configuration_digest: None,
+                restore_revision: None,
+                time: 101,
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut foreign = next.clone();
+    foreign.accounts[0].strategies = p.accounts[0].strategies.clone();
+    foreign.accounts[1].strategies = next.accounts[0].strategies.clone();
+    let after_registration = snapshot(&owner).await;
+    assert!(matches!(
+        owner.apply_campaign_policy(deadline(), foreign).await,
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"
+        ))
+    ));
+    assert_eq!(snapshot(&owner).await, after_registration);
+    let admitted = owner
+        .apply_campaign_policy(deadline(), next.clone())
+        .await
+        .unwrap();
+    assert_eq!(admitted.policy_revision, 2);
+    assert_eq!(admitted.book_sequence, 0);
+    assert!(
+        owner
+            .apply_campaign_policy(deadline(), next.clone())
+            .await
+            .unwrap()
+            .replayed
+    );
+    let after = owner.campaign_summary(p.campaign_id.clone()).await.unwrap();
+    assert_eq!(after.campaign_started_at_ms, before.campaign_started_at_ms);
+    assert_eq!(after.consumed_loss_usd, before.consumed_loss_usd);
+    assert_eq!(after.global_reserved_usdt, before.global_reserved_usdt);
+    assert_eq!(after.loss_limit_usd, before.loss_limit_usd);
+    assert!(after.opening.is_none());
+    let saved = owner
+        .submit(|db| {
+            let count: i64 =
+                db.query_row("SELECT COUNT(*) FROM risk_strategy_occupied", [], |row| {
+                    row.get(0)
+                })?;
+            let reserved: String = db.query_row(
+                "SELECT reserved_usdt FROM risk_strategy_occupied
+                 WHERE account_key=?1 AND strategy_id='momentum'",
+                [key('a')],
+                |row| row.get(0),
+            )?;
+            Ok((count, reserved))
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved, (3, "0".into()));
+
+    let mut remove = p;
+    remove.policy_revision = 3;
+    let accepted_snapshot = snapshot(&owner).await;
+    assert!(matches!(
+        owner.apply_campaign_policy(deadline(), remove).await,
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_COHORT_MISMATCH"
+        ))
+    ));
+    assert_eq!(snapshot(&owner).await, accepted_snapshot);
+    assert!(matches!(
+        owner.verify_live_authority(deadline()).await,
+        Err(StoreError::Invalid("FINANCE_SOURCE_ACCEPTANCE_REQUIRED"))
+    ));
+    close(root, owner).await;
+}
+
 async fn assert_execution_blocked(owner: &UnifiedFinanceHandle, p: &NativeCampaignPolicy) {
     use crate::account_worker::unified::UnifiedFinanceWrite;
     use crate::risk::model::{PostCausalProof, RiskProposal};

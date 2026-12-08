@@ -657,7 +657,7 @@ pub(super) async fn publish_original_instrument_reference(
 /// Refresh the original flat account evidence before its first independent
 /// Execute. Every observation passes through the production owners; no
 /// readiness, reference timestamp or book sequence is fabricated.
-pub(super) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
+pub(crate) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
     capture(fixture).await;
     fixture
         .trade
