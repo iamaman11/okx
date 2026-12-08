@@ -71,6 +71,15 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
     matches!(bill.bill_sub_type.as_str(), "355" | "112" | "113")
 }
 
+// A dated symbol is a rejection signal, never proof of product mechanics.
+fn dated_trade_bill(bill: &CapturedBill) -> bool {
+    bill.bill_type == "2"
+        && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6")
+        && bill.instrument_id.rsplit_once('-').is_some_and(|(_, expiry)| {
+            expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 fn futures_bill_owner(bill: &CapturedBill, component: &str, owner: Option<&str>) -> Option<String> {
     let futures = bill
         .futures_source
@@ -126,6 +135,7 @@ pub struct FuturesLifecycleCandidate {
     pub price_source: FuturesEventPriceReceipt,
     pub projection: crate::finance::FuturesLifecycleProjection,
     pub prior_reductions: Vec<crate::finance::FuturesHistoricalReduction>,
+    pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
 }
 
 /// Address of an original lifecycle bill and its independent public event.
@@ -191,7 +201,7 @@ impl AccountStore {
         if !input
             .rows
             .iter()
-            .any(|b| lifecycle_bill(b) || b.futures_source.is_some())
+            .any(|b| lifecycle_bill(b) || dated_trade_bill(b) || b.futures_source.is_some())
         {
             return Ok(());
         }
@@ -212,7 +222,7 @@ impl AccountStore {
             Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
         for bill in input.rows.iter().filter(|b| b.time >= initialized_at) {
             let Some(source) = bill.futures_source.as_ref() else {
-                if lifecycle_bill(bill) {
+                if lifecycle_bill(bill) || dated_trade_bill(bill) {
                     return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"));
                 }
                 continue;
@@ -472,6 +482,8 @@ impl AccountStore {
                 reduction.venue_pnl,
             )?;
         }
+        let strategy_attribution =
+            crate::finance::futures_strategy_attribution(bill_id, &replay.reductions, &projection)?;
         // E6 already reconciled the entire side. Preserve original lot IDs,
         // owners and opening times; only the proven daily reset cost changes.
         let lots = if event.kind == FuturesLifecycleKind::DailySettlement {
@@ -500,6 +512,7 @@ impl AccountStore {
                 price_source,
                 projection,
                 prior_reductions: replay.reductions,
+                strategy_attribution,
             },
             next,
         ))

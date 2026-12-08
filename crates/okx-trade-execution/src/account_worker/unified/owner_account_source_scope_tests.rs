@@ -772,6 +772,16 @@ async fn native_futures_trade_bill_retains_original_close_source() {
             .await
             .unwrap();
     }
+    let mut missing = page.clone();
+    missing.rows[0].bill_id = "missing-ordinary-source".into();
+    missing.rows[0].futures_source = None;
+    missing.cursor.watermark = 201;
+    assert!(matches!(
+        owner
+            .ingest_captured_bills(key('a'), missing, conversion())
+            .await,
+        Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"))
+    ));
     let mut conflict = page;
     conflict.cursor.watermark = 201;
     conflict.rows[0]
@@ -1319,6 +1329,17 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         let result = &results[index];
         assert_eq!(result.projection.venue_pnl, Decimal::from(expected));
         assert_eq!(result.projection.strategy_pnl, Decimal::from(expected));
+        let allocated: Decimal = result.strategy_attribution.iter().map(|row| row.pnl).sum();
+        assert_eq!(
+            allocated,
+            Decimal::from(if index == 0 { 15 } else { expected })
+        );
+        assert!(
+            result
+                .strategy_attribution
+                .iter()
+                .all(|row| row.instance_id == "manual")
+        );
         if index == 0 {
             assert_eq!(result.prior_reductions.len(), 1);
             let reduction = &result.prior_reductions[0];

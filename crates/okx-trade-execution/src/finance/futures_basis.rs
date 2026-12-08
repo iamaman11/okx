@@ -59,6 +59,82 @@ pub struct FuturesBasisReplay {
     pub reductions: Vec<FuturesHistoricalReduction>,
 }
 
+/// Exact strategy attribution for an original bill, not an extra cash event.
+/// One row per bill and strategy, regardless of the number of underlying lots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesStrategyAttribution {
+    pub bill_id: String,
+    pub instance_id: String,
+    pub pnl: Decimal,
+}
+
+/// Produce the deterministic strategy allocation batch for a single
+/// reconciled reset window. The account cash remains in the original bills.
+pub fn futures_strategy_attribution(
+    lifecycle_bill: &str,
+    reductions: &[FuturesHistoricalReduction],
+    projection: &super::FuturesLifecycleProjection,
+) -> StoreResult<Vec<FuturesStrategyAttribution>> {
+    use std::collections::BTreeMap;
+
+    let invalid = StoreError::Invalid("FUTURES_STRATEGY_ATTRIBUTION_CONFLICT");
+    if lifecycle_bill.is_empty() {
+        return Err(invalid);
+    }
+    let mut bills = BTreeSet::new();
+    let mut fills = BTreeSet::new();
+    let mut prior = Decimal::ZERO;
+    let mut rows = BTreeMap::new();
+    for reduction in reductions {
+        if reduction.bill_id.is_empty()
+            || reduction.bill_id == lifecycle_bill
+            || !bills.insert(reduction.bill_id.as_str())
+            || reduction.fill_id.is_empty()
+            || !fills.insert(reduction.fill_id.as_str())
+            || reduction.instance_id.is_empty()
+        {
+            return Err(invalid);
+        }
+        prior = exact_add(
+            prior,
+            exact_sub(reduction.strategy_pnl, reduction.venue_pnl)?,
+        )?;
+        rows.insert(
+            (reduction.bill_id.clone(), reduction.instance_id.clone()),
+            reduction.strategy_pnl,
+        );
+    }
+    let mut lot_ids = BTreeSet::new();
+    let mut settled = Decimal::ZERO;
+    for lot in &projection.lots {
+        if lot.lot_id.is_empty()
+            || !lot_ids.insert(lot.lot_id.as_str())
+            || lot.instance_id.is_empty()
+        {
+            return Err(invalid);
+        }
+        settled = exact_add(settled, lot.settled_pnl)?;
+        let amount = rows
+            .entry((lifecycle_bill.to_owned(), lot.instance_id.clone()))
+            .or_insert(Decimal::ZERO);
+        *amount = exact_add(*amount, lot.settled_pnl)?;
+    }
+    if settled != projection.strategy_pnl
+        || prior != projection.reconciled_prior_difference
+        || exact_add(prior, settled)? != projection.venue_pnl
+    {
+        return Err(invalid);
+    }
+    Ok(rows
+        .into_iter()
+        .map(|((bill_id, instance_id), pnl)| FuturesStrategyAttribution {
+            bill_id,
+            instance_id,
+            pnl,
+        })
+        .collect())
+}
+
 // Decimal checked multiplication/addition may round at its representable
 // precision boundary. Verify each result against exact integer arithmetic;
 // never silently round the venue basis to fit a reported PnL.
@@ -369,6 +445,24 @@ mod tests {
                 &replay.basis,
             )
             .unwrap();
+            assert_eq!(
+                futures_strategy_attribution("settle", &replay.reductions, &projected).unwrap(),
+                vec![
+                    FuturesStrategyAttribution {
+                        bill_id: "bill:c".into(),
+                        instance_id: "strategy-a".into(),
+                        pnl: Decimal::from(30) * side.direction(),
+                    },
+                    FuturesStrategyAttribution {
+                        bill_id: "settle".into(),
+                        instance_id: "strategy-b".into(),
+                        pnl: Decimal::from(20) * side.direction(),
+                    },
+                ]
+            );
+            let mut bad = projected.clone();
+            bad.reconciled_prior_difference = Decimal::ZERO;
+            assert!(futures_strategy_attribution("settle", &replay.reductions, &bad).is_err());
             assert_eq!(projected.strategy_pnl, Decimal::from(20) * side.direction());
             assert_eq!(
                 projected.reconciled_prior_difference,
