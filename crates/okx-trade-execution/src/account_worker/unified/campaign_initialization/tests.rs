@@ -241,13 +241,17 @@ async fn risk_book_contract_native_campaign_add_registered_strategy_without_rese
     let original = snapshot(&owner).await;
     let mut next = p.clone();
     next.policy_revision = 2;
-    next.accounts[0].strategies.push(NativeCampaignStrategyPolicy {
-        strategy_id: "momentum".into(),
-        limit_usdt: "1".into(),
-    });
+    next.accounts[0]
+        .strategies
+        .push(NativeCampaignStrategyPolicy {
+            strategy_id: "momentum".into(),
+            limit_usdt: "1".into(),
+        });
     assert!(matches!(
         owner.apply_campaign_policy(deadline(), next.clone()).await,
-        Err(StoreError::Invalid("NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"))
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"
+        ))
     ));
     assert_eq!(snapshot(&owner).await, original);
 
@@ -284,7 +288,9 @@ async fn risk_book_contract_native_campaign_add_registered_strategy_without_rese
     let after_registration = snapshot(&owner).await;
     assert!(matches!(
         owner.apply_campaign_policy(deadline(), foreign).await,
-        Err(StoreError::Invalid("NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"))
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"
+        ))
     ));
     assert_eq!(snapshot(&owner).await, after_registration);
     let admitted = owner
@@ -308,11 +314,10 @@ async fn risk_book_contract_native_campaign_add_registered_strategy_without_rese
     assert!(after.opening.is_none());
     let saved = owner
         .submit(|db| {
-            let count: i64 = db.query_row(
-                "SELECT COUNT(*) FROM risk_strategy_occupied",
-                [],
-                |row| row.get(0),
-            )?;
+            let count: i64 =
+                db.query_row("SELECT COUNT(*) FROM risk_strategy_occupied", [], |row| {
+                    row.get(0)
+                })?;
             let reserved: String = db.query_row(
                 "SELECT reserved_usdt FROM risk_strategy_occupied
                  WHERE account_key=?1 AND strategy_id='momentum'",
@@ -330,7 +335,9 @@ async fn risk_book_contract_native_campaign_add_registered_strategy_without_rese
     let accepted_snapshot = snapshot(&owner).await;
     assert!(matches!(
         owner.apply_campaign_policy(deadline(), remove).await,
-        Err(StoreError::Invalid("NATIVE_CAMPAIGN_STRATEGY_COHORT_MISMATCH"))
+        Err(StoreError::Invalid(
+            "NATIVE_CAMPAIGN_STRATEGY_COHORT_MISMATCH"
+        ))
     ));
     assert_eq!(snapshot(&owner).await, accepted_snapshot);
     assert!(matches!(

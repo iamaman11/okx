@@ -224,7 +224,9 @@ fn update_existing(
                     Some((installation, &a.account_key)),
                     &st.strategy_id,
                 )?
-                .ok_or(StoreError::Invalid("NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"))?;
+                .ok_or(StoreError::Invalid(
+                    "NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED",
+                ))?;
                 require(!instance.enabled, "NATIVE_CAMPAIGN_NEW_STRATEGY_ACTIVE")?;
                 tx.execute(
                     "INSERT INTO risk_policy_strategy VALUES(?1,?2,?3,?4,?5)",
