@@ -19,6 +19,10 @@ async fn risk_book_contract_native_automatic_flat_reduces_partial_close_and_sett
 
 #[tokio::test]
 async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_original_order() {
+    Box::pin(automatic_close_crash_witness()).await;
+}
+
+async fn automatic_close_crash_witness() {
     use okx_trade_execution::{
         IntentState, TradeIntentLookup,
         account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand},
@@ -67,7 +71,7 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
 
     // Discover the actual committed identity, not a precomputed test key.
     // The parent uses read-only SQLite solely for evidence discovery.
-    let (entry, close): (String, String) = {
+    let (entry, close, opened_at): (String, String, i64) = {
         let db = rusqlite::Connection::open_with_flags(
             root.join("finance").join("finance.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -94,7 +98,14 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
                 |row| row.get(0),
             )
             .unwrap();
-        (entry, close)
+        let opened_at = db
+            .query_row(
+                "SELECT time FROM fills WHERE intent_id=?1",
+                rusqlite::params![entry],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (entry, close, opened_at)
     };
     let catalog = account_catalog_store::load(&root).unwrap();
     assert_eq!(catalog.accounts.len(), 1);
@@ -481,13 +492,21 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     let residual_binding: Value = serde_json::from_str(&residual_origin.result_ref).unwrap();
     assert_eq!(residual_binding["predecessor_intent_id"], close);
     assert_eq!(residual_binding["decision_id"], binding["decision_id"]);
-    assert_eq!(residual_binding["original_intent_id"], binding["original_intent_id"]);
+    assert_eq!(
+        residual_binding["original_intent_id"],
+        binding["original_intent_id"]
+    );
 
     let second_at = jiff::Timestamp::now().as_millisecond();
     snapshot(&feed, "99.999", "0");
     history_amount(
         &feed,
-        Some((SECOND_CLOSE, "multi-close-recovered-residual", "sell", second_at)),
+        Some((
+            SECOND_CLOSE,
+            "multi-close-recovered-residual",
+            "sell",
+            second_at,
+        )),
         "0.06",
         "-0.0003",
     );
@@ -511,7 +530,10 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
         }
     };
     let flat = Box::pin(status(residual.intent_id.clone())).await;
-    assert_eq!(flat["data"]["central_release"]["state"], "verified", "{flat}");
+    assert_eq!(
+        flat["data"]["central_release"]["state"], "verified",
+        "{flat}"
+    );
     assert!(
         owner
             .active_lots(account.clone(), INSTRUMENT.into(), deadline())
@@ -520,10 +542,22 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
             .is_empty()
     );
 
-    close_order(&feed, CLOSE_ORDER, venue_at, "0.1", "0.04", "canceled");
+    get(
+        &feed,
+        "fixture-executor-a",
+        "/api/v5/trade/order",
+        vec![("instId", INSTRUMENT), ("clOrdId", &before.client_order_id)],
+        json!([{"instId":INSTRUMENT,"ordId":CLOSE_ORDER,"clOrdId":before.client_order_id,
+            "side":"sell","posSide":"long","tdMode":"cross","ordType":"ioc",
+            "px":"999","sz":"0.1","accFillSz":"0.04","avgPx":"1000","state":"canceled",
+            "cTime":venue_at.to_string(),"uTime":venue_at.to_string()}]),
+    );
     finance_turn(&feed, "99.999", "0");
     let first = Box::pin(status(close.clone())).await;
-    assert_eq!(first["data"]["central_release"]["state"], "verified", "{first}");
+    assert_eq!(
+        first["data"]["central_release"]["state"], "verified",
+        "{first}"
+    );
     assert_eq!(first["data"]["financial_complete"], true, "{first}");
     let release = owner
         .operation(
@@ -548,15 +582,28 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
         .unwrap();
     let stop_client = format!("s{}", &original.client_order_id[..31]);
     cleanup(&feed, &stop_client);
-    order(&feed, OPEN_ORDER, "buy", original.created_at);
+    get(
+        &feed,
+        "fixture-executor-a",
+        "/api/v5/trade/order",
+        vec![("instId", INSTRUMENT), ("clOrdId", &original.client_order_id)],
+        json!([{"instId":INSTRUMENT,"ordId":OPEN_ORDER,"clOrdId":original.client_order_id,
+            "side":"buy","posSide":"long","tdMode":"cross","ordType":"limit",
+            "px":"1000","sz":"0.1","accFillSz":"0.1","avgPx":"1000","state":"filled",
+            "cTime":opened_at.to_string(),"uTime":opened_at.to_string()}]),
+    );
     for _ in 0..5 {
         snapshot(&feed, "99.999", "0");
     }
     history(&feed, None);
     let released = Box::pin(status(original.intent_id)).await;
-    assert_eq!(released["data"]["central_release"]["state"], "verified", "{released}");
+    assert_eq!(
+        released["data"]["central_release"]["state"], "verified",
+        "{released}"
+    );
     assert_eq!(released["data"]["financial_complete"], true, "{released}");
     let final_book = owner.campaign_summary(campaign).await.unwrap();
+    assert_eq!(final_book.global_reserved_usdt, "0");
     assert_eq!(final_book.consumed_entry_usd, "1.0005");
     assert_eq!(final_book.reserved_entry_usd, "0");
     assert_eq!(final_book.reserved_loss_usd, "0");
