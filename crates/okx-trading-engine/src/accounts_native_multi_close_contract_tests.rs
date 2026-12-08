@@ -704,8 +704,14 @@ async fn two_closes(automatic: bool) {
     let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
     if let Some(configuration_digest) = configuration_digest {
         Box::pin(activate_flat_strategy(&fixture, configuration_digest)).await;
+    } else {
+        // The manual witness needs the same current original campaign
+        // evidence as its automatic counterpart, immediately before entry.
+        refresh_flat_entry_evidence(&fixture).await;
     }
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let entry = create_entry(&fixture, automatic).await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;

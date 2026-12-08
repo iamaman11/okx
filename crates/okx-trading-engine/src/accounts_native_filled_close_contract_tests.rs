@@ -31,8 +31,24 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
     // work on a contended runner. Continue the existing captured-source
     // readiness producer only through this first Execute; never replay Execute
     // or bypass its production readiness check.
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let account = fixture._account.clone();
+    // Refresh the real account config before the initial entry, not after
+    // an expired census. No stale evidence is reused or relabeled.
+    capture(&fixture).await;
+    account
+        .observer
+        .snapshot_after_held_until(Instant::now() + Duration::from_secs(3))
+        .await
+        .expect("fresh authenticated flat account before initial Execute");
+    fixture
+        .trade
+        .install_captured_empty_campaign_opening(
+            &fixture.authority,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await
+        .expect("current captured opening before initial Execute");
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &now);

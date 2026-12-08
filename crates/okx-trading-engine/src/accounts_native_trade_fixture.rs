@@ -100,7 +100,9 @@ impl ExecuteMarketBoundary {
                         jiff::Timestamp::now().to_string(),
                     )
                     .await
-                    .is_ok()
+                    .is_ok_and(|snapshot| {
+                        snapshot.order_book.seq_id == i64::try_from(11 + index).ok()
+                    })
                 {
                     break;
                 }
