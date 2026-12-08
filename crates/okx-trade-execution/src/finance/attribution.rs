@@ -130,14 +130,14 @@ pub enum FuturesPositionSide {
 }
 
 impl FuturesPositionSide {
-    fn direction(self) -> Decimal {
+    pub(super) fn direction(self) -> Decimal {
         match self {
             Self::Long => Decimal::ONE,
             Self::Short => -Decimal::ONE,
         }
     }
 
-    fn matches(self, quantity: Decimal) -> bool {
+    pub(super) fn matches(self, quantity: Decimal) -> bool {
         match self {
             Self::Long => quantity > Decimal::ZERO,
             Self::Short => quantity < Decimal::ZERO,
@@ -170,14 +170,39 @@ pub struct FuturesLotProjection {
     pub unit_cost: Decimal,
 }
 
-/// Compute the entire side before returning any changes. Exact reconciliation
-/// with the reported account amount is mandatory. No inferred rounding,
-/// missing ownership, partial position coverage or cross-product allocation.
-/// The caller may commit the projection only once, with its source receipt.
+/// Independently proven monetary basis of the venue position immediately
+/// before this event. Entry notional is the exact unsigned monetary basis,
+/// NOT quantity multiplied by a rounded display of avgPx. The cumulative
+/// difference is reconstructed from all earlier attributed closes since the
+/// last reconciled reset (strategy FIFO PnL minus venue PnL, excluding fees).
+/// Neither field may be derived by forcing this event's reported PnL to fit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesVenueBasis {
+    pub entry_notional: Decimal,
+    pub prior_strategy_minus_venue_pnl: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleProjection {
+    /// Already reported by the venue; not a second cash posting.
+    pub venue_pnl: Decimal,
+    /// Sum of independently owned FIFO lot PnL.
+    pub strategy_pnl: Decimal,
+    /// Previously realized attribution difference, exhausted by this event.
+    pub reconciled_prior_difference: Decimal,
+    pub lots: Vec<FuturesLotProjection>,
+}
+
+/// Compute the entire side before returning any changes. Verify the actual
+/// venue PnL separately from internal FIFO attribution, and require exact
+/// cumulative conservation. No unexplained residual, guessed rounding,
+/// missing ownership, partial coverage or cross-product allocation.
+/// The caller must independently verify position, basis and prior history.
 pub fn project_linear_futures_lifecycle(
     lots: &[PositionLot],
     event: &LinearFuturesLifecycle,
-) -> StoreResult<Vec<FuturesLotProjection>> {
+    basis: &FuturesVenueBasis,
+) -> StoreResult<FuturesLifecycleProjection> {
     let dated_usdt = event
         .instrument_id
         .rsplit_once('-')
@@ -196,6 +221,7 @@ pub fn project_linear_futures_lifecycle(
         || event.contracts <= Decimal::ZERO
         || event.contract_value <= Decimal::ZERO
         || event.settlement_price <= Decimal::ZERO
+        || basis.entry_notional <= Decimal::ZERO
     {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_INPUT_INVALID"));
     }
@@ -250,11 +276,28 @@ pub fn project_linear_futures_lifecycle(
     if quantity != event.contracts {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"));
     }
-    if pnl != event.reported_pnl {
+    let venue_pnl = quantity
+        .checked_mul(event.contract_value)
+        .and_then(|q| q.checked_mul(event.settlement_price))
+        .and_then(|value| value.checked_sub(basis.entry_notional))
+        .and_then(|value| value.checked_mul(event.side.direction()))
+        .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+    if venue_pnl != event.reported_pnl {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"));
     }
+    let difference = venue_pnl
+        .checked_sub(pnl)
+        .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+    if difference != basis.prior_strategy_minus_venue_pnl {
+        return Err(StoreError::Invalid("FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"));
+    }
     projection.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
-    Ok(projection)
+    Ok(FuturesLifecycleProjection {
+        venue_pnl,
+        strategy_pnl: pnl,
+        reconciled_prior_difference: difference,
+        lots: projection,
+    })
 }
 
 /// Signed exposure allocation preserves the account amount; rounding is explicit.
@@ -352,13 +395,22 @@ mod tests {
         }
     }
 
+    fn venue_basis(notional: i64, prior_difference: i64) -> FuturesVenueBasis {
+        FuturesVenueBasis {
+            entry_notional: Decimal::from(notional),
+            prior_strategy_minus_venue_pnl: Decimal::from(prior_difference),
+        }
+    }
+
     #[test]
     fn futures_daily_rebase_and_delivery_do_not_realize_the_same_price_move_twice() {
         // OKX example: 0.1 BTC, daily settlement, then another 0.05 BTC.
         // The two lots are kept separate; no rounded average basis is needed.
         let mut lots = vec![futures_lot("a", "strategy-a", 10, 100_000, 10)];
         let event = futures_event();
-        let daily = project_linear_futures_lifecycle(&lots, &event).unwrap();
+        let daily = project_linear_futures_lifecycle(&lots, &event, &venue_basis(10_000, 0))
+            .unwrap()
+            .lots;
         assert_eq!(daily[0].settled_pnl, Decimal::from(5_500));
         assert_eq!(daily[0].remaining_signed_qty, Decimal::from(10));
         assert_eq!(daily[0].unit_cost, Decimal::from(155_000));
@@ -375,7 +427,10 @@ mod tests {
             reported_pnl: Decimal::from(800),
             ..event.clone()
         };
-        let final_projection = project_linear_futures_lifecycle(&lots, &delivery).unwrap();
+        let final_projection =
+            project_linear_futures_lifecycle(&lots, &delivery, &venue_basis(23_500, 0))
+                .unwrap()
+                .lots;
         assert_eq!(final_projection.len(), 2);
         assert_eq!(final_projection[0].settled_pnl, Decimal::from(700));
         assert_eq!(final_projection[1].settled_pnl, Decimal::from(100));
@@ -400,7 +455,10 @@ mod tests {
             reported_pnl: Decimal::from(-660),
             ..delivery
         };
-        let short_projection = project_linear_futures_lifecycle(&lots, &short_delivery).unwrap();
+        let short_projection =
+            project_linear_futures_lifecycle(&lots, &short_delivery, &venue_basis(4_200, 0))
+                .unwrap()
+                .lots;
         assert_eq!(short_projection.len(), 1);
         assert_eq!(short_projection[0].lot_id, "short");
         assert_eq!(short_projection[0].settled_pnl, Decimal::from(-660));
@@ -412,48 +470,106 @@ mod tests {
         let original = futures_lot("a", "strategy", 10, 100_000, 10);
         let lots = vec![original.clone()];
         let event = futures_event();
+        let basis = venue_basis(10_000, 0);
         let mut bad = event.clone();
         bad.reported_pnl += Decimal::ONE;
         assert!(matches!(
-            project_linear_futures_lifecycle(&lots, &bad),
+            project_linear_futures_lifecycle(&lots, &bad, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"))
         ));
         bad = event.clone();
         bad.contracts += Decimal::ONE;
         assert!(matches!(
-            project_linear_futures_lifecycle(&lots, &bad),
+            project_linear_futures_lifecycle(&lots, &bad, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"))
         ));
         bad = event.clone();
         bad.instrument_id = "BTC-USDT-SWAP".into();
         assert!(matches!(
-            project_linear_futures_lifecycle(&lots, &bad),
+            project_linear_futures_lifecycle(&lots, &bad, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_INPUT_INVALID"))
         ));
         let mut foreign = original.clone();
         foreign.instance_id = None;
         assert!(matches!(
-            project_linear_futures_lifecycle(&[foreign], &event),
+            project_linear_futures_lifecycle(&[foreign], &event, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_OWNER_UNVERIFIED"))
         ));
         let mut future = original.clone();
         future.opened_at = event.event_at;
         assert!(matches!(
-            project_linear_futures_lifecycle(&[future], &event),
+            project_linear_futures_lifecycle(&[future], &event, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
         ));
         let mut inverse = original.clone();
         inverse.inverse = true;
         assert!(matches!(
-            project_linear_futures_lifecycle(&[inverse], &event),
+            project_linear_futures_lifecycle(&[inverse], &event, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
         ));
         assert!(matches!(
-            project_linear_futures_lifecycle(&[original.clone(), original], &event),
+            project_linear_futures_lifecycle(&[original.clone(), original], &event, &basis),
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"))
         ));
         assert_eq!(lots[0].unit_cost, Decimal::from(100_000));
         assert_eq!(lots[0].signed_qty, Decimal::from(10));
+    }
+
+    #[test]
+    fn futures_partial_close_separates_venue_cash_from_strategy_attribution() {
+        for (side, sign, prior, reported, strategy) in [
+            (FuturesPositionSide::Long, 1, 10, 30, 20),
+            (FuturesPositionSide::Short, -1, -10, -30, -20),
+        ] {
+            // Two strategies entered one unit at 100 and 120. The venue
+            // averaged to 110. Closing A at 130 realizes 20 at the venue,
+            // 30 for A (opposite signs for short). Only B remains.
+            let mut lots = vec![futures_lot("b", "strategy-b", 100 * sign, 120, 10)];
+            let event = LinearFuturesLifecycle {
+                kind: FuturesLifecycleKind::DailySettlement,
+                instrument_id: "BTC-USDT-261225".into(),
+                side,
+                event_at: 20,
+                contract_value: Decimal::new(1, 2),
+                contracts: Decimal::from(100),
+                settlement_price: Decimal::from(140),
+                reported_pnl: Decimal::from(reported),
+            };
+            let basis = venue_basis(110, prior);
+            let projected = project_linear_futures_lifecycle(&lots, &event, &basis).unwrap();
+            assert_eq!(projected.venue_pnl, Decimal::from(reported));
+            assert_eq!(projected.strategy_pnl, Decimal::from(strategy));
+            assert_eq!(projected.reconciled_prior_difference, Decimal::from(prior));
+            assert_eq!(projected.lots[0].instance_id, "strategy-b");
+            assert_eq!(projected.lots[0].remaining_signed_qty, Decimal::from(100 * sign));
+            assert_eq!(projected.lots[0].unit_cost, Decimal::from(140));
+            assert!(matches!(
+                project_linear_futures_lifecycle(&lots, &event, &venue_basis(110, 0)),
+                Err(StoreError::Invalid("FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"))
+            ));
+            assert!(matches!(
+                project_linear_futures_lifecycle(&lots, &event, &venue_basis(120, prior)),
+                Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"))
+            ));
+            assert_eq!(
+                Decimal::from(20 * sign) + projected.venue_pnl,
+                Decimal::from(30 * sign) + projected.strategy_pnl
+            );
+            // After the daily event both bases reset to 140 and the previous
+            // attribution difference is exhausted. Delivery has no carry.
+            lots[0].unit_cost = projected.lots[0].unit_cost;
+            let delivery = LinearFuturesLifecycle {
+                kind: FuturesLifecycleKind::Delivery,
+                event_at: 30,
+                settlement_price: Decimal::from(150),
+                reported_pnl: Decimal::from(10 * sign),
+                ..event
+            };
+            let final_projection =
+                project_linear_futures_lifecycle(&lots, &delivery, &venue_basis(140, 0)).unwrap();
+            assert_eq!(final_projection.venue_pnl, final_projection.strategy_pnl);
+            assert_eq!(final_projection.lots[0].remaining_signed_qty, Decimal::ZERO);
+        }
     }
 
     #[test]
