@@ -203,6 +203,8 @@ pub fn project_linear_futures_lifecycle(
     event: &LinearFuturesLifecycle,
     basis: &FuturesVenueBasis,
 ) -> StoreResult<FuturesLifecycleProjection> {
+    use super::futures_basis::{exact_add, exact_mul, exact_sub};
+
     let dated_usdt = event
         .instrument_id
         .rsplit_once('-')
@@ -242,25 +244,21 @@ pub fn project_linear_futures_lifecycle(
             || lot.opened_at <= 0
             || lot.opened_at >= event.event_at
             || lot.inverse
+            || lot.unit_cost <= Decimal::ZERO
             || lot.contract_value != event.contract_value
         {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_LOT_CONFLICT"));
         }
         let absolute = lot.signed_qty.abs();
-        let realized = position_pnl(
-            absolute,
-            lot.unit_cost,
-            event.settlement_price,
-            event.contract_value,
-            false,
+        let realized = exact_mul(
+            exact_mul(
+                exact_mul(absolute, event.contract_value)?,
+                exact_sub(event.settlement_price, lot.unit_cost)?,
+            )?,
             event.side.direction(),
         )?;
-        quantity = quantity
-            .checked_add(absolute)
-            .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
-        pnl = pnl
-            .checked_add(realized)
-            .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        quantity = exact_add(quantity, absolute)?;
+        pnl = exact_add(pnl, realized)?;
         let (remaining_signed_qty, unit_cost) = match event.kind {
             FuturesLifecycleKind::DailySettlement => (lot.signed_qty, event.settlement_price),
             FuturesLifecycleKind::Delivery => (Decimal::ZERO, lot.unit_cost),
@@ -276,18 +274,20 @@ pub fn project_linear_futures_lifecycle(
     if quantity != event.contracts {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"));
     }
-    let venue_pnl = quantity
-        .checked_mul(event.contract_value)
-        .and_then(|q| q.checked_mul(event.settlement_price))
-        .and_then(|value| value.checked_sub(basis.entry_notional))
-        .and_then(|value| value.checked_mul(event.side.direction()))
-        .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+    let venue_pnl = exact_mul(
+        exact_sub(
+            exact_mul(
+                exact_mul(quantity, event.contract_value)?,
+                event.settlement_price,
+            )?,
+            basis.entry_notional,
+        )?,
+        event.side.direction(),
+    )?;
     if venue_pnl != event.reported_pnl {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_MISMATCH"));
     }
-    let difference = venue_pnl
-        .checked_sub(pnl)
-        .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+    let difference = exact_sub(venue_pnl, pnl)?;
     if difference != basis.prior_strategy_minus_venue_pnl {
         return Err(StoreError::Invalid("FUTURES_LIFECYCLE_ATTRIBUTION_UNRECONCILED"));
     }

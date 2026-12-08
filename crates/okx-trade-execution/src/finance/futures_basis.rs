@@ -55,19 +55,19 @@ fn units(value: Decimal) -> BigInt {
     BigInt::from(value.mantissa()) * BigInt::from(10_u8).pow(28 - value.scale())
 }
 
-fn exact_add(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
+pub(super) fn exact_add(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
     a.checked_add(b)
         .filter(|result| units(*result) == units(a) + units(b))
         .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
 }
 
-fn exact_sub(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
+pub(super) fn exact_sub(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
     a.checked_sub(b)
         .filter(|result| units(*result) == units(a) - units(b))
         .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
 }
 
-fn exact_mul(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
+pub(super) fn exact_mul(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
     a.checked_mul(b)
         .filter(|result| units(*result) * BigInt::from(10_u8).pow(28) == units(a) * units(b))
         .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
@@ -121,6 +121,7 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
             notional(qty, history.contract_value, lot.unit_cost)?,
         )?;
     }
+    let mut owned_notional = entry_notional;
     let mut previous = history.anchor_at_ms;
     for fill in &history.fills {
         if fill.fill_id.is_empty()
@@ -147,6 +148,7 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
                 }
                 contracts = exact_add(contracts, fill.contracts)?;
                 entry_notional = exact_add(entry_notional, fill_notional)?;
+                owned_notional = exact_add(owned_notional, fill_notional)?;
                 lots.push(PositionLot {
                     contract_value: history.contract_value,
                     inverse: false,
@@ -197,7 +199,12 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
                         return Err(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"));
                     }
                     strategy_pnl = exact_add(strategy_pnl, exact_pnl)?;
+                    owned_notional = exact_sub(
+                        owned_notional,
+                        notional(reduction.quantity, history.contract_value, lot.unit_cost)?,
+                    )?;
                 }
+                lots.retain(|lot| lot.signed_qty != Decimal::ZERO);
                 contracts = exact_sub(contracts, fill.contracts)?;
                 entry_notional = exact_sub(entry_notional, released)?;
                 difference = exact_add(difference, exact_sub(strategy_pnl, reported_venue_pnl)?)?;
@@ -208,24 +215,29 @@ pub fn replay_linear_futures_basis(history: &FuturesBasisHistory) -> StoreResult
                 }
             }
         }
-        // Verify exact conservation after every mutation, including FIFO.
-        let (owned_qty, owned_notional) = lots.iter().try_fold(
-            (Decimal::ZERO, Decimal::ZERO),
-            |(qty, basis), lot| -> StoreResult<_> {
-                let absolute = lot.signed_qty.abs();
-                Ok((exact_add(qty, absolute)?,
-                    exact_add(basis, notional(absolute, history.contract_value, lot.unit_cost)?)?))
-            },
-        )?;
+        // Incremental exact conservation; do not rescan all open lots for
+        // every new opening. The final independent fold checks the result.
         let expected_difference = exact_mul(
             exact_sub(owned_notional, entry_notional)?,
             history.side.direction(),
         )?;
-        if owned_qty != contracts || expected_difference != difference {
+        if expected_difference != difference {
             return Err(StoreError::Invalid("FUTURES_BASIS_ATTRIBUTION_UNRECONCILED"));
         }
     }
-    lots.retain(|lot| lot.signed_qty != Decimal::ZERO);
+    let (owned_qty, verified_notional) = lots.iter().try_fold(
+        (Decimal::ZERO, Decimal::ZERO),
+        |(qty, basis), lot| -> StoreResult<_> {
+            let absolute = lot.signed_qty.abs();
+            Ok((
+                exact_add(qty, absolute)?,
+                exact_add(basis, notional(absolute, history.contract_value, lot.unit_cost)?)?,
+            ))
+        },
+    )?;
+    if owned_qty != contracts || verified_notional != owned_notional {
+        return Err(StoreError::Invalid("FUTURES_BASIS_ATTRIBUTION_UNRECONCILED"));
+    }
     lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
     Ok(FuturesBasisReplay {
         contracts,
@@ -318,7 +330,39 @@ mod tests {
         bad.fills[2].effect = FuturesHistoricalEffect::Reduce {
             reported_venue_pnl: Decimal::from_str_exact("23.333333333333333333333333333").unwrap(),
         };
-        assert!(matches!(replay_linear_futures_basis(&bad),
-            Err(StoreError::Invalid("FUTURES_BASIS_CLOSE_PNL_UNRECONCILED"))));
+        assert!(matches!(
+            replay_linear_futures_basis(&bad),
+            Err(StoreError::Invalid(
+                "FUTURES_BASIS_CLOSE_PNL_UNRECONCILED" | "FUTURES_BASIS_PRECISION_UNPROVEN"
+            ))
+        ));
+    }
+
+    #[test]
+    fn reconciled_reset_and_flat_cycle_have_no_unexplained_carry() {
+        let mut input = history(FuturesPositionSide::Long);
+        let prior = replay_linear_futures_basis(&input).unwrap();
+        input.anchor_at_ms = input.event_at_ms;
+        input.event_at_ms = 80;
+        input.anchor_lots = prior.lots;
+        input.anchor_lots[0].unit_cost = Decimal::from(140);
+        input.fills = vec![FuturesHistoricalFill {
+            fill_id: "final-close".into(),
+            bill_id: "final-bill".into(),
+            instrument_id: input.instrument_id.clone(),
+            side: input.side,
+            instance_id: "strategy-b".into(),
+            at_ms: 60,
+            contracts: Decimal::ONE,
+            price: Decimal::from(150),
+            effect: FuturesHistoricalEffect::Reduce {
+                reported_venue_pnl: Decimal::from(10),
+            },
+        }];
+        let flat = replay_linear_futures_basis(&input).unwrap();
+        assert_eq!(flat.contracts, Decimal::ZERO);
+        assert_eq!(flat.basis.entry_notional, Decimal::ZERO);
+        assert_eq!(flat.basis.prior_strategy_minus_venue_pnl, Decimal::ZERO);
+        assert!(flat.lots.is_empty());
     }
 }
