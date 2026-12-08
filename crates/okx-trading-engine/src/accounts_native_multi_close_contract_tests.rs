@@ -755,9 +755,9 @@ async fn two_closes(scenario: CloseScenario) {
     } else {
         None
     };
-    // The existing complete public SWAP/FUTURES transcript allows one
-    // real on-demand reference refresh when initial entry work crosses
-    // the five-second reference age. No stale evidence is accepted.
+    // A bounded complete public SWAP/FUTURES transcript covers on-demand
+    // reference refreshes when admission crosses the five-second source age.
+    // No stale evidence is accepted.
     let reference_client = okx_api::OkxPublicClient::with_http_transport(
         OkxEnvironment::new(okx_api::Region::Global, false),
         RateBudget::new(),

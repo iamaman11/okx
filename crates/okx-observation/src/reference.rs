@@ -155,7 +155,10 @@ pub struct InstrumentSearchSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ReferenceRegistry {
+    // Conservative full-catalog source time. An instruments-channel delta
+    // proves only the rows actually carried by that event.
     source_received_at: String,
+    instrument_received_at: BTreeMap<String, String>,
     generation: ReferenceGeneration,
     instruments: BTreeMap<String, InstrumentSpec>,
 }
@@ -230,6 +233,7 @@ impl ReferenceRegistry {
 
         Ok(Self {
             source_received_at,
+            instrument_received_at: BTreeMap::new(),
             generation,
             instruments: normalized,
         })
@@ -266,20 +270,32 @@ impl ReferenceRegistry {
             normalized_updates.insert(instrument_id, spec);
         }
 
-        let mut next = self.instruments.clone();
-        for instrument_id in preopen_ids {
-            next.remove(&instrument_id);
-        }
-        for (instrument_id, spec) in normalized_updates {
-            next.insert(instrument_id, spec);
-        }
-
-        let changed = next != self.instruments;
+        let changed = preopen_ids
+            .iter()
+            .any(|id| self.instruments.contains_key(id))
+            || normalized_updates
+                .iter()
+                .any(|(id, spec)| self.instruments.get(id) != Some(spec));
         if changed {
-            self.generation = generation_for(&next)?;
+            let mut next = self.instruments.clone();
+            for id in &preopen_ids {
+                next.remove(id);
+            }
+            next.extend(normalized_updates.clone());
+            let generation = generation_for(&next)?;
+            self.generation = generation;
             self.instruments = next;
         }
-        self.source_received_at = source_received_at;
+        // Keep per-instrument observations separate from the last complete
+        // REST snapshot. Unchanged rows still provide real source evidence,
+        // without cloning or hashing the whole catalog.
+        for id in preopen_ids {
+            self.instrument_received_at.remove(&id);
+        }
+        for id in normalized_updates.into_keys() {
+            self.instrument_received_at
+                .insert(id, source_received_at.clone());
+        }
         Ok(changed)
     }
 
@@ -295,14 +311,21 @@ impl ReferenceRegistry {
         self.instruments.get(instrument_id)
     }
 
+    pub fn instrument_source_received_at(&self, instrument_id: &str) -> Option<&str> {
+        self.get(instrument_id)?;
+        Some(
+            self.instrument_received_at
+                .get(instrument_id)
+                .map_or(self.source_received_at.as_str(), String::as_str),
+        )
+    }
+
     pub fn instrument_rules(&self, instrument_id: &str) -> Option<InstrumentRulesSnapshot> {
-        self.get(instrument_id)
-            .cloned()
-            .map(|instrument| InstrumentRulesSnapshot {
-                reference_generation: self.generation.as_str().to_owned(),
-                source_received_at: self.source_received_at.clone(),
-                instrument,
-            })
+        Some(InstrumentRulesSnapshot {
+            reference_generation: self.generation.as_str().to_owned(),
+            source_received_at: self.instrument_source_received_at(instrument_id)?.to_owned(),
+            instrument: self.get(instrument_id)?.clone(),
+        })
     }
 
     pub fn find_instruments(
@@ -648,7 +671,11 @@ mod tests {
                 .expect("same update")
         );
         assert_eq!(registry.generation().as_str(), changed_generation);
-        assert_eq!(registry.source_received_at(), "2026-09-27T00:02:00.000Z");
+        assert_eq!(registry.source_received_at(), "2026-09-27T00:00:00.000Z");
+        assert_eq!(
+            registry.instrument_source_received_at("DOGE-USDT-SWAP"),
+            Some("2026-09-27T00:02:00.000Z")
+        );
 
         let mut invalid = swap("BROKEN-USDT-SWAP");
         invalid.tick_size.clear();
@@ -663,6 +690,50 @@ mod tests {
         );
         assert_eq!(registry.generation().as_str(), before);
         assert!(registry.get("BTC-USDT-SWAP").is_none());
+    }
+
+    #[test]
+    fn partial_reference_observation_cannot_renew_an_unobserved_instrument() {
+        let doge = swap("DOGE-USDT-SWAP");
+        let mut btc = swap("BTC-USDT-SWAP");
+        btc.instrument_family = "BTC-USDT".to_owned();
+        btc.underlying = "BTC-USDT".to_owned();
+        btc.contract_value_currency = "BTC".to_owned();
+        let initial = "2026-09-27T00:00:00.000Z";
+        let observed = "2026-09-27T00:00:06.000Z";
+        let mut registry =
+            ReferenceRegistry::from_public(initial, vec![doge.clone(), btc.clone()]).unwrap();
+        let generation = registry.generation().clone();
+        assert!(!registry.apply_public_updates(observed, vec![doge]).unwrap());
+        assert_eq!(registry.generation(), &generation);
+        assert_eq!(registry.source_received_at(), initial);
+        assert_eq!(
+            registry
+                .instrument_rules("DOGE-USDT-SWAP")
+                .unwrap()
+                .source_received_at,
+            observed
+        );
+        assert_eq!(
+            registry
+                .instrument_rules("BTC-USDT-SWAP")
+                .unwrap()
+                .source_received_at,
+            initial
+        );
+        let invalid = "2026-09-27T00:00:07.000Z";
+        let mut broken = btc.clone();
+        broken.tick_size.clear();
+        assert!(
+            registry
+                .apply_public_updates(invalid, vec![btc, broken])
+                .is_err()
+        );
+        assert_eq!(
+            registry.instrument_source_received_at("BTC-USDT-SWAP"),
+            Some(initial)
+        );
+        assert_eq!(registry.generation(), &generation);
     }
 
     #[test]
@@ -713,7 +784,11 @@ mod tests {
                 .expect("preopen announcement update")
         );
         assert_eq!(registry.generation().as_str(), generation);
-        assert_eq!(registry.source_received_at(), "2026-10-07T00:01:00.000Z");
+        assert_eq!(registry.source_received_at(), "2026-10-07T00:00:00.000Z");
+        assert_eq!(
+            registry.instrument_source_received_at("DOGE-USDT-SWAP"),
+            Some("2026-10-07T00:00:00.000Z")
+        );
     }
 
     #[test]

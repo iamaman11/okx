@@ -1,8 +1,8 @@
 //! Finite raw venue inputs and fresh Native composition; no alternate ledger.
 use super::*;
 
-// Finite external market observations, causally delivered after each of the
-// two Execute inventory scans. No periodic publisher or source freshness bypass.
+// Raw market observations use a finite transcript or a scoped independent
+// source cadence. Both pass through the original WS parser and freshness gate.
 pub(super) struct ExecuteMarketBoundary {
     pub(crate) feed: Arc<RecordedAccountHttp>,
     pub(super) market:
@@ -51,10 +51,8 @@ impl ExecuteMarketBoundary {
     ) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
         assert!(!self.independent_market.swap(true, Ordering::SeqCst));
         self.independent_inventory_scans.store(0, Ordering::SeqCst);
-        self.market_updates_expected.store(
-            self.updates.load(Ordering::SeqCst) + 128,
-            Ordering::SeqCst,
-        );
+        self.market_updates_expected
+            .store(self.updates.load(Ordering::SeqCst) + 128, Ordering::SeqCst);
         self.publish_market_observation(Instant::now() + Duration::from_secs(3))
             .await;
         let source = self.clone();

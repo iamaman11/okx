@@ -785,16 +785,20 @@ impl TradeService {
             .await;
         if let Err(ref failure) = result {
             let observed_at = now() as u64;
-            let quality = self
-                .public_ws
-                .risk_quality_snapshot(
-                    instrument,
-                    observed_at,
-                    crate::config::QUOTE_MAX_AGE_MS,
-                    crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
-                )
-                .await;
-            if let Ok(quality) = quality {
+            // Diagnostics must not wait on a busy coordinator or spend
+            // any remaining admission deadline.
+            let shared = self.public_ws.state();
+            let quality = shared.try_read().ok().and_then(|state| {
+                state
+                    .risk_quality_snapshot(
+                        instrument,
+                        observed_at,
+                        crate::config::QUOTE_MAX_AGE_MS,
+                        crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+                    )
+                    .ok()
+            });
+            if let Some(quality) = quality {
                 tracing::warn!(
                     owner = "execution.market",
                     stage,
@@ -806,6 +810,7 @@ impl TradeService {
                     readiness = ?quality.quality,
                     connection_generation = quality.connection_generation,
                     reference_generation = %quality.reference_generation,
+                    reference_received_at = %quality.reference_source_received_at,
                     oldest_receive_ms = ?quality.oldest_required_receive_ms,
                     sequence_continuity = quality.sequence_continuity_proven,
                     book_seq = ?quality.order_book_seq_id,
