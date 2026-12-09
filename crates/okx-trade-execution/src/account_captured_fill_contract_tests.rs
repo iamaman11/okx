@@ -200,3 +200,83 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
         "0.01"
     );
 }
+
+#[test]
+fn native_external_spot_sale_is_cash_not_a_short_and_replay_preserves_source() {
+    let source = store_with_account("captured-spot");
+    let source_path = source.path.clone();
+    drop(source);
+    let source_db =
+        Connection::open_with_flags(source_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let mut db = Connection::open(path()).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.pragma_update(None, "synchronous", "FULL").unwrap();
+    db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    super::super::sql::unified_financial::importer::import_stopped_accounts_into_empty_finance(
+        &mut db,
+        "installation",
+        &[&source_db],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let fx = UsdConversionEvidence {
+        observed_at: 8,
+        source_digest: "spot-fixture-fx".into(),
+        usd_per_currency: std::collections::BTreeMap::from([("USDT".into(), Decimal::ONE)]),
+    };
+    let mut input = captured("spot-order", "spot-trade");
+    input.partition = "SPOT".into();
+    input.cursor.stream_partition = "SPOT".into();
+    let row = &mut input.rows[0];
+    row.instrument_type = "SPOT".into();
+    row.position_side.clear();
+    row.client_order_id.clear();
+    row.fill.instrument_id = "BTC-USDT".into();
+    row.fill.fill_id = "BTC-USDT:spot-trade:spot-order".into();
+    row.fill.side = "sell".into();
+    let apply = |input| {
+        dispatch(
+            &tx,
+            "installation",
+            UnifiedFinanceWrite::IngestCapturedFills {
+                account: "captured-spot".into(),
+                input,
+                conversion: fx.clone(),
+            },
+        )
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            apply(input.clone()).unwrap(),
+            UnifiedFinanceWriteReceipt::SourcePageIngested
+        ));
+    }
+    let mut changed = input.clone();
+    changed.rows[0].sub_type = "different-source".into();
+    assert!(matches!(
+        apply(changed),
+        Err(StoreError::Invalid("IMMUTABLE_SPOT_FILL_SOURCE_CONFLICT"))
+    ));
+    for _ in 0..2 {
+        dispatch(
+            &tx,
+            "installation",
+            UnifiedFinanceWrite::ProjectPendingFills {
+                account: "captured-spot".into(),
+                limit: 100,
+            },
+        )
+        .unwrap();
+    }
+    for (query, expected) in [
+        ("SELECT COUNT(*) FROM position_lots", 0),
+        ("SELECT COUNT(*) FROM fill_projection_pending", 0),
+        ("SELECT COUNT(*) FROM fills", 1),
+        ("SELECT COUNT(*) FROM operation_receipts WHERE kind='SPOT_FILL_SOURCE'", 1),
+        ("SELECT COUNT(*) FROM finance_entries WHERE component='FEE'", 1),
+    ] {
+        assert_eq!(tx.query_row::<i64, _, _>(query, [], |r| r.get(0)).unwrap(), expected);
+    }
+    tx.commit().unwrap();
+}

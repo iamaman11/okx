@@ -308,6 +308,13 @@ fn apply_original_unified_finance_inner(
             )?;
             if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
                 AccountStore::record_futures_fill_sources_sql(tx, installation, &account, &input)?;
+                AccountStore::record_spot_fill_sources_sql(
+                    tx,
+                    installation,
+                    &account,
+                    &input,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
             }
             Ok(receipt)
         }

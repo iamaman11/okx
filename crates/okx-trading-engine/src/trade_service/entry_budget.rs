@@ -761,15 +761,7 @@ pub(super) fn verified_known_entry_quote(
 /// Only selects a candidate address; the exact public instrument response
 /// must still prove SPOT, base asset and quote asset.
 pub(super) fn cash_pair_address(instrument: &str) -> bool {
-    instrument.split_once('-').is_some_and(|(base, quote)| {
-        base != quote
-            && [base, quote].iter().all(|asset| {
-                !asset.is_empty()
-                    && asset
-                        .bytes()
-                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            })
-    })
+    okx_trade_execution::finance::CashSpotPair::parse(instrument).is_some()
 }
 
 #[derive(Serialize)]
@@ -816,7 +808,12 @@ impl TradeService {
         if !control.access_enabled() {
             return Err("ACCOUNT_NEW_RISK_PAUSED".into());
         }
-        if !control.limits.allowed_instruments.iter().any(|id| id == instrument) {
+        if !control
+            .limits
+            .allowed_instruments
+            .iter()
+            .any(|id| id == instrument)
+        {
             return Err("INSTRUMENT_NOT_ALLOWED".into());
         }
         let Sizing::EntryBudgetUsd { entry_budget_usd } = sizing else {
@@ -829,14 +826,29 @@ impl TradeService {
         let ceiling = enforced_entry_ceiling(
             true,
             control.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
-            control.limits.max_entry_usd.as_deref().map(dec).transpose()?,
+            control
+                .limits
+                .max_entry_usd
+                .as_deref()
+                .map(dec)
+                .transpose()?,
             order.max_entry_usd.as_deref().map(dec).transpose()?,
         )?;
         let effective = ceiling.map_or(requested, |cap| cap.min(requested));
-        let market = self.public_ws.spot_quote_until(instrument, until).await.map_err(err)?;
+        let market = self
+            .public_ws
+            .spot_quote_until(instrument, until)
+            .await
+            .map_err(err)?;
         let spec = &market.reference.instrument;
-        let base = spec.base_currency.as_deref().ok_or("SPOT_BASE_CURRENCY_MISSING")?;
-        let currency = spec.quote_currency.as_deref().ok_or("SPOT_QUOTE_CURRENCY_MISSING")?;
+        let base = spec
+            .base_currency
+            .as_deref()
+            .ok_or("SPOT_BASE_CURRENCY_MISSING")?;
+        let currency = spec
+            .quote_currency
+            .as_deref()
+            .ok_or("SPOT_QUOTE_CURRENCY_MISSING")?;
         if spec.instrument_type != okx_observation::InstrumentType::Spot
             || spec.state != "live"
             || instrument != format!("{base}-{currency}")
@@ -845,10 +857,16 @@ impl TradeService {
         {
             return Err("SPOT_BUY_REFERENCE_INVALID".into());
         }
-        let reference_at = market.reference.acquired_at_ms.parse::<i64>().map_err(err)?;
+        let reference_at = market
+            .reference
+            .acquired_at_ms
+            .parse::<i64>()
+            .map_err(err)?;
         let rules = okx_observation::InstrumentRulesSnapshot {
             reference_generation: market.reference.reference_generation.clone(),
-            source_received_at: Timestamp::from_millisecond(reference_at).map_err(err)?.to_string(),
+            source_received_at: Timestamp::from_millisecond(reference_at)
+                .map_err(err)?
+                .to_string(),
             instrument: spec.clone(),
         };
         let funds = resource
@@ -860,26 +878,42 @@ impl TradeService {
             )
             .await
             .map_err(err)?;
-        let fees = resource.observer.fee_schedule_until(&rules, until).await.map_err(err)?;
+        let fees = resource
+            .observer
+            .fee_schedule_until(&rules, until)
+            .await
+            .map_err(err)?;
         let observed_at = now();
         let quote_at = market.acquired_at_ms.parse::<i64>().map_err(err)?;
-        let exchange_at = market.ticker.exchange_timestamp_ms.parse::<i64>().map_err(err)?;
+        let exchange_at = market
+            .ticker
+            .exchange_timestamp_ms
+            .parse::<i64>()
+            .map_err(err)?;
         let fresh = crate::config::evidence_fresh;
         if Instant::now() >= until
-            || !fresh(funds.observed_at_ms, observed_at, crate::config::ACCOUNT_MAX_AGE_MS)
+            || !fresh(
+                funds.observed_at_ms,
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+            )
             || !fresh(reference_at, observed_at, crate::config::ACCOUNT_MAX_AGE_MS)
-            || !fresh(quote_at, observed_at, crate::config::QUOTE_MAX_AGE_MS as i64)
-            || !fresh(exchange_at, observed_at, crate::config::QUOTE_MAX_AGE_MS as i64)
+            || !fresh(
+                quote_at,
+                observed_at,
+                crate::config::QUOTE_MAX_AGE_MS as i64,
+            )
+            || !fresh(
+                exchange_at,
+                observed_at,
+                crate::config::QUOTE_MAX_AGE_MS as i64,
+            )
             || funds.quote_currency != currency
         {
             return Err("SPOT_BUY_SOURCE_STALE_OR_SCOPE_MISMATCH".into());
         }
-        let fee_rate = verified_entry_fee_rate(
-            &fees,
-            instrument,
-            &rules.reference_generation,
-            observed_at,
-        )?;
+        let fee_rate =
+            verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, observed_at)?;
         let tick = dec(&spec.tick_size)?;
         let limit_price = plan::quantize_executable_price(
             dec(&market.ticker.best_ask)?,
@@ -1142,7 +1176,13 @@ mod tests {
     fn cash_preview_address_is_not_a_derivative_or_same_asset() {
         assert!(super::cash_pair_address("BTC-USDT"));
         assert!(super::cash_pair_address("ETH-EUR"));
-        for id in ["BTC-USDT-SWAP", "BTC-USDT-261225", "BTC-BTC", "BTC-", "-USDT"] {
+        for id in [
+            "BTC-USDT-SWAP",
+            "BTC-USDT-261225",
+            "BTC-BTC",
+            "BTC-",
+            "-USDT",
+        ] {
             assert!(!super::cash_pair_address(id));
         }
     }

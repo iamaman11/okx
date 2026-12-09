@@ -577,6 +577,20 @@ fn normalize_fill_identity(
         });
     }
 
+    // Cash SPOT has no derivative position side. Preserve the venue's
+    // empty field; a long/short label would contradict the product.
+    let position_side = if expected_type == "SPOT" {
+        if !matches!(row.position_side.as_str(), "" | "net") {
+            return Err(AccountLedgerError::ExecutionFillIdentityMismatch {
+                field: "posSide",
+                expected: "cash SPOT".to_owned(),
+                actual: row.position_side.clone(),
+            });
+        }
+        row.position_side.clone()
+    } else {
+        required("fills_history.posSide", &row.position_side)?.to_owned()
+    };
     Ok(ExchangeFillIdentity {
         instrument_type: row.instrument_type.clone(),
         instrument_id: instrument_id.to_owned(),
@@ -589,7 +603,7 @@ fn normalize_fill_identity(
             .transpose()?
             .map(|value| value.normalize().to_string()),
         side: required("fills_history.side", &row.side)?.to_owned(),
-        position_side: required("fills_history.posSide", &row.position_side)?.to_owned(),
+        position_side,
         fill_price: fill_price.normalize().to_string(),
         fill_size: fill_size.normalize().to_string(),
         fee,
@@ -990,6 +1004,31 @@ mod tests {
             pages: 1,
             complete: true,
         }
+    }
+
+    #[test]
+    fn spot_fill_history_retains_empty_position_side() {
+        let mut row = fill_history();
+        row.instrument_type = "SPOT".into();
+        row.instrument_id = "BTC-USDT".into();
+        row.position_side.clear();
+        row.side = "buy".into();
+        row.fee_currency = "BTC".into();
+        let evidence = normalize_execution_fill_history(
+            "SPOT",
+            "BTC-USDT",
+            "ord-1",
+            "okx-managed",
+            &bounded(vec![row.clone()]),
+        )
+        .unwrap();
+        assert_eq!(evidence.fills[0].position_side, "");
+        assert_eq!(evidence.fills[0].fee_currency.as_deref(), Some("BTC"));
+        row.position_side = "short".into();
+        assert!(normalize_fill_identity("SPOT", &row).is_err());
+        row.instrument_type = "SWAP".into();
+        row.position_side.clear();
+        assert!(normalize_fill_identity("SWAP", &row).is_err());
     }
 
     #[test]

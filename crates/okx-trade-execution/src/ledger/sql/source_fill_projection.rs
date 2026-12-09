@@ -98,6 +98,20 @@ impl AccountStore {
                 ..Default::default()
             });
         }
+        // A signed external cash execution changes balances, not a
+        // derivative position. Its fee was committed with the source page.
+        // Never create a fictitious short or charge that fee a second time.
+        if Self::verified_spot_fill_source_sql(db, scope, &fill)? {
+            if fill.intent_id.is_some() {
+                return Err(StoreError::Invalid("SPOT_MANAGED_LOT_PROJECTION_REQUIRED"));
+            }
+            return Ok(IngestPage {
+                projected_fill_ids: vec![fill.fill_id.clone()],
+                fills: vec![fill],
+                cursor,
+                ..Default::default()
+            });
+        }
         let instance: Option<String> = if let Some(id) = &fill.intent_id {
             db.query_row(match scope { None => "SELECT instance_id FROM decisions JOIN intents USING(decision_id) WHERE intent_id=?1", Some(_) => "SELECT d.instance_id FROM decisions d JOIN intents i ON i.installation_id=d.installation_id AND i.account_key=d.account_key AND i.decision_id=d.decision_id WHERE i.intent_id=?1 AND i.installation_id=?2 AND i.account_key=?3" },params_from_iter(values(vec![id.clone().into()])),|r|r.get(0))?
         } else {
