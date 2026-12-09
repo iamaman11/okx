@@ -1,7 +1,5 @@
 use jiff::Timestamp;
 use okx_api::account::SpotCashAccountConfig;
-use okx_trade_execution::risk::SpotBuyFeeCurrency;
-use rust_decimal::Decimal;
 use okx_api::{
     AccountApi, AccountConfig, AccountHistoryApi, AccountPositionRiskSnapshot, AssetApi, FeeRate,
     InstrumentType, LeverageInfo, MarginMode, OkxError, OkxRestClient,
@@ -14,6 +12,8 @@ use okx_observation::{
     TradingCapabilitiesError, TradingCapabilitiesInput, TradingCapabilitiesSnapshot,
     normalize_execution_fill_history,
 };
+use okx_trade_execution::risk::SpotBuyFeeCurrency;
+use rust_decimal::Decimal;
 use std::{
     future::Future,
     sync::Arc,
@@ -259,9 +259,17 @@ impl AccountBootstrapper {
                 Timestamp::now().as_millisecond(),
                 crate::config::ACCOUNT_MAX_AGE_MS,
             ) {
-                return Err(AccountBootstrapError::SpotCashSource("SPOT_CASH_SOURCE_STALE"));
+                return Err(AccountBootstrapError::SpotCashSource(
+                    "SPOT_CASH_SOURCE_STALE",
+                ));
             }
-            normalize_spot_cash_funds(config, balance, expected_uid, quote_currency, observed_at_ms)
+            normalize_spot_cash_funds(
+                config,
+                balance,
+                expected_uid,
+                quote_currency,
+                observed_at_ms,
+            )
         })
         .await
         .map_err(|_| AccountBootstrapError::SourceDeadline)?
@@ -715,9 +723,7 @@ fn normalize_spot_cash_funds(
     use AccountBootstrapError::SpotCashSource;
     let account = config.account;
     strict_read_only_permissions(&account.perm)?;
-    if account.uid.is_empty()
-        || okx_api::account_uid_fingerprint(&account.uid) != expected_uid
-    {
+    if account.uid.is_empty() || okx_api::account_uid_fingerprint(&account.uid) != expected_uid {
         return Err(SpotCashSource("SPOT_CASH_ACCOUNT_IDENTITY_MISMATCH"));
     }
     if account.account_level != "1"

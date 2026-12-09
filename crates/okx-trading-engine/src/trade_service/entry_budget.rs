@@ -782,7 +782,11 @@ impl TradeService {
             .quote_currency
             .as_deref()
             .ok_or("SPOT_BUY_QUOTE_CURRENCY_MISSING")?;
-        let resource = self.accounts.resolve(account).await.ok_or("ACCOUNT_NOT_FOUND")?;
+        let resource = self
+            .accounts
+            .resolve(account)
+            .await
+            .ok_or("ACCOUNT_NOT_FOUND")?;
         let funds = resource
             .observer
             .spot_cash_funds_until(
@@ -829,12 +833,14 @@ impl TradeService {
             tick_size: dec(&spec.tick_size)?,
             lot_size: dec(&spec.lot_size)?,
             min_base: dec(&spec.min_size)?,
-            max_base: dec(spec.max_limit_size.as_deref().ok_or("SPOT_BUY_MAX_SIZE_MISSING")?)?,
-            max_notional_usd: dec(
-                spec.max_limit_amount
-                    .as_deref()
-                    .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?,
-            )?,
+            max_base: dec(spec
+                .max_limit_size
+                .as_deref()
+                .ok_or("SPOT_BUY_MAX_SIZE_MISSING")?)?,
+            max_notional_usd: dec(spec
+                .max_limit_amount
+                .as_deref()
+                .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?)?,
             usd_per_quote,
             fee_rate,
             fee_currency: funds.fee_currency,
