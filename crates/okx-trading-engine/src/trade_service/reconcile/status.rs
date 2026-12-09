@@ -705,8 +705,7 @@ impl TradeService {
                         &intent.intent_id,
                         &lots,
                     )
-                })
-            {
+                }) {
                 Ok(quantity) if quantity > Decimal::ZERO => (Some(exact(quantity)), None),
                 Ok(_) => (None, Some("SPOT_OWNED_LOTS_PENDING".into())),
                 Err(error) => (None, Some(err(error))),

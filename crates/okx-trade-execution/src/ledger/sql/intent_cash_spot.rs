@@ -475,6 +475,57 @@ impl AccountStore {
         })
     }
 
+    /// The fixed purchase must still fit signed funds AFTER HELD. Reuse
+    /// the original source/rules/peer checks under the joint writer lock.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Bind the exact reservation and fresh cash observation."
+    )]
+    pub(crate) fn verify_cash_post_sources_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent_id: &str,
+        plan_hash: &str,
+        held_at: i64,
+        now: i64,
+        current: &crate::risk::CashSpotBuyInput,
+        sources: &CashSpotPlanSources,
+    ) -> StoreResult<()> {
+        let header = Self::find_intent_header_sql(db, Some(scope), "intent_id", intent_id)?
+            .ok_or(StoreError::Invalid("SPOT_POST_INTENT_MISSING"))?;
+        let plan = Self::cash_spot_plan_sql(db, scope, &header)?
+            .ok_or(StoreError::Invalid("SPOT_POST_PLAN_REQUIRED"))?;
+        if header.state != IntentState::Reserved
+            || header.plan_hash != plan_hash
+            || header.deadline <= now
+            || held_at <= 0
+            || sources.funds_received_at_ms <= held_at
+            || sources.quote_received_at_ms <= held_at
+        {
+            return Err(StoreError::Invalid("SPOT_POST_HELD_SOURCE_UNPROVEN"));
+        }
+        verify_cash_reserve_sources(&plan.sources, sources, now)?;
+        let peers = Self::cash_spot_peer_debits_sql(
+            db,
+            scope,
+            plan.purchase.quote_currency(),
+            sources.funds_received_at_ms,
+            now,
+            Some(intent_id),
+        )?;
+        let estimate = plan.purchase.reservation_estimate(
+            current,
+            peers.pending_quote_debit,
+            plan.stop_price,
+            plan.max_slippage_bps,
+            plan.effective_entry_cap_usd,
+        )?;
+        if estimate.planned_loss_usd != plan.planned_loss_usd {
+            return Err(StoreError::Invalid("SPOT_POST_RESERVED_LOSS_CHANGED"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_cash_spot_intent_sql(
         db: &Connection,
         scope: (&str, &str),

@@ -481,6 +481,29 @@ impl UnifiedFinanceHandle {
         )
         .await
     }
+    /// Cash uses the same BEGIN_POST and capability construction. A
+    /// second, post-HELD signed observation is mandatory for a cash buy.
+    pub async fn begin_cash_spot_post_reported(
+        &self,
+        deadline: std::time::Instant,
+        campaign: String,
+        request: NativePostRequest,
+        current: crate::risk::CashSpotBuyInput,
+        sources: crate::CashSpotPlanSources,
+    ) -> StoreResult<NativePostDecision> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            begin_post_with_cash_observation(
+                db,
+                installation,
+                campaign,
+                request,
+                Some((current, sources)),
+            )
+        })
+        .await
+    }
+
     pub async fn begin_post_reported(
         &self,
         campaign: String,
@@ -502,6 +525,16 @@ pub(super) fn begin_post_reported_on_connection(
     campaign: String,
     request: NativePostRequest,
 ) -> StoreResult<NativePostDecision> {
+    begin_post_with_cash_observation(db, installation, campaign, request, None)
+}
+
+fn begin_post_with_cash_observation(
+    db: &mut rusqlite::Connection,
+    installation: String,
+    campaign: String,
+    mut request: NativePostRequest,
+    cash: Option<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
+) -> StoreResult<NativePostDecision> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     require_verified_live_finance_authority(&tx, &installation)?;
     let now = super::opening_ingress::owner_now_ms()?;
@@ -518,6 +551,51 @@ pub(super) fn begin_post_reported_on_connection(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
+    // Only a still-HELD cash reservation can mint a first claim.
+    // Previously posted/released reservations keep the original CAS denial.
+    let cash_held: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT e.account_key,e.intent_id,e.held_at_ms FROM risk_entries e
+             JOIN intent_plans p ON p.installation_id=e.installation_id
+              AND p.account_key=e.account_key AND p.intent_id=e.intent_id
+             WHERE e.installation_id=?1 AND e.campaign_id=?2
+               AND e.reservation_key=?3 AND e.state='HELD' AND p.product='spot'",
+            rusqlite::params![installation, campaign, request.reservation_key.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((account, intent, held_at)) = cash_held {
+        let (current, sources) = cash
+            .as_ref()
+            .ok_or(StoreError::Invalid("SPOT_POST_HELD_OBSERVATION_REQUIRED"))?;
+        AccountStore::verify_cash_post_sources_sql(
+            &tx,
+            (&installation, &account),
+            &intent,
+            &request.plan_sha256,
+            held_at,
+            now,
+            current,
+            sources,
+        )?;
+        use sha2::{Digest, Sha256};
+        let evidence = serde_json::to_vec(&(
+            "okx.cash-post-observation/v1",
+            &installation,
+            &account,
+            &intent,
+            &request.plan_sha256,
+            request.reservation_key.as_str(),
+            held_at,
+            &request.source_proof_digest,
+            current,
+            sources,
+        ))
+        .map_err(|_| StoreError::Invalid("SPOT_POST_SOURCE_ENCODING"))?;
+        request.source_proof_digest = format!("{:x}", Sha256::digest(evidence));
+    } else if cash.is_some() {
+        return Err(StoreError::Invalid("SPOT_POST_HELD_RESERVATION_REQUIRED"));
+    }
     match subject {
         Some((account, intent_id, strategy)) if strategy != "manual" => {
             let scope = (&*installation, &*account);

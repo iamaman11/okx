@@ -1064,7 +1064,7 @@ async fn cash_native_lifecycle(post_order: bool) {
     assert_eq!(receipt.plan_hash, prepared.plan_hash);
     assert_eq!(receipt.requested_loss_usd, prepared.plan.planned_loss_usd);
     let replay = owner
-        .reserve_cash_spot_reported(deadline(), campaign(), request, reported)
+        .reserve_cash_spot_reported(deadline(), campaign(), request.clone(), reported)
         .await
         .unwrap();
     assert!(matches!(
@@ -1093,8 +1093,57 @@ async fn cash_native_lifecycle(post_order: bool) {
             super::AdmissionReservationKey::new(receipt.reservation_key.clone()).unwrap();
         post.plan_sha256 = prepared.plan_hash.clone();
         post.causal.reserve_anchor = receipt.reservation_key;
+        let held = owner.campaign_summary(campaign()).await.unwrap();
+        assert!(matches!(
+            owner.begin_post_reported(campaign(), post.clone()).await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_OBSERVATION_REQUIRED"))
+        ));
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    request.current.clone(),
+                    request.sources.clone(),
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_SOURCE_UNPROVEN"))
+        ));
+        let at = post.census.generated_at_ms.raw_millis();
+        let fresh = crate::CashSpotPlanSources {
+            reference_received_at_ms: at,
+            quote_received_at_ms: at,
+            quote_exchange_at_ms: at,
+            funds_received_at_ms: at,
+            fee_received_at_ms: at,
+            fee_exchange_at_ms: at,
+            observed_at_ms: at,
+            ..request.sources.clone()
+        };
+        let mut insufficient = request.current.clone();
+        insufficient.available_quote = Decimal::ZERO;
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    insufficient,
+                    fresh.clone(),
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"))
+        ));
+        assert_eq!(owner.campaign_summary(campaign()).await.unwrap(), held);
         let NativePostDecision::Authorized { claim, .. } = owner
-            .begin_post_reported(campaign(), post.clone())
+            .begin_cash_spot_post_reported(
+                deadline(),
+                campaign(),
+                post.clone(),
+                request.current.clone(),
+                fresh.clone(),
+            )
             .await
             .unwrap()
         else {
@@ -1112,6 +1161,18 @@ async fn cash_native_lifecycle(post_order: bool) {
                 sends.fetch_add(1, Ordering::SeqCst);
             })
             .await;
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    request.current,
+                    fresh,
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_RESERVATION_REQUIRED"))
+        ));
         assert_no_second_send(&owner, post, &sends).await;
         assert_eq!(sends.load(Ordering::SeqCst), 1);
         // Original signed-order observation owner: a full recorded fill
