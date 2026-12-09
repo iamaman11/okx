@@ -91,6 +91,115 @@ pub fn cash_spot_fill_effect(fill: &Fill) -> StoreResult<CashSpotFillEffect> {
     })
 }
 
+/// Read the remaining native base units from the existing managed lots.
+/// This is local inventory, not a signed venue balance or a sell permit.
+pub fn cash_spot_owned_base(
+    instrument: &str,
+    intent_id: &str,
+    lots: &[crate::StoredLot],
+) -> StoreResult<Decimal> {
+    if CashSpotPair::parse(instrument).is_none() || intent_id.is_empty() {
+        return Err(StoreError::Invalid("SPOT_OWNED_INVENTORY_ADDRESS_INVALID"));
+    }
+    let mut total = Decimal::ZERO;
+    let mut seen = std::collections::BTreeSet::new();
+    for lot in lots
+        .iter()
+        .filter(|lot| lot.intent_id.as_deref() == Some(intent_id))
+    {
+        if lot.instrument_id != instrument
+            || lot.side != "long"
+            || lot.remaining_qty < Decimal::ZERO
+            || lot.fill_id.as_ref().is_none_or(String::is_empty)
+            || lot.cost <= Decimal::ZERO
+            || !seen.insert(lot.lot_id.as_str())
+        {
+            return Err(StoreError::Invalid("SPOT_OWNED_INVENTORY_INVALID"));
+        }
+        total = exact_decimal::add(total, lot.remaining_qty)
+            .ok_or(StoreError::Invalid("SPOT_OWNED_INVENTORY_PRECISION"))?;
+    }
+    Ok(total)
+}
+
+/// All quantities are base units. The requested amount is a ceiling on
+/// the TOTAL asset debit, including a possible fee in base. Peer debits
+/// refer to other outstanding local sales, not already debited balances.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashSpotSellInput {
+    pub requested_base_debit: Decimal,
+    pub owned_base: Decimal,
+    pub available_base: Decimal,
+    pub peer_base_debit: Decimal,
+    pub lot_size: Decimal,
+    pub min_base: Decimal,
+    pub max_base: Decimal,
+    pub fee_rate: Decimal,
+    pub fee_in_base: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CashSpotSellQuote {
+    pub order_base: Decimal,
+    pub upper_base_fee: Decimal,
+    pub upper_base_debit: Decimal,
+    pub modeled_owned_remainder: Decimal,
+}
+
+/// Bounded sale quantity. No borrowing, short position, automatic dust
+/// top-up, or permission to submit. Recheck sources at actual admission.
+pub fn cash_spot_sell_quantity(input: &CashSpotSellInput) -> StoreResult<CashSpotSellQuote> {
+    if input.requested_base_debit <= Decimal::ZERO
+        || input.owned_base <= Decimal::ZERO
+        || input.available_base < Decimal::ZERO
+        || input.peer_base_debit < Decimal::ZERO
+        || input.peer_base_debit > input.available_base
+        || input.lot_size <= Decimal::ZERO
+        || input.min_base <= Decimal::ZERO
+        || input.max_base < input.min_base
+        || input.fee_rate < Decimal::ZERO
+        || input.fee_rate >= Decimal::ONE
+    {
+        return Err(StoreError::Invalid("SPOT_SELL_SOURCE_INVALID"));
+    }
+    let range = || StoreError::Invalid("SPOT_SELL_ARITHMETIC_RANGE");
+    let available =
+        exact_decimal::sub(input.available_base, input.peer_base_debit).ok_or_else(range)?;
+    let cap = input
+        .requested_base_debit
+        .min(input.owned_base)
+        .min(available);
+    let fee_rate = if input.fee_in_base {
+        input.fee_rate
+    } else {
+        Decimal::ZERO
+    };
+    let multiplier = exact_decimal::add(Decimal::ONE, fee_rate).ok_or_else(range)?;
+    let quantity_cap = cap
+        .checked_div(multiplier)
+        .ok_or_else(range)?
+        .min(input.max_base);
+    let steps = quantity_cap
+        .checked_div(input.lot_size)
+        .ok_or_else(range)?
+        .floor();
+    let quantity = exact_decimal::mul(steps, input.lot_size).ok_or_else(range)?;
+    if quantity < input.min_base || quantity <= Decimal::ZERO {
+        return Err(StoreError::Invalid("SPOT_SELL_BELOW_MINIMUM"));
+    }
+    let fee = exact_decimal::mul(quantity, fee_rate).ok_or_else(range)?;
+    let debit = exact_decimal::add(quantity, fee).ok_or_else(range)?;
+    if quantity > input.max_base || debit > cap {
+        return Err(StoreError::Invalid("SPOT_SELL_ROUNDING_EXCEEDS_OWN_FUNDS"));
+    }
+    Ok(CashSpotSellQuote {
+        order_base: quantity,
+        upper_base_fee: fee,
+        upper_base_debit: debit,
+        modeled_owned_remainder: exact_decimal::sub(input.owned_base, debit).ok_or_else(range)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +239,77 @@ mod tests {
         let base_sale = cash_spot_fill_effect(&fill("sell", "BTC", base_fee)).unwrap();
         assert_eq!(base_sale.base_delta, Decimal::new(-1001, 3));
         assert_eq!(base_sale.quote_delta, Decimal::from(100));
+    }
+
+    #[test]
+    fn cash_sale_uses_only_owned_available_base_and_reserves_base_fee() {
+        let mut input = CashSpotSellInput {
+            requested_base_debit: Decimal::ONE,
+            owned_base: Decimal::new(999, 3),
+            available_base: Decimal::from(2),
+            peer_base_debit: Decimal::ZERO,
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::from(10),
+            fee_rate: Decimal::new(1, 3),
+            fee_in_base: false,
+        };
+        let quote = cash_spot_sell_quantity(&input).unwrap();
+        assert_eq!(quote.order_base, Decimal::new(99, 2));
+        assert_eq!(quote.modeled_owned_remainder, Decimal::new(9, 3));
+        input.fee_in_base = true;
+        let quote = cash_spot_sell_quantity(&input).unwrap();
+        assert_eq!(quote.upper_base_fee, Decimal::new(99, 5));
+        assert_eq!(quote.upper_base_debit, Decimal::new(99099, 5));
+        assert_eq!(quote.modeled_owned_remainder, Decimal::new(801, 5));
+        input.available_base = Decimal::new(5, 1);
+        input.peer_base_debit = Decimal::new(2, 1);
+        let quote = cash_spot_sell_quantity(&input).unwrap();
+        assert_eq!(quote.order_base, Decimal::new(29, 2));
+        input.requested_base_debit = Decimal::new(1, 3);
+        assert!(matches!(
+            cash_spot_sell_quantity(&input),
+            Err(StoreError::Invalid("SPOT_SELL_BELOW_MINIMUM"))
+        ));
+        input.requested_base_debit = Decimal::ONE;
+        input.peer_base_debit = Decimal::ONE;
+        assert!(cash_spot_sell_quantity(&input).is_err());
+    }
+
+    #[test]
+    fn cash_owned_inventory_excludes_unrelated_lots() {
+        let lot = crate::StoredLot {
+            lot_id: "lot1".into(),
+            instance_id: None,
+            intent_id: Some("buy1".into()),
+            fill_id: Some("fill1".into()),
+            instrument_id: "BTC-USDT".into(),
+            side: "long".into(),
+            remaining_qty: Decimal::new(999, 3),
+            cost: Decimal::from(100),
+            opened_at: 1,
+        };
+        let other = crate::StoredLot {
+            intent_id: Some("buy2".into()),
+            lot_id: "lot2".into(),
+            ..lot.clone()
+        };
+        assert_eq!(
+            cash_spot_owned_base("BTC-USDT", "buy1", &[lot.clone(), other]).unwrap(),
+            lot.remaining_qty
+        );
+        assert!(cash_spot_owned_base("BTC-USDT", "buy1", &[lot.clone(), lot.clone()]).is_err());
+        assert!(
+            cash_spot_owned_base(
+                "BTC-USDT",
+                "buy1",
+                &[crate::StoredLot {
+                    side: "short".into(),
+                    ..lot
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[test]

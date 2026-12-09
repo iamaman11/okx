@@ -275,6 +275,8 @@ pub(in crate::trade_service) struct CashSpotStatus {
     central_release: CentralRelease,
     financial_complete: bool,
     remaining_exposure: &'static str,
+    local_owned_base: Option<String>,
+    local_inventory_reason: Option<String>,
     reason_code: &'static str,
 }
 
@@ -681,6 +683,37 @@ impl TradeService {
         };
         let financial_complete =
             financial_complete || (zero_fill_proven && central_release.is_settled());
+        // Expose only what the original lot projector has actually recorded.
+        // A positive order fill is not itself a verified available balance.
+        let (local_owned_base, local_inventory_reason) = if zero_fill_proven && financial_complete {
+            (Some("0".into()), None)
+        } else if order_verified
+            && matches!(
+                incremental_entry,
+                IncrementalEntrySettlement::VerifiedOrNoChange
+            )
+            && !zero_fill_proven
+        {
+            match r
+                .execution
+                .store
+                .active_lots(deadline(), intent.instrument_id.clone())
+                .await
+                .and_then(|lots| {
+                    okx_trade_execution::finance::cash_spot_owned_base(
+                        &intent.instrument_id,
+                        &intent.intent_id,
+                        &lots,
+                    )
+                })
+            {
+                Ok(quantity) if quantity > Decimal::ZERO => (Some(exact(quantity)), None),
+                Ok(_) => (None, Some("SPOT_OWNED_LOTS_PENDING".into())),
+                Err(error) => (None, Some(err(error))),
+            }
+        } else {
+            (None, None)
+        };
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {
@@ -739,9 +772,13 @@ impl TradeService {
                     financial_complete,
                     remaining_exposure: if zero_fill_proven && financial_complete {
                         "zero"
+                    } else if local_owned_base.is_some() {
+                        "local_owned_unverified_at_venue"
                     } else {
                         "not_evaluated"
                     },
+                    local_owned_base,
+                    local_inventory_reason,
                     reason_code: reason,
                 },
                 StatusQuality {

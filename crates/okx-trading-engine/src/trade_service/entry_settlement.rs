@@ -334,15 +334,41 @@ async fn settle_inner<P>(
                 )
                 .await
                 .map_err(store_failure)?;
-            return if recorded.is_some_and(|w| w.kind == "ENTRY_SETTLEMENT_PROVEN") {
-                Ok(EntrySettlementOutcome::AlreadyConfirmed)
-            } else {
-                Err(failure(
+            if !recorded.is_some_and(|w| w.kind == "ENTRY_SETTLEMENT_PROVEN") {
+                return Err(failure(
                     Stage::Settlement,
                     Kind::Failed,
                     "RELEASED_ENTRY_TERMINAL_SOURCE_MISSING".into(),
-                ))
-            };
+                ));
+            }
+            if cash_zero_fill {
+                // A released zero-fill proof must still match today's
+                // original sources. Never hide a later contradictory fill
+                // or bill behind the previous release acknowledgement.
+                let proof = store
+                    .bind_terminal_entry_settlement(
+                        sql_deadline(),
+                        i.intent_id.clone(),
+                        venue_at,
+                        filled,
+                        through,
+                    )
+                    .await
+                    .map_err(store_failure)?;
+                if proof.reservation_key != receipt.reservation_key
+                    || proof.plan_hash != i.plan_hash
+                    || proof.venue_order_id != venue.order_id
+                    || proof.venue_filled_quantity != Decimal::ZERO
+                    || proof.cumulative_entry_usd != Decimal::ZERO
+                {
+                    return Err(failure(
+                        Stage::Identity,
+                        Kind::Conflict,
+                        "SPOT_ZERO_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+                    ));
+                }
+            }
+            return Ok(EntrySettlementOutcome::AlreadyConfirmed);
         }
         if !i.state.terminal() {
             return Err(failure(

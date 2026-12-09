@@ -321,7 +321,9 @@ impl AccountStore {
                         let receipt = reservation
                             .as_ref()
                             .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
-                        Some(Self::cash_zero_release_proof_sql(db, scope, &intent, receipt)?)
+                        Some(Self::cash_zero_release_proof_sql(
+                            db, scope, &intent, receipt,
+                        )?)
                     } else {
                         None
                     };

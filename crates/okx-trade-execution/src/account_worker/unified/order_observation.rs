@@ -30,8 +30,13 @@ impl UnifiedFinanceHandle {
                 super::opening_ingress::owner_now_ms()?,
             )?;
             if changed {
-                crate::risk::reconcile_outcome_unified_native(&tx, &installation, &account, &intent)
-                    .map_err(StoreError::Invalid)?;
+                crate::risk::reconcile_outcome_unified_native(
+                    &tx,
+                    &installation,
+                    &account,
+                    &intent,
+                )
+                .map_err(StoreError::Invalid)?;
             }
             tx.commit().map_err(|_| {
                 StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")

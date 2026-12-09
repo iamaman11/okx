@@ -1022,9 +1022,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         );
         // A terminal zero-fill proof alone must not authorize the release census.
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, None).is_err());
-        assert!(
-            AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-intent")).is_err()
-        );
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-intent")).is_err());
         // The recorded fixture above explicitly stages POST evidence. Bring
         // the campaign sequence to that staged claim, then use the real
         // outcome, settlement and terminal release transactions.
