@@ -180,7 +180,8 @@ impl UnifiedFinanceHandle {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-            let result = AccountStore::pending_futures_delivery_sql(&tx, (&installation, &account))?;
+            let result =
+                AccountStore::pending_futures_delivery_sql(&tx, (&installation, &account))?;
             tx.commit()?;
             Ok(result)
         })

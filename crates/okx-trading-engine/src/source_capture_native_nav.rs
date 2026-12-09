@@ -54,7 +54,9 @@ pub(super) async fn reconcile(
                     .map_err(|_| StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))?;
                 // This point describes account money only. Strategy NAV
                 // remains incomplete until all pending projections finish.
-                owner.project_account_nav(account.into(), input.clone()).await?;
+                owner
+                    .project_account_nav(account.into(), input.clone())
+                    .await?;
                 account_nav_committed = true;
                 let evidence = StrategyValuationEvidence {
                     account_key: account.into(),
@@ -222,7 +224,12 @@ fn lifecycle_event_at(
     let date = Timestamp::from_millisecond(at)
         .map_err(|_| invalid())?
         .to_zoned_datetime(TimeZone::UTC);
-    let date_suffix = format!("{:02}{:02}{:02}", date.year() % 100, date.month(), date.day());
+    let date_suffix = format!(
+        "{:02}{:02}{:02}",
+        date.year() % 100,
+        date.month(),
+        date.day()
+    );
     if !expiry.bytes().all(|b| b.is_ascii_digit())
         || (kind == FuturesEventPriceKind::Delivery && date_suffix != expiry)
         || (kind == FuturesEventPriceKind::DailySettlement && date_suffix.as_str() >= expiry)
@@ -240,7 +247,8 @@ async fn reconcile_pending_delivery(
     evidence: StrategyValuationEvidence,
 ) -> StoreResult<usize> {
     use okx_trade_execution::{
-        FuturesEventPriceKind, FuturesEventPriceSource, FuturesLifecycleAddress, FuturesSourceRegion,
+        FuturesEventPriceKind, FuturesEventPriceSource, FuturesLifecycleAddress,
+        FuturesSourceRegion,
     };
     let (owner, account) = execution.store.scope();
     let source = owner
@@ -314,8 +322,7 @@ async fn reconcile_pending_delivery(
         });
     }
     let current = private_ws.status().await;
-    if !current.logged_in || i64::try_from(current.connection_generation).ok() != Some(generation)
-    {
+    if !current.logged_in || i64::try_from(current.connection_generation).ok() != Some(generation) {
         return Err(StoreError::Invalid("SOURCE_GENERATION_CHANGED"));
     }
     if Instant::now() >= until {
