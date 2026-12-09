@@ -7,7 +7,7 @@ use crate::accounts::AccountResources;
 use jiff::Timestamp;
 use okx_ipc_contracts::{
     account_governance::AccountControl,
-    trading::{OrderConstraints, Sizing},
+    trading::{OrderConstraints, Protection, Sizing},
 };
 use okx_trade_execution::risk::{CashSpotBuyPlan, CashSpotOrderType};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -54,6 +54,7 @@ enum PreviewStage {
     Fee,
     Freshness,
     Sizing,
+    Protection,
 }
 
 struct PreviewTrace {
@@ -143,6 +144,9 @@ pub(super) struct CashSpotPreview {
     reference_generation: String,
     fee_generation: String,
     source_ages: SourceAges,
+    reservation_estimate: okx_trade_execution::risk::CashSpotReservationEstimate,
+    native_risk_currency: &'static str,
+    local_peer_holds: &'static str,
     admission: &'static str,
     ready_for_post: bool,
     side_effects: &'static str,
@@ -162,6 +166,7 @@ impl TradeService {
         instrument: &str,
         sizing: &Sizing,
         order: &OrderConstraints,
+        protection: Option<&Protection>,
         until: Instant,
     ) -> Result<CashSpotPreview, String> {
         let mut trace = PreviewTrace::new();
@@ -173,6 +178,7 @@ impl TradeService {
                 instrument,
                 sizing,
                 order,
+                protection,
                 until,
                 &mut trace,
             )
@@ -190,6 +196,7 @@ impl TradeService {
         instrument: &str,
         sizing: &Sizing,
         order: &OrderConstraints,
+        protection: Option<&Protection>,
         until: Instant,
         trace: &mut PreviewTrace,
     ) -> Result<CashSpotPreview, String> {
@@ -369,6 +376,24 @@ impl TradeService {
         if plan.modeled_total_cost_usd() > effective {
             return Err("SPOT_BUY_ROUNDING_EXCEEDS_LIMIT".into());
         }
+        trace.advance(PreviewStage::Protection);
+        let stop = match protection {
+            Some(Protection::Price { stop_price }) => dec(stop_price)?,
+            Some(Protection::Distance { stop_distance_bps }) => {
+                let fraction = Decimal::new(i64::from(*stop_distance_bps), 4);
+                limit_price
+                    .checked_mul(Decimal::ONE - fraction)
+                    .ok_or("SPOT_PROTECTION_PRICE_RANGE")?
+            }
+            None => return Err("SPOT_PROTECTION_REQUIRED".into()),
+        };
+        let stop = stop
+            .checked_div(tick)
+            .and_then(|v| v.floor().checked_mul(tick))
+            .ok_or("SPOT_PROTECTION_PRICE_RANGE")?;
+        let reservation_estimate = plan
+            .initial_reservation_estimate(stop, terms.max_slippage_bps, effective)
+            .map_err(err)?;
         Ok(CashSpotPreview {
             calculation_digest: plan.calculation_digest().map_err(err)?,
             plan,
@@ -385,10 +410,17 @@ impl TradeService {
             reference_generation: rules.reference_generation,
             fee_generation: fees.fee_generation,
             source_ages,
+            reservation_estimate,
+            native_risk_currency: if currency == "USDT" {
+                "USDT"
+            } else {
+                "usdt_conversion_required"
+            },
+            local_peer_holds: "not_evaluated",
             admission: "preview_only",
             ready_for_post: false,
             side_effects: "none",
-            protection_state: "not_evaluated",
+            protection_state: "modeled_not_verified",
             liquidity_state: "top_of_book_only",
         })
     }

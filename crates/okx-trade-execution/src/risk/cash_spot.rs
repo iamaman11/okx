@@ -71,6 +71,19 @@ pub struct CashSpotBuyQuote {
     pub modeled_total_cost_usd: Decimal,
 }
 
+/// Source-rechecked cash amounts before the original RiskBook reserve.
+/// Observed conversion is not a future FX guarantee, and modeled stop loss
+/// is not a guaranteed maximum loss. No reservation is granted here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CashSpotReservationEstimate {
+    pub quote_debit: Decimal,
+    pub own_quote_after_peer_holds: Decimal,
+    pub entry_upper_usd: Decimal,
+    pub planned_loss_usd: Decimal,
+    pub stop_price: Decimal,
+    pub max_slippage_bps: u32,
+}
+
 /// Complete calculation witness; only the checked public wrapper can be
 /// constructed. This record never conveys authenticated source authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +163,128 @@ impl CashSpotBuyPlan {
 
     pub fn estimate(&self) -> &CashSpotBuyQuote {
         &self.0.estimate
+    }
+
+    /// Recheck the same fixed order, never resize an immutable intent.
+    /// The caller obtains current inputs from the signed account/fee and
+    /// exact instrument sources. Peer debit is supplied by the existing
+    /// financial owner when performing a real reservation.
+    pub fn reservation_estimate(
+        &self,
+        current: &CashSpotBuyInput,
+        peer_debit_quote: Decimal,
+        stop_price: Decimal,
+        max_slippage_bps: u32,
+        effective_entry_cap_usd: Decimal,
+    ) -> StoreResult<CashSpotReservationEstimate> {
+        let original = &self.0.calculation_input;
+        let quote = &self.0.estimate;
+        if current.limit_price != original.limit_price
+            || current.tick_size != original.tick_size
+            || current.lot_size != original.lot_size
+            || current.min_base != original.min_base
+            || current.max_base != original.max_base
+            || current.max_notional_usd != original.max_notional_usd
+        {
+            return Err(StoreError::Invalid("SPOT_RESERVE_INSTRUMENT_RULES_CHANGED"));
+        }
+        if current.fee_currency != original.fee_currency || current.fee_rate != original.fee_rate {
+            return Err(StoreError::Invalid("SPOT_RESERVE_FEE_CHANGED"));
+        }
+        if current.usd_per_quote != original.usd_per_quote {
+            return Err(StoreError::Invalid("SPOT_RESERVE_VALUATION_CHANGED"));
+        }
+        if current.available_quote < Decimal::ZERO
+            || peer_debit_quote < Decimal::ZERO
+            || peer_debit_quote > current.available_quote
+        {
+            return Err(StoreError::Invalid("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"));
+        }
+        let range = || StoreError::Invalid("SPOT_RESERVE_ARITHMETIC_RANGE");
+        let money = |v: Decimal| RiskAmount::parse(&v.normalize().to_string()).map_err(|_| range());
+        let sub = |a: &RiskAmount, b: &RiskAmount| a.checked_sub(b).map_err(|_| range());
+        let add = |a: &RiskAmount, b: &RiskAmount| a.checked_add(b).map_err(|_| range());
+        let mul = |a: &RiskAmount, b: &RiskAmount| a.checked_mul_ceil(b).map_err(|_| range());
+        let decimal = |v: RiskAmount| {
+            Decimal::from_str_exact(&v.canonical().map_err(|_| range())?).map_err(|_| range())
+        };
+        let available = decimal(sub(
+            &money(current.available_quote)?,
+            &money(peer_debit_quote)?,
+        )?)?;
+        if quote.modeled_quote_debit > available {
+            return Err(StoreError::Invalid("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"));
+        }
+        if quote.modeled_total_cost_quote > current.quote_budget
+            || quote.modeled_total_cost_usd > effective_entry_cap_usd
+        {
+            return Err(StoreError::Invalid("SPOT_RESERVE_ENTRY_CAP_EXCEEDED"));
+        }
+        if stop_price <= Decimal::ZERO
+            || stop_price >= original.limit_price
+            || stop_price % original.tick_size != Decimal::ZERO
+            || max_slippage_bps > 10_000
+        {
+            return Err(StoreError::Invalid("SPOT_PROTECTION_INVALID"));
+        }
+        // Existing modeled stop-loss components: distance, two fee legs,
+        // slippage and 10bps gap reserve. Cash uses gross BASE units.
+        let price = money(original.limit_price)?;
+        let distance = sub(&price, &money(stop_price)?)?;
+        let fees = mul(&money(original.fee_rate)?, &money(Decimal::from(2))?)?;
+        let slip_and_gap = add(
+            &money(Decimal::new(i64::from(max_slippage_bps), 4))?,
+            &money(Decimal::new(1, 3))?,
+        )?;
+        let buffer = mul(&price, &add(&fees, &slip_and_gap)?)?;
+        let loss_quote = mul(&money(quote.gross_base)?, &add(&distance, &buffer)?)?;
+        let planned_loss_usd = decimal(mul(&loss_quote, &money(original.usd_per_quote)?)?)?;
+        Ok(CashSpotReservationEstimate {
+            quote_debit: quote.modeled_quote_debit,
+            own_quote_after_peer_holds: available,
+            entry_upper_usd: quote.modeled_total_cost_usd,
+            planned_loss_usd,
+            stop_price,
+            max_slippage_bps,
+        })
+    }
+
+    /// Calculation/readback only; local peer holds are not evaluated.
+    pub fn initial_reservation_estimate(
+        &self,
+        stop_price: Decimal,
+        max_slippage_bps: u32,
+        effective_entry_cap_usd: Decimal,
+    ) -> StoreResult<CashSpotReservationEstimate> {
+        self.reservation_estimate(
+            &self.0.calculation_input,
+            Decimal::ZERO,
+            stop_price,
+            max_slippage_bps,
+            effective_entry_cap_usd,
+        )
+    }
+
+    /// Compute the existing typed reserve amounts using the plan's own
+    /// verified denomination, not an unrelated caller-supplied rate.
+    pub fn native_usdt_reservation_amounts(
+        &self,
+        stop_price: Decimal,
+        max_slippage_bps: u32,
+        effective_entry_cap_usd: Decimal,
+    ) -> StoreResult<(super::UsdEntryUpper, super::NativeReservedLoss)> {
+        if self.0.quote_currency != "USDT" {
+            return Err(StoreError::Invalid("SPOT_RESERVE_USDT_CONVERSION_REQUIRED"));
+        }
+        let estimate =
+            self.initial_reservation_estimate(stop_price, max_slippage_bps, effective_entry_cap_usd)?;
+        Ok((
+            super::UsdEntryUpper::parse(&estimate.entry_upper_usd.normalize().to_string())?,
+            super::native_reserved_loss(
+                estimate.planned_loss_usd,
+                self.0.calculation_input.usd_per_quote,
+            )?,
+        ))
     }
 }
 
@@ -313,6 +448,54 @@ mod tests {
         }
         assert!(CashSpotOrderType::parse("market").is_err());
         assert!(CashSpotOrderType::parse("post_only").is_err());
+    }
+
+    #[test]
+    fn cash_reservation_uses_same_order_and_exact_own_funds() {
+        let mut input = cash_input();
+        let plan = CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
+        let stop = dec("95");
+        let cap = dec("100.1");
+        let result = plan.initial_reservation_estimate(stop, 20, cap).unwrap();
+        assert_eq!(result.entry_upper_usd, cap);
+        assert_eq!(result.quote_debit, dec("100"));
+        assert_eq!(result.planned_loss_usd, dec("5.5"));
+        let (entry, loss) = plan.native_usdt_reservation_amounts(stop, 20, cap).unwrap();
+        assert_eq!(entry.checked_canonical().unwrap(), "100.1");
+        assert_eq!(loss.usdt.checked_canonical().unwrap(), "5.5");
+        assert_eq!(loss.usd.checked_canonical().unwrap(), "5.5");
+        let euro = CashSpotBuyPlan::calculate("BTC-EUR", CashSpotOrderType::Fok, &input).unwrap();
+        assert!(euro.native_usdt_reservation_amounts(stop, 20, cap).is_err());
+        assert!(matches!(
+            plan.reservation_estimate(&input, dec("0.01"), stop, 20, cap),
+            Err(StoreError::Invalid("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"))
+        ));
+        assert!(matches!(
+            plan.initial_reservation_estimate(stop, 20, dec("100")),
+            Err(StoreError::Invalid("SPOT_RESERVE_ENTRY_CAP_EXCEEDED"))
+        ));
+        assert!(
+            plan.initial_reservation_estimate(dec("95.01"), 20, cap)
+                .is_err()
+        );
+        input.available_quote = dec("110");
+        assert_eq!(
+            plan.reservation_estimate(&input, dec("10"), stop, 20, cap)
+                .unwrap()
+                .own_quote_after_peer_holds,
+            dec("100")
+        );
+        input.fee_rate = dec("0.002");
+        assert!(matches!(
+            plan.reservation_estimate(&input, Decimal::ZERO, stop, 20, cap),
+            Err(StoreError::Invalid("SPOT_RESERVE_FEE_CHANGED"))
+        ));
+        input.fee_rate = dec("0.001");
+        input.usd_per_quote = dec("1.01");
+        assert!(matches!(
+            plan.reservation_estimate(&input, Decimal::ZERO, stop, 20, cap),
+            Err(StoreError::Invalid("SPOT_RESERVE_VALUATION_CHANGED"))
+        ));
     }
 
     #[test]

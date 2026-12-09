@@ -1403,6 +1403,7 @@ impl TradeService {
                             instrument,
                             sizing,
                             order,
+                            protection.as_ref(),
                             preview_until,
                         ))
                         .await?;

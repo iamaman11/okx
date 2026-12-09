@@ -1565,16 +1565,15 @@ impl AccountStore {
         let Some(header) = Self::find_intent_header_sql(db, scope, column, key)? else {
             return Ok(None);
         };
-        // Cash plans may be read and verified, but are not yet admitted into
-        // derivative-only reserve/reconcile consumers.
-        if let Some(scope) = scope
-            && crate::finance::CashSpotPair::parse(&header.instrument_id).is_some()
-            && db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? >= 11
-            && Self::cash_spot_plan_sql(db, scope, &header)?.is_some()
-        {
-            return Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"));
-        }
-        let plan = Self::plan_sql(db, scope, &header.intent_id)?;
+        let plan = match Self::plan_sql(db, scope, &header.intent_id) {
+            Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED")) => {
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                Self::cash_spot_plan_sql(db, scope, &header)?
+                    .ok_or(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"))?;
+                return Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"));
+            }
+            result => result?,
+        };
         Ok(Some(header.with_plan(plan)))
     }
 
@@ -1656,43 +1655,34 @@ impl AccountStore {
             values.push(Value::Text(installation.to_owned()));
             values.push(Value::Text(account.to_owned()));
         }
-        if let Some(scope) = scope
-            && db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? >= 11
-        {
-            let product: String = db.query_row(
-                "SELECT product FROM intent_plans
-                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
-                params![scope.0, scope.1, id],
-                |r| r.get(0),
-            )?;
-            if product != "contract" {
-                return Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED"));
+        let row = db.query_row(sql, params_from_iter(values.iter()), |r| {
+            if r.get::<_, Option<String>>(10)?.is_none() {
+                return Ok(None);
             }
-        }
+            Ok(Some((
+                IntentPlan {
+                    operation: r.get(0)?,
+                    side: r.get(1)?,
+                    strategy_instance: r.get(5)?,
+                    source_generation: r.get(7)?,
+                    position_side: r.get(8)?,
+                    private_source_generation: r.get(9)?,
+                    inverse: r.get(11)?,
+                    settlement_currency: r.get(12)?,
+                    strategy_definition_id: r.get(13)?,
+                    strategy_definition_version: r.get(14)?,
+                    strategy_parameters_digest: r.get(15)?,
+                    ..Default::default()
+                },
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(10)?,
+            )))
+        })?;
         let (mut p, q, price, stop, loss, cv) =
-            db.query_row(sql, params_from_iter(values.iter()), |r| {
-                Ok((
-                    IntentPlan {
-                        operation: r.get(0)?,
-                        side: r.get(1)?,
-                        strategy_instance: r.get(5)?,
-                        source_generation: r.get(7)?,
-                        position_side: r.get(8)?,
-                        private_source_generation: r.get(9)?,
-                        inverse: r.get(11)?,
-                        settlement_currency: r.get(12)?,
-                        strategy_definition_id: r.get(13)?,
-                        strategy_definition_version: r.get(14)?,
-                        strategy_parameters_digest: r.get(15)?,
-                        ..Default::default()
-                    },
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(10)?,
-                ))
-            })?;
+            row.ok_or(StoreError::Invalid("CONTRACT_PLAN_REQUIRED"))?;
         p.contract_value = decimal(cv)?;
         p.quantity = decimal(q)?;
         p.limit_price = decimal(price)?;

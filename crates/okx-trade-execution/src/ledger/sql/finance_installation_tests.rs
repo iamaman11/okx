@@ -579,13 +579,17 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
     };
     let mut intent = NewIntent {
         plan: CashSpotIntentPlan {
+            planned_loss_usd: purchase
+                .initial_reservation_estimate(Decimal::from(95), 20, Decimal::from(101))
+                .unwrap()
+                .planned_loss_usd,
             purchase,
             strategy_instance: "manual".into(),
             strategy_definition_id: "manual".into(),
             strategy_definition_version: "1".into(),
             strategy_parameters_digest: "params".into(),
-            planned_loss_usd: Decimal::from(10),
             stop_price: Decimal::from(95),
+            max_slippage_bps: 20,
             effective_entry_cap_usd: Decimal::from(101),
             sources: CashSpotPlanSources {
                 reference_generation: "reference".into(),
@@ -622,6 +626,16 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         );
         let mut changed = intent.clone();
         changed.plan.stop_price = Decimal::from(94);
+        assert!(matches!(
+            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &changed),
+            Err(StoreError::Invalid("SPOT_INTENT_LOSS_MISMATCH"))
+        ));
+        changed.plan.planned_loss_usd = changed
+            .plan
+            .purchase
+            .initial_reservation_estimate(Decimal::from(94), 20, Decimal::from(101))
+            .unwrap()
+            .planned_loss_usd;
         assert!(matches!(
             AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &changed),
             Err(StoreError::Invalid("SPOT_INTENT_PLAN_HASH_MISMATCH"))

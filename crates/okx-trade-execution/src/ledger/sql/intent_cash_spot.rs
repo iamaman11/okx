@@ -17,6 +17,14 @@ impl CashSpotIntentPlan {
         {
             return Err(StoreError::Invalid("SPOT_INTENT_PLAN_INVALID"));
         }
+        let risk = self.purchase.initial_reservation_estimate(
+            self.stop_price,
+            self.max_slippage_bps,
+            self.effective_entry_cap_usd,
+        )?;
+        if risk.planned_loss_usd != self.planned_loss_usd {
+            return Err(StoreError::Invalid("SPOT_INTENT_LOSS_MISMATCH"));
+        }
         let s = &self.sources;
         if s.reference_generation.is_empty()
             || s.fee_generation.is_empty()
@@ -113,8 +121,20 @@ impl AccountStore {
             )
             .optional()?
             .ok_or(StoreError::Invalid("INTENT_PLAN_MISSING"))?;
-        let (product, body, operation, side, qty, price, stop, strategy, loss, def, version, digest) =
-            raw;
+        let (
+            product,
+            body,
+            operation,
+            side,
+            qty,
+            price,
+            stop,
+            strategy,
+            loss,
+            def,
+            version,
+            digest,
+        ) = raw;
         if product == "contract" && body.is_none() {
             return Ok(None);
         }
@@ -214,9 +234,13 @@ impl AccountStore {
                 Ok(())
             },
         )?;
-        let saved =
-            Self::find_intent_header_sql(tx, Some(scope), "idempotency_key", &intent.idempotency_key)?
-                .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+        let saved = Self::find_intent_header_sql(
+            tx,
+            Some(scope),
+            "idempotency_key",
+            &intent.idempotency_key,
+        )?
+        .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
         Self::cash_spot_plan_sql(tx, scope, &saved)?
             .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
         Ok(inserted)

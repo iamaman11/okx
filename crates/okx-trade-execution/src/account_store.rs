@@ -396,6 +396,7 @@ pub struct CashSpotIntentPlan {
     pub strategy_parameters_digest: String,
     pub planned_loss_usd: Decimal,
     pub stop_price: Decimal,
+    pub max_slippage_bps: u32,
     pub effective_entry_cap_usd: Decimal,
     pub sources: CashSpotPlanSources,
 }
