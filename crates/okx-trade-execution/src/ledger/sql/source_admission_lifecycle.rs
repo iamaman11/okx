@@ -132,20 +132,49 @@ impl AccountStore {
         let (state, request_hash) = match product {
             TradeIntentReadback::Contract(intent) => (intent.state, intent.request_hash),
             TradeIntentReadback::CashSpotSale(intent) => {
-                // A prepared sale has no local reservation yet. Never retire
-                // a possibly sent sale through the no-reserve path.
                 let (installation, account) =
                     scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                let has_receipt: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM risk_receipts
-                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)",
+                let receipt: Option<(String, String, i64, String)> = tx
+                    .query_row(
+                        "SELECT reservation_key,plan_hash,policy_revision,state
+                         FROM risk_receipts WHERE installation_id=?1
+                         AND account_key=?2 AND intent_id=?3",
+                        params![installation, account, id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let central: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM risk_entries
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                     OR EXISTS(SELECT 1 FROM operation_receipts
+                     WHERE installation_id=?1 AND account_key=?2
+                     AND operation_id='risk-reserve:'||?3)",
                     params![installation, account, id],
                     |r| r.get(0),
                 )?;
-                if has_receipt
+                let admissible = match (intent.state, receipt) {
+                    (IntentState::Prepared | IntentState::Rejected, None) => true,
+                    (state, Some((key, hash, revision, receipt_state))) => {
+                        key == format!("local:{id}")
+                            && hash == intent.plan_hash
+                            && revision == intent.policy_revision
+                            && match state {
+                                IntentState::Reserved => receipt_state == "HELD",
+                                IntentState::Rejected => {
+                                    matches!(
+                                        receipt_state.as_str(),
+                                        "UNSENT_PENDING_CENTRAL" | "RELEASED"
+                                    )
+                                }
+                                _ => false,
+                            }
+                    }
+                    _ => false,
+                };
+                if !admissible
+                    || central
                     || proven_not_reserved
                     || intent.exchange_order_id.is_some()
-                    || !matches!(intent.state, IntentState::Prepared | IntentState::Rejected)
                 {
                     return Err(StoreError::Invalid("SPOT_SALE_UNSENT_RESERVE_UNRESOLVED"));
                 }

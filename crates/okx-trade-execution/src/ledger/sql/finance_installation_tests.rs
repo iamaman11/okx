@@ -1512,6 +1512,54 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         )
         .unwrap();
         assert_eq!(held.reservation_key, "local:cash-sale");
+        // Cancel before BEGIN_POST, including a repeated release after restart.
+        // Reuse the exact original rejection and local no-send acknowledgement.
+        tx.execute_batch("SAVEPOINT sale_unsent").unwrap();
+        assert!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                &sale.intent_id,
+                "USER_CANCELLED_UNSENT",
+                52,
+                false,
+            )
+            .unwrap()
+        );
+        for _ in 0..2 {
+            AccountStore::acknowledge_local_unsent_release_sql(
+                &tx,
+                Some(scope),
+                &sale.intent_id,
+                scope.1,
+                53,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT state FROM risk_receipts WHERE intent_id='cash-sale'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            "RELEASED"
+        );
+        assert!(
+            !AccountStore::claim_cash_spot_sale_sql(
+                &tx,
+                scope,
+                &sale.intent_id,
+                &sale.plan_hash,
+                sale.policy_revision,
+                &input,
+                &observed(52),
+                53,
+            )
+            .unwrap()
+        );
+        tx.execute_batch("ROLLBACK TO sale_unsent; RELEASE sale_unsent")
+            .unwrap();
         let claim = |sources: &crate::CashSpotPlanSources,
                      current: &crate::finance::CashSpotSellInput| {
             AccountStore::claim_cash_spot_sale_sql(
