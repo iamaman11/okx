@@ -649,9 +649,10 @@ impl AccountStore {
         let prior = if replay {
             batch.strategy_entries.clone()
         } else {
-            let first = batch.events.first().ok_or(StoreError::Invalid(
-                "FUTURES_LIFECYCLE_SEQUENCE_EMPTY",
-            ))?;
+            let first = batch
+                .events
+                .first()
+                .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"))?;
             let history = Self::futures_basis_history_window_sql(
                 tx,
                 scope,
@@ -919,7 +920,10 @@ impl AccountStore {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if ids.len() > history.fills.len()
-            || ids.iter().zip(&history.fills).any(|(id, f)| id != &f.fill_id)
+            || ids
+                .iter()
+                .zip(&history.fills)
+                .any(|(id, f)| id != &f.fill_id)
         {
             return Err(StoreError::Invalid("FUTURES_ACTIVE_PREFIX_CONFLICT"));
         }
@@ -943,7 +947,13 @@ impl AccountStore {
                 "SELECT entry_id,amount,currency,instance_id,source_ref,time,reverses_entry_id
                  FROM finance_entries WHERE installation_id=?1 AND account_key=?2
                  AND economic_event_key=?3 AND component=?4 AND allocation_leg=?5",
-                params![scope.0, scope.1, entry.economic_event_key, component, entry.allocation_leg],
+                params![
+                    scope.0,
+                    scope.1,
+                    entry.economic_event_key,
+                    component,
+                    entry.allocation_leg
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -984,8 +994,24 @@ impl AccountStore {
         fx: &UsdConversionEvidence,
     ) -> StoreResult<()> {
         let invalid = || StoreError::Invalid("FUTURES_STRATEGY_JOURNAL_CONFLICT");
+        let key = |entry: &FinanceEntry| {
+            (entry.economic_event_key.clone(), entry.allocation_leg.clone())
+        };
+        let expected = entries
+            .iter()
+            .map(|entry| (key(entry), entry))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let previous = prior
+            .iter()
+            .map(|entry| (key(entry), entry))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mut new_rows = Vec::new();
-        if prior.iter().any(|entry| !entries.contains(entry)) {
+        if expected.len() != entries.len()
+            || previous.len() != prior.len()
+            || previous
+                .iter()
+                .any(|(id, entry)| expected.get(id) != Some(entry))
+        {
             return Err(invalid());
         }
         for entry in entries {
@@ -996,7 +1022,7 @@ impl AccountStore {
                 entry,
                 crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT,
             )?;
-            if prior.contains(entry) {
+            if previous.contains_key(&key(entry)) {
                 if existing.as_ref() != Some(entry) {
                     return Err(invalid());
                 }
@@ -1013,7 +1039,10 @@ impl AccountStore {
                         observed_at: at.parse().map_err(|_| invalid())?,
                         source_digest: digest.into(),
                         usd_per_currency: std::collections::BTreeMap::from([
-                            ("USDT".into(), Decimal::from_str_exact(rate).map_err(|_| invalid())?),
+                            (
+                                "USDT".into(),
+                                Decimal::from_str_exact(rate).map_err(|_| invalid())?,
+                            ),
                         ]),
                     };
                     if crate::finance::futures_strategy_loss_candidate(entry, &original)?
@@ -1040,7 +1069,7 @@ impl AccountStore {
     /// Before the first lifecycle reset, reconcile owned openings and
     /// reductions using the same lot and strategy-only financial journal.
     /// Daily resets require the separately sourced lifecycle event.
-    pub(crate) fn reconcile_futures_openings_sql(
+    pub(crate) fn reconcile_futures_active_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         evidence: &StrategyValuationEvidence,
@@ -1098,8 +1127,7 @@ impl AccountStore {
                 .iter()
                 .filter(|p| p.instrument_id == instrument);
             let position = observed.next();
-            if observed.next().is_some()
-                || position.is_some_and(|p| p.mark_price <= Decimal::ZERO)
+            if observed.next().is_some() || position.is_some_and(|p| p.mark_price <= Decimal::ZERO)
             {
                 return Err(invalid());
             }

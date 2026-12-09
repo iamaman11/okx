@@ -1343,21 +1343,21 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     };
     assert!(matches!(
         owner
-            .reconcile_futures_openings(key('a'), active.clone())
+            .reconcile_futures_active(key('a'), active.clone())
             .await,
         Err(StoreError::Invalid("FUTURES_ACTIVE_POSITION_UNPROVEN"))
     ));
     active.venue_positions[0].signed_contracts = Decimal::from(2);
     assert_eq!(
         owner
-            .reconcile_futures_openings(key('a'), active.clone())
+            .reconcile_futures_active(key('a'), active.clone())
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         owner
-            .reconcile_futures_openings(key('a'), active)
+            .reconcile_futures_active(key('a'), active)
             .await
             .unwrap(),
         0
@@ -1442,14 +1442,14 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     };
     assert_eq!(
         owner
-            .reconcile_futures_openings(key('a'), reduced.clone())
+            .reconcile_futures_active(key('a'), reduced.clone())
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         owner
-            .reconcile_futures_openings(key('a'), reduced)
+            .reconcile_futures_active(key('a'), reduced)
             .await
             .unwrap(),
         0
@@ -1911,7 +1911,13 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
     ));
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
-    assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
+    let mut changed_fx = evidence.clone();
+    changed_fx.conversion.source_digest = "e".repeat(64);
+    changed_fx
+        .conversion
+        .usd_per_currency
+        .insert("USDT".into(), Decimal::new(101, 2));
+    assert_eq!(apply(changed_fx).await.unwrap(), 0);
     owner
         .submit(|db| {
             let tx = db.transaction()?;

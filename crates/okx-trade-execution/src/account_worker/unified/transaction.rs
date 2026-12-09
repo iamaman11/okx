@@ -214,8 +214,8 @@ fn apply_original_unified_finance_inner(
                 count: events.len(),
             })
         }
-        UnifiedFinanceWrite::ReconcileFuturesOpenings { account, evidence } => {
-            let projected_fills = AccountStore::reconcile_futures_openings_sql(
+        UnifiedFinanceWrite::ReconcileFuturesActive { account, evidence } => {
+            let projected_fills = AccountStore::reconcile_futures_active_sql(
                 tx,
                 (installation, &account),
                 &evidence,

@@ -231,7 +231,7 @@ pub(crate) enum UnifiedFinanceWrite {
         account: String,
         source: crate::FuturesEventPriceSource,
     },
-    ReconcileFuturesOpenings {
+    ReconcileFuturesActive {
         account: String,
         evidence: crate::StrategyValuationEvidence,
     },

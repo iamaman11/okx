@@ -51,7 +51,7 @@ pub(super) fn require_command_permission(
         | ProjectPendingFills { account, .. }
         | AttributePendingFunding { account, .. }
         | RecordFuturesEventPrice { account, .. }
-        | ReconcileFuturesOpenings { account, .. }
+        | ReconcileFuturesActive { account, .. }
         | ReconcileFuturesDelivery { account, .. }
         | IngestCapturedBills { account, .. }
         | IngestCapturedFills { account, .. }

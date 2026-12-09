@@ -383,14 +383,14 @@ impl UnifiedFinanceHandle {
         }
     }
 
-    /// Same financial owner, projecting original paired opening fills.
-    pub async fn reconcile_futures_openings(
+    /// Same financial owner, reconciling paired fills before the first reset.
+    pub async fn reconcile_futures_active(
         &self,
         account: String,
         evidence: crate::StrategyValuationEvidence,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesOpenings {
+            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesActive {
                 account,
                 evidence,
             })

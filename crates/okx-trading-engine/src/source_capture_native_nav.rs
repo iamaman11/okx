@@ -265,7 +265,7 @@ async fn reconcile_pending_delivery(
             return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DEADLINE"));
         }
         return owner
-            .reconcile_futures_openings(account.into(), evidence)
+            .reconcile_futures_active(account.into(), evidence)
             .await;
     };
     let environment = execution.environment;
