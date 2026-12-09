@@ -183,9 +183,10 @@ impl AccountStore {
         }
         if proven_not_reserved {
             let original = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
-            if original.as_ref().is_none_or(|v| {
-                v.kind != "REJECTED_UNSENT" || v.request_hash != request_hash
-            }) {
+            if original
+                .as_ref()
+                .is_none_or(|v| v.kind != "REJECTED_UNSENT" || v.request_hash != request_hash)
+            {
                 return Err(StoreError::Invalid("UNSENT_TERMINAL_RECEIPT_MISSING"));
             }
             let operation = format!("risk-reserve:{id}");

@@ -470,7 +470,11 @@ impl TradeService {
                 if intent.state == IntentState::Prepared && now() >= intent.deadline {
                     r.execution
                         .store
-                        .reject_unsent(deadline(), intent.intent_id.clone(), "COMMAND_EXPIRED".into())
+                        .reject_unsent(
+                            deadline(),
+                            intent.intent_id.clone(),
+                            "COMMAND_EXPIRED".into(),
+                        )
                         .await
                         .map_err(err)?;
                     let saved = r
@@ -508,14 +512,26 @@ impl TradeService {
                     TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
                         CashSpotStatus {
                             intent,
-                            send_state: if no_send { "NOT_STARTED" } else { "NOT_EVALUATED" },
+                            send_state: if no_send {
+                                "NOT_STARTED"
+                            } else {
+                                "NOT_EVALUATED"
+                            },
                             financial_complete: no_send,
                             remaining_exposure: "not_evaluated",
                             reason_code: reason,
                         },
                         StatusQuality {
-                            execution: if no_send { "not_started" } else { "not_evaluated" },
-                            financial: if no_send { "not_applicable" } else { "not_evaluated" },
+                            execution: if no_send {
+                                "not_started"
+                            } else {
+                                "not_evaluated"
+                            },
+                            financial: if no_send {
+                                "not_applicable"
+                            } else {
+                                "not_evaluated"
+                            },
                             entry_settlement: "not_evaluated",
                             protection: "not_evaluated",
                         },

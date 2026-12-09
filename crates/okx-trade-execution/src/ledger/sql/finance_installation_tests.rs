@@ -994,9 +994,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
             .unwrap()
         );
-        assert!(
-            AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap()
-        );
+        assert!(AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap());
         assert!(
             !AccountStore::reject_unsent_sql(
                 &tx,
