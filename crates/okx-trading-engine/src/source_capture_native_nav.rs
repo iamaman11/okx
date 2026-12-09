@@ -251,7 +251,10 @@ async fn reconcile_pending_delivery(
         FuturesSourceRegion,
     };
     let (owner, account) = execution.store.scope();
-    let Some(source) = owner.pending_futures_delivery(account.into(), until).await? else {
+    let Some(source) = owner
+        .pending_futures_delivery(account.into(), until)
+        .await?
+    else {
         let current = private_ws.status().await;
         if !current.logged_in
             || i64::try_from(current.connection_generation).ok() != Some(generation)

@@ -769,7 +769,9 @@ impl AccountStore {
                  WHERE p.installation_id=f.installation_id AND p.account_key=f.account_key
                  AND p.fill_id=f.fill_id) ORDER BY f.fill_id",
             )?
-            .query_map(params![scope.0, scope.1, instrument], |r| r.get::<_, String>(0))?
+            .query_map(params![scope.0, scope.1, instrument], |r| {
+                r.get::<_, String>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         ids.iter()
             .map(|id| Self::verified_futures_opening_lot_sql(db, scope, id))
@@ -875,7 +877,12 @@ impl AccountStore {
             return Err(invalid());
         }
         super::captured_fills::futures_history_frontier(&state, evidence.as_of)?;
-        let generation = state.cursors.futures.as_ref().ok_or_else(invalid)?.generation;
+        let generation = state
+            .cursors
+            .futures
+            .as_ref()
+            .ok_or_else(invalid)?
+            .generation;
         Self::verify_futures_position_snapshot_sql(tx, scope, generation, evidence)?;
         if !Self::finance_proof_sealed_sql(tx, Some(scope))? {
             return Err(invalid());
@@ -944,7 +951,9 @@ impl AccountStore {
                     "SELECT fill_id FROM fills WHERE installation_id=?1 AND account_key=?2
                      AND instrument_id=?3 ORDER BY fill_id",
                 )?
-                .query_map(params![installation, account, instrument], |r| r.get::<_, String>(0))?
+                .query_map(params![installation, account, instrument], |r| {
+                    r.get::<_, String>(0)
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut replay_ids = history
                 .fills
