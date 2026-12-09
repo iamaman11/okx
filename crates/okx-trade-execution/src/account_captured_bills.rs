@@ -869,8 +869,8 @@ impl AccountStore {
         db: &Connection,
         scope: (&str, &str),
         history: &crate::finance::FuturesBasisHistory,
+        replay: &crate::finance::FuturesBasisReplay,
     ) -> StoreResult<(Vec<StoredLot>, Vec<FinanceEntry>)> {
-        let replay = crate::finance::replay_linear_futures_basis(history)?;
         for fill in &history.fills {
             Self::verify_futures_fill_cash_sql(db, scope, fill)?;
         }
@@ -929,7 +929,8 @@ impl AccountStore {
         }
         let mut prefix = history.clone();
         prefix.fills.truncate(ids.len());
-        let (lots, entries) = Self::futures_replay_projection_sql(db, scope, &prefix)?;
+        let replay = crate::finance::replay_linear_futures_basis(&prefix)?;
+        let (lots, entries) = Self::futures_replay_projection_sql(db, scope, &prefix, &replay)?;
         if lots != existing_lots {
             return Err(StoreError::Invalid("FUTURES_ACTIVE_LOT_CONFLICT"));
         }
@@ -1191,7 +1192,8 @@ impl AccountStore {
             let existing = Self::futures_stored_lots_sql(tx, scope, &instrument)?;
             let (prefix, prior) =
                 Self::verified_futures_prefix_sql(tx, scope, &history, &existing)?;
-            let (lots, entries) = Self::futures_replay_projection_sql(tx, scope, &history)?;
+            let (lots, entries) =
+                Self::futures_replay_projection_sql(tx, scope, &history, &replay)?;
             let before = Self::finance_rowid_sql(tx, Some(scope))?;
             Self::reconcile_futures_strategy_entries_sql(
                 tx,

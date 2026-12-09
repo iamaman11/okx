@@ -173,7 +173,8 @@ async fn settle_inner(
         .await
         .map_err(store_failure)?;
     let partition =
-        okx_trade_execution::finance::linear_usdt_contract_fill_partition(&i.instrument_id)
+        okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+            .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition)
             .ok_or_else(|| {
                 failure(
                     Stage::SourceCoverage,

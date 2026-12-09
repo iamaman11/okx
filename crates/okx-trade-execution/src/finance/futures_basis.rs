@@ -166,31 +166,6 @@ fn notional(qty: Decimal, value: Decimal, price: Decimal) -> StoreResult<Decimal
     exact_mul(exact_mul(qty, value)?, price)
 }
 
-/// A dated USDT instrument address, never proof of its trading mechanics.
-pub(crate) fn dated_usdt_contract_address(instrument: &str) -> bool {
-    instrument.rsplit_once('-').is_some_and(|(family, expiry)| {
-        family.strip_suffix("-USDT").is_some_and(|base| {
-            !base.is_empty()
-                && base
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        }) && expiry.len() == 6
-            && expiry.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
-/// Select the fill history address for existing linear USDT contract
-/// settlement. This is not a venue product attestation or entry permission.
-pub fn linear_usdt_contract_fill_partition(instrument: &str) -> Option<&'static str> {
-    if instrument.ends_with("-USDT-SWAP") {
-        Some("SWAP")
-    } else if dated_usdt_contract_address(instrument) {
-        Some("FUTURES")
-    } else {
-        None
-    }
-}
-
 pub fn replay_linear_futures_basis(
     history: &FuturesBasisHistory,
 ) -> StoreResult<FuturesBasisReplay> {
@@ -198,7 +173,8 @@ pub fn replay_linear_futures_basis(
     if history.anchor_at_ms <= 0
         || history.event_at_ms <= history.anchor_at_ms
         || history.contract_value <= Decimal::ZERO
-        || !dated_usdt_contract_address(&history.instrument_id)
+        || !super::LinearUsdtContract::parse(&history.instrument_id)
+            .is_some_and(super::LinearUsdtContract::is_dated)
     {
         return Err(invalid);
     }
@@ -568,14 +544,26 @@ mod tests {
 #[test]
 fn linear_contract_history_address_is_not_an_unknown_product_fallback() {
     assert_eq!(
-        linear_usdt_contract_fill_partition("BTC-USDT-SWAP"),
+        super::LinearUsdtContract::parse("BTC-USDT-SWAP")
+            .map(super::LinearUsdtContract::fill_partition),
         Some("SWAP")
     );
     assert_eq!(
-        linear_usdt_contract_fill_partition("BTC-USDT-261225"),
+        super::LinearUsdtContract::parse("BTC-USDT-261225")
+            .map(super::LinearUsdtContract::fill_partition),
         Some("FUTURES")
     );
-    for unsupported in ["BTC-USDT", "BTC-USD-261225", "BTC-USDT-OPTION", ""] {
-        assert_eq!(linear_usdt_contract_fill_partition(unsupported), None);
+    let dated = super::LinearUsdtContract::parse("BTC-USDT-261225").unwrap();
+    assert_eq!(dated.base_asset(), "BTC");
+    assert_eq!(dated.expiry(), Some("261225"));
+    for unsupported in [
+        "BTC-USDT",
+        "BTC-USD-261225",
+        "BTC-USDT-OPTION",
+        "-USDT-SWAP",
+        "btc-USDT-SWAP",
+        "",
+    ] {
+        assert_eq!(super::LinearUsdtContract::parse(unsupported), None);
     }
 }

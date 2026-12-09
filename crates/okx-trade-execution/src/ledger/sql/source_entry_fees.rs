@@ -75,7 +75,9 @@ impl AccountStore {
             if instrument != link.instrument_id || posted_at <= 0 || posted_at > link.bill_at {
                 return Err(StoreError::Invalid("ENTRY_BILL_ORDER_UNVERIFIED"));
             }
-            if !instrument.ends_with("-USDT-SWAP") {
+            let contract = crate::finance::LinearUsdtContract::parse(&instrument)
+                .ok_or(StoreError::Invalid("ENTRY_BILL_LINK_INVALID"))?;
+            if contract.is_dated() {
                 Self::verify_dated_entry_fee_source_sql(tx, scope, link)?;
             }
             let key = format!("bill:{}", link.bill_id);
@@ -191,9 +193,6 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let invalid = || StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED");
         let (installation, account) = scope.ok_or_else(invalid)?;
-        if !crate::finance::futures_basis::dated_usdt_contract_address(&link.instrument_id) {
-            return Err(StoreError::Invalid("ENTRY_BILL_LINK_INVALID"));
-        }
         let native: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='futures_bill_sources'
              AND type='table')",

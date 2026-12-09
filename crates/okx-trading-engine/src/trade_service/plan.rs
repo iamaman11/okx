@@ -146,16 +146,11 @@ pub(super) fn verify_linear_usdt_entry_units(
     instrument: &str,
     contract_value_currency: Option<&str>,
 ) -> Result<(), &'static str> {
-    let base = instrument
-        .strip_suffix("-USDT-SWAP")
-        .filter(|base| {
-            !base.is_empty()
-                && base
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        })
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .ok_or("ENTRY_CONTRACT_UNIT_UNVERIFIED")?;
-    if contract_value_currency != Some(base) {
+    // The address and units are shared with reconciliation. Until the
+    // continuous dated-contract path passes acceptance, new risk stays SWAP.
+    if contract.is_dated() || contract_value_currency != Some(contract.base_asset()) {
         return Err("ENTRY_CONTRACT_UNIT_UNVERIFIED");
     }
     Ok(())
@@ -170,6 +165,7 @@ pub(super) fn verify_entry_rules_match(
     plan: &IntentPlan,
 ) -> Result<(), String> {
     if rules.instrument.instrument_id != instrument
+        || rules.instrument.instrument_type != okx_observation::InstrumentType::Swap
         || rules.instrument.state != "live"
         || rules.instrument.settle_currency.as_deref() != Some("USDT")
         || rules.instrument.contract_type.as_deref() != Some("linear")

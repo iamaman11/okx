@@ -94,9 +94,10 @@ impl AccountStore {
             .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?;
         // A symbol chooses the source address only. Dated executions must
         // also match native immutable fill/bill provenance below.
-        let partition = crate::finance::linear_usdt_contract_fill_partition(&instrument)
+        let contract = crate::finance::LinearUsdtContract::parse(&instrument)
             .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
-        let dated = partition == "FUTURES";
+        let partition = contract.fill_partition();
+        let dated = contract.is_dated();
         if dated && scope.is_none() {
             return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
         }
@@ -695,7 +696,9 @@ impl AccountStore {
                     return Err(StoreError::Invalid("ENTRY_FEE_BILL_SOURCE_MISMATCH"));
                 }
             }
-            if crate::finance::futures_basis::dated_usdt_contract_address(&intent_instrument) {
+            if crate::finance::LinearUsdtContract::parse(&intent_instrument)
+                .is_some_and(crate::finance::LinearUsdtContract::is_dated)
+            {
                 let (installation, account) =
                     scope.ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
                 let original: String = db.query_row(

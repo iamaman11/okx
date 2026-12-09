@@ -283,8 +283,11 @@ impl EntryCostProof {
             || rules.instrument.state != "live"
             || rules.instrument.contract_type.as_deref() != Some("linear")
             || rules.instrument.settle_currency.as_deref() != Some("USDT")
-            || rules.instrument.contract_value_currency.as_deref()
-                != instrument.strip_suffix("-USDT-SWAP")
+            || super::plan::verify_linear_usdt_entry_units(
+                instrument,
+                rules.instrument.contract_value_currency.as_deref(),
+            )
+            .is_err()
         {
             return Err("ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED".into());
         }

@@ -58,8 +58,8 @@ impl AccountStore {
         // A dated reduction may have a valid execution proof while its
         // position still awaits a lifecycle reconciliation. Do not release
         // the local marker until the original owner has projected all fills.
-        if crate::finance::linear_usdt_contract_fill_partition(&intent.instrument_id)
-            == Some("FUTURES")
+        if crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+            .is_some_and(crate::finance::LinearUsdtContract::is_dated)
         {
             let (installation, account) =
                 scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
@@ -116,9 +116,10 @@ impl AccountStore {
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
-        let partition = crate::finance::linear_usdt_contract_fill_partition(&intent.instrument_id)
+        let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
-        let dated = partition == "FUTURES";
+        let partition = contract.fill_partition();
+        let dated = contract.is_dated();
         if intent.risk_increase
             || !intent.state.terminal()
             || intent.exchange_order_id.as_deref() != Some(order_id)
