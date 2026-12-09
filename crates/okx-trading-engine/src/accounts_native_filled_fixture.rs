@@ -808,6 +808,18 @@ pub(super) async fn close_market_after_recorded_updates(
     public: &okx_market_runtime::PublicWsHandle,
     prior_updates: usize,
 ) {
+    close_market_for_instrument(socket, public, prior_updates, INSTRUMENT).await;
+}
+
+pub(super) async fn close_market_for_instrument(
+    socket: &RecordedWsConnector,
+    public: &okx_market_runtime::PublicWsHandle,
+    prior_updates: usize,
+    instrument: &str,
+) {
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument).unwrap();
+    let product = contract.fill_partition();
+    let index = format!("{}-USDT", contract.base_asset());
     // The raw snapshot starts at books seqId=10. Every subsequent recorded
     // market observation advances this same parser-owned contiguous sequence.
     // The first Execute may need finite additional observations on slow CI;
@@ -822,23 +834,23 @@ pub(super) async fn close_market_after_recorded_updates(
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     let mut parsed = public.subscribe_market_updates();
     socket.send_public_frame(
-        json!({"arg":{"channel":"tickers","instId":INSTRUMENT},"data":[{
-        "instType":"SWAP","instId":INSTRUMENT,"last":"1000","lastSz":"1","askPx":"1000",
+        json!({"arg":{"channel":"tickers","instId":instrument},"data":[{
+        "instType":product,"instId":instrument,"last":"1000","lastSz":"1","askPx":"1000",
         "askSz":"10","bidPx":"999.9","bidSz":"10","ts":at}]})
         .to_string(),
     );
     socket.send_public_frame(
-        json!({"arg":{"channel":"mark-price","instId":INSTRUMENT},"data":[{
-        "instType":"SWAP","instId":INSTRUMENT,"markPx":"1000","ts":at}]})
+        json!({"arg":{"channel":"mark-price","instId":instrument},"data":[{
+        "instType":product,"instId":instrument,"markPx":"1000","ts":at}]})
         .to_string(),
     );
     socket.send_public_frame(
-        json!({"arg":{"channel":"index-tickers","instId":"BTC-USDT"},"data":[{
-        "instId":"BTC-USDT","idxPx":"1000","ts":at}]})
+        json!({"arg":{"channel":"index-tickers","instId":index},"data":[{
+        "instId":index,"idxPx":"1000","ts":at}]})
         .to_string(),
     );
     socket.send_public_frame(
-        json!({"arg":{"channel":"books","instId":INSTRUMENT},"action":"update","data":[{
+        json!({"arg":{"channel":"books","instId":instrument},"action":"update","data":[{
         "asks":[["1000","10","0","1"]],"bids":[["999.9","10","0","1"]],
         "seqId":sequence,"prevSeqId":previous_sequence,"ts":at}]})
         .to_string(),
@@ -848,7 +860,7 @@ pub(super) async fn close_market_after_recorded_updates(
             parsed.changed().await.unwrap();
             if public
                 .risk_fresh_snapshot(
-                    INSTRUMENT,
+                    instrument,
                     jiff::Timestamp::now().as_millisecond() as u64,
                     2000,
                     180000,
@@ -866,6 +878,17 @@ pub(super) async fn close_market_after_recorded_updates(
 }
 
 pub(super) fn cleanup(feed: &RecordedAccountHttp, stop_client: &str) {
+    cleanup_for_instrument(feed, stop_client, INSTRUMENT);
+}
+
+pub(super) fn cleanup_for_instrument(
+    feed: &RecordedAccountHttp,
+    stop_client: &str,
+    instrument: &str,
+) {
+    let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .fill_partition();
     let mut before = vec![];
     let mut after = vec![];
     for kind in ["SWAP", "FUTURES"] {
@@ -890,8 +913,8 @@ pub(super) fn cleanup(feed: &RecordedAccountHttp, stop_client: &str) {
                 required_query: query.clone(),
                 raw_response: envelope(data),
             };
-            before.push(page(if kind == "SWAP" && order_type == "conditional" {json!([{
-                "instType":"SWAP","instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":stop_client,
+            before.push(page(if kind == product && order_type == "conditional" {json!([{
+                "instType":product,"instId":instrument,"algoId":STOP,"algoClOrdId":stop_client,
                 "ordType":"conditional","state":"live","side":"sell","posSide":"long","tdMode":"cross",
                 "sz":"0.1","slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
             after.push(page(json!([])));
@@ -902,7 +925,7 @@ pub(super) fn cleanup(feed: &RecordedAccountHttp, stop_client: &str) {
     feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/cancel-algos".into(),
-        expected_body: json!([{"instId":INSTRUMENT,"algoId":STOP}]),
+        expected_body: json!([{"instId":instrument,"algoId":STOP}]),
         raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
     });
 }

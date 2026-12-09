@@ -778,7 +778,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_execute_status_close_release_reopen",
-        witnesses: &[LIFECYCLE],
+        witnesses: &[LIFECYCLE, DATED_SPEC_PUBLIC],
         missing: None,
     },
     Contract {

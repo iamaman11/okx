@@ -158,7 +158,7 @@ async fn verify_contract(spec: ContractFixture) {
         ask: spec.ask,
         bid: spec.bid,
     });
-    *fixture.market_boundary.market.lock().unwrap() = Some((socket, public));
+    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
     // Two named negative planning quotes, one positive planning quote, then
     // the two actual pre-reserve/post-HELD inventory quote observations.
     fixture
@@ -313,8 +313,8 @@ async fn verify_contract(spec: ContractFixture) {
     if spec.expiry.is_some() {
         // Only the new product needs this additional source-bound witness.
         use super::filled_fixture::{
-            capture, history_for_instrument, order_for_instrument, protection_for_instrument,
-            snapshot_for_instrument,
+            capture, cleanup_for_instrument, close_market_for_instrument, history_for_instrument,
+            order_for_instrument, protection_for_instrument, snapshot_for_instrument,
         };
         let account = fixture._account.clone();
         let _capture = account.recorded_capture_gate.write().await;
@@ -397,6 +397,148 @@ async fn verify_contract(spec: ContractFixture) {
             .unwrap();
         assert_eq!(spent.consumed_entry_usd, spec.total);
         assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+
+        // Equal execution prices isolate the two independently billed fees.
+        close_market_for_instrument(
+            &socket,
+            &public,
+            fixture.market_boundary.updates.load(Ordering::SeqCst),
+            spec.instrument,
+        )
+        .await;
+        fixture.feed.expect_current_public_clock();
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        fixture.feed.expect_post(RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            expected_body: json!({"instId":spec.instrument,"tdMode":"cross",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"long",
+                "ordType":"ioc","sz":"0.1","px":"999"}),
+            raw_response: envelope(json!([{"ordId":"native-dated-close-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+        });
+        fixture.feed.arm_lost_next_create_ack();
+        let close_request = TradeRequest::Close {
+            idempotency_key: "native_dated_close_001".into(),
+            reference: intent.intent_id.clone(),
+            expires_in_ms: 10_000,
+        };
+        let close = fixture
+            .trade
+            .trade(&fixture.config.alias, &close_request, None)
+            .await
+            .expect("common public Close of owned dated lot");
+        assert_eq!(
+            close["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+            "{close}"
+        );
+        let close_id = close["intent_id"].as_str().unwrap();
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+
+        let closed_at = jiff::Timestamp::now().as_millisecond();
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
+        history_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            Some((
+                "native-dated-close-001",
+                "native-dated-close-fill",
+                "sell",
+                closed_at,
+            )),
+        );
+        capture(&fixture).await;
+        order_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            "native-dated-close-001",
+            "sell",
+            closed_at,
+        );
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
+        history_for_instrument(&fixture.feed, spec.instrument, None);
+        let closed = fixture
+            .trade
+            .trade(&fixture.config.alias, &close_request, None)
+            .await
+            .expect("recover original filled dated Close");
+        assert_eq!(closed["data"]["intent"]["intent_id"], close_id, "{closed}");
+        assert_eq!(closed["data"]["intent"]["state"], "FILLED", "{closed}");
+        assert_eq!(
+            closed["data"]["central_release"]["state"], "verified",
+            "{closed}"
+        );
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+
+        cleanup_for_instrument(&fixture.feed, &stop_client, spec.instrument);
+        order_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            "native-second-spec-open-001",
+            "buy",
+            opened_at,
+        );
+        // Original entry Status, pre-cancel, post-cancel, finance, final census.
+        for _ in 0..5 {
+            snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
+        }
+        history_for_instrument(&fixture.feed, spec.instrument, None);
+        let released = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: intent.intent_id.clone(),
+                },
+                None,
+            )
+            .await
+            .expect("original dated entry protection cleanup and release");
+        assert_eq!(
+            released["data"]["central_release"]["state"], "verified",
+            "{released}"
+        );
+        assert_eq!(released["data"]["financial_complete"], true, "{released}");
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+        assert!(
+            fixture
+                .owner
+                .active_lots(
+                    fixture.config.account_key.wire(),
+                    spec.instrument.into(),
+                    deadline(),
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let final_summary = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(final_summary.consumed_entry_usd, spec.total);
+        assert_eq!(final_summary.reserved_entry_usd, "0");
+        assert_eq!(final_summary.reserved_loss_usd, "0");
+        let account = fixture
+            .owner
+            .stopped_account_summary(
+                fixture.campaign.clone(),
+                fixture.config.account_key.wire(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(account.active_reservations, 0);
+        let financial = fixture
+            .owner
+            .account_diagnostic_snapshot(deadline(), fixture.config.account_key.wire(), None)
+            .await
+            .unwrap();
+        assert_eq!(financial.nav_coverage.as_deref(), Some("COMPLETE"));
+        assert_eq!(financial.financial.daily_loss_usd, Decimal::new(1, 3));
+        assert_eq!(financial.stop_count, 0);
     }
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
