@@ -767,7 +767,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             occupied: std::collections::BTreeMap::from([(account.clone(), amt("0"))]),
             cumulative_loss_usd: std::collections::BTreeMap::from([(account.clone(), amt("0"))]),
         };
-        let reserve = |order: &NewIntent<CashSpotIntentPlan>| {
+        let reserve = |order: &NewIntent<CashSpotIntentPlan>, sources: &CashSpotPlanSources| {
             let p = &order.plan;
             let (entry, loss) = p
                 .purchase
@@ -817,12 +817,40 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 &input,
                 &census,
                 &receipt,
-                (&current, 14),
+                (&current, sources),
             )
         };
-        assert_eq!(reserve(&intent), Ok(false));
-        assert_eq!(reserve(&intent), Ok(true));
-        assert_eq!(reserve(&peer), Err("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"));
+        let mut sources = intent.plan.sources.clone();
+        sources.funds_received_at_ms = 14;
+        let mut changed = sources.clone();
+        changed.fee_generation = "different-fee".into();
+        assert_eq!(
+            reserve(&intent, &changed),
+            Err("SPOT_RESERVE_SOURCE_GENERATION_CHANGED")
+        );
+        changed = sources.clone();
+        changed.quote_exchange_at_ms = 31;
+        assert_eq!(
+            reserve(&intent, &changed),
+            Err("SPOT_RESERVE_PLAN_SOURCE_STALE")
+        );
+        changed = sources.clone();
+        changed.quote_exchange_at_ms = 9;
+        assert_eq!(
+            reserve(&intent, &changed),
+            Err("SPOT_RESERVE_SOURCE_TIME_REGRESSION")
+        );
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(reserve(&intent, &sources), Ok(false));
+        assert_eq!(reserve(&intent, &sources), Ok(true));
+        assert_eq!(
+            reserve(&peer, &sources),
+            Err("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT")
+        );
         assert_eq!(
             tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_entries", [], |r| r.get(0))
                 .unwrap(),

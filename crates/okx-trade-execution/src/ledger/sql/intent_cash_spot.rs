@@ -88,6 +88,52 @@ impl NewIntent<CashSpotIntentPlan> {
     }
 }
 
+/// Both the immutable plan and the new observation must retain exact source
+/// generations and causal time ordering. Fixture-only until signed ingress
+/// can supply the fresh observation on the original SQL owner.
+#[cfg(test)]
+fn verify_cash_reserve_sources(
+    plan: &CashSpotPlanSources,
+    current: &CashSpotPlanSources,
+    now: i64,
+) -> StoreResult<()> {
+    if current.reference_generation != plan.reference_generation
+        || current.fee_generation != plan.fee_generation
+    {
+        return Err(StoreError::Invalid("SPOT_RESERVE_SOURCE_GENERATION_CHANGED"));
+    }
+    let times = |s: &CashSpotPlanSources| {
+        [
+            s.reference_received_at_ms,
+            s.quote_received_at_ms,
+            s.quote_exchange_at_ms,
+            s.funds_received_at_ms,
+            s.fee_received_at_ms,
+            s.fee_exchange_at_ms,
+        ]
+    };
+    let valid = |s: &CashSpotPlanSources| {
+        s.observed_at_ms > 0
+            && s.observed_at_ms <= now
+            && times(s).into_iter().enumerate().all(|(i, at)| {
+                let max_age = if matches!(i, 1 | 2) { 2_000 } else { 5_000 };
+                at > 0 && at <= s.observed_at_ms && now - at <= max_age
+            })
+    };
+    if !valid(plan) || !valid(current) {
+        return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
+    }
+    if current.observed_at_ms < plan.observed_at_ms
+        || times(current)
+            .into_iter()
+            .zip(times(plan))
+            .any(|(new, old)| new < old)
+    {
+        return Err(StoreError::Invalid("SPOT_RESERVE_SOURCE_TIME_REGRESSION"));
+    }
+    Ok(())
+}
+
 impl AccountStore {
     /// Read conservative outstanding quote debits from the original account
     /// intent and RiskBook rows, never from a caller-supplied hold amount.
@@ -339,10 +385,11 @@ impl AccountStore {
         scope: (&str, &str),
         receipt: &CentralReceipt,
         input: &crate::risk::ReserveInput,
-        observation: (&crate::risk::CashSpotBuyInput, i64),
+        observation: (&crate::risk::CashSpotBuyInput, &CashSpotPlanSources),
     ) -> StoreResult<()> {
         use crate::risk::money::RiskAmount;
-        let (current, balance_at) = observation;
+        let (current, sources) = observation;
+        let balance_at = sources.funds_received_at_ms;
         Self::reserve_sql_transaction_with_owner(tx, Some(scope), receipt, input.now_ms, || {
             let header =
                 Self::find_intent_header_sql(tx, Some(scope), "intent_id", &input.intent_id)?
@@ -359,15 +406,7 @@ impl AccountStore {
             {
                 return Err(StoreError::Invalid("SPOT_RESERVE_INTENT_SOURCE_MISMATCH"));
             }
-            if input.now_ms < plan.sources.observed_at_ms
-                || input.now_ms - plan.sources.reference_received_at_ms > 5_000
-                || input.now_ms - plan.sources.fee_received_at_ms > 5_000
-                || input.now_ms - plan.sources.fee_exchange_at_ms > 5_000
-                || input.now_ms - plan.sources.quote_received_at_ms > 2_000
-                || input.now_ms - plan.sources.quote_exchange_at_ms > 2_000
-            {
-                return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
-            }
+            verify_cash_reserve_sources(&plan.sources, sources, input.now_ms)?;
             let peers = Self::cash_spot_peer_debits_sql(
                 tx,
                 scope,

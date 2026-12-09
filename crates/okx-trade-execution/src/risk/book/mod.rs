@@ -164,7 +164,7 @@ pub(crate) fn trial_cash_spot_reserve(
     input: &ReserveInput,
     census: &VerifiedCensus,
     receipt: &crate::CentralReceipt,
-    observation: (&crate::risk::CashSpotBuyInput, i64),
+    observation: (&crate::risk::CashSpotBuyInput, &crate::CashSpotPlanSources),
 ) -> Result<bool, &'static str> {
     use store::{ReserveDecision, RiskBookStore};
     let decision = RiskBookStore::reserve_unified_account_transaction_with_owner(
