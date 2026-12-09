@@ -383,6 +383,34 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Trusted native collector operation: atomically finalize a covered
+    /// delivered contract. Recomputes all allocations from original sources;
+    /// does not accept a caller-built financial batch or authorize trading.
+    pub async fn reconcile_futures_delivery(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: Vec<crate::FuturesLifecycleAddress>,
+        evidence: crate::StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        match self
+            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesDelivery {
+                account,
+                region,
+                side,
+                events,
+                evidence,
+            })
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills } => {
+                Ok(projected_fills)
+            }
+            _ => Err(StoreError::Invalid("FUTURES_DELIVERY_RECEIPT_UNEXPECTED")),
+        }
+    }
+
     /// Public price evidence only. No account position or monetary mutation.
     pub async fn record_futures_event_price(
         &self,

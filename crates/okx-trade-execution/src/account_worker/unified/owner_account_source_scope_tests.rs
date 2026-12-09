@@ -1580,6 +1580,102 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .unwrap();
     assert_eq!(attributed, 0);
 
+    // Independent flat current-position fixture for the terminal operation.
+    // The original quantity is corroborated by the captured delivery bill
+    // and fill/bill replay, not inferred from this current flat snapshot.
+    for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
+        let mut complete = cursor("fills", partition);
+        complete.cursor.clear();
+        owner
+            .ingest_source_page(
+                key('a'),
+                crate::IngestPage {
+                    cursor: Some(complete),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    owner
+        .project_account_nav(
+            key('a'),
+            crate::AccountNavSnapshot {
+                as_of: 200,
+                generation: 1,
+                source_version: "1:sequence-flat".into(),
+                source_ref: "sequence-flat-snapshot".into(),
+                equity_usd: Decimal::from(130),
+                balances: vec![("USDT".into(), Decimal::from(130))],
+                complete: true,
+            },
+        )
+        .await
+        .unwrap();
+    let evidence = crate::StrategyValuationEvidence {
+        account_key: key('a'),
+        account_nav_source: "sequence-flat-snapshot".into(),
+        as_of: 200,
+        conversion: conversion(),
+        venue_positions: Vec::new(),
+    };
+    let mut nonflat = evidence.clone();
+    nonflat.venue_positions.push(crate::ValuationPosition {
+        instrument_id: INSTRUMENT.into(),
+        signed_contracts: Decimal::ONE,
+        mark_price: Decimal::from(125),
+    });
+    let apply = |evidence| {
+        owner.reconcile_futures_delivery(
+            key('a'),
+            FuturesSourceRegion::Global,
+            FuturesPositionSide::Long,
+            addresses.clone(),
+            evidence,
+        )
+    };
+    assert!(matches!(
+        apply(nonflat).await,
+        Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
+    ));
+    assert_eq!(apply(evidence.clone()).await.unwrap(), 2);
+    assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
+    let committed = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM position_lots WHERE remaining_qty='0'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM fill_projection_pending",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT amount FROM finance_totals WHERE component='REALIZED_PNL'
+                     AND currency='USDT'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT amount FROM instance_finance_totals WHERE instance_id='manual'
+                     AND component='FUTURES_STRATEGY_PNL' AND currency='USDT'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_totals WHERE component='FUTURES_STRATEGY_PNL'",
+                    [],
+                    |row| row.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(committed, (1, 0, "30".into(), "30".into(), 0));
+
     // A genuine journal reversal is not another futures lifecycle bill.
     // The original immutable cash row remains present, but may no longer
     // authorize an attribution candidate after its money has been reversed.

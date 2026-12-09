@@ -14,6 +14,56 @@ impl AccountStore {
         account_scope: Option<(&str, &str)>,
         entries: &[FinanceEntry],
     ) -> StoreResult<Decimal> {
+        if entries.iter().any(|entry| {
+            crate::finance::FinanceComponentScope::of(&entry.component)
+                == crate::finance::FinanceComponentScope::StrategyOnly
+        }) {
+            return Err(StoreError::Invalid(
+                "FUTURES_STRATEGY_WRITE_REQUIRES_RECONCILIATION",
+            ));
+        }
+        Self::record_finance_entries_inner_sql(tx, account_scope, entries)
+    }
+
+    /// Only the lifecycle reconciler calls this with rows recomputed inside
+    /// the current writer transaction, never a caller-supplied IngestPage.
+    pub(crate) fn record_reconciled_futures_strategy_entries_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        entries: &[FinanceEntry],
+    ) -> StoreResult<()> {
+        if entries.iter().any(|entry| {
+            crate::finance::FinanceComponentScope::of(&entry.component)
+                != crate::finance::FinanceComponentScope::StrategyOnly
+                || entry.instance_id.as_deref().is_none_or(str::is_empty)
+                || entry.instance_id.as_deref() != Some(entry.allocation_leg.as_str())
+                || entry.reverses_entry_id.is_some()
+                || entry.time <= 0
+                || !entry.economic_event_key.starts_with("bill:")
+                || match entry.component.as_str() {
+                    crate::finance::FUTURES_STRATEGY_PNL_COMPONENT => {
+                        entry.currency != "USDT" || entry.source_ref != entry.economic_event_key
+                    }
+                    crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT => {
+                        entry.currency != "USD" || entry.amount <= Decimal::ZERO
+                    }
+                    _ => true,
+                }
+        }) {
+            return Err(StoreError::Invalid("FUTURES_STRATEGY_ENTRY_INVALID"));
+        }
+        let added_loss = Self::record_finance_entries_inner_sql(tx, Some(scope), entries)?;
+        if added_loss != Decimal::ZERO {
+            return Err(StoreError::Invalid("FUTURES_ACCOUNT_LOSS_DUPLICATE"));
+        }
+        Ok(())
+    }
+
+    fn record_finance_entries_inner_sql(
+        tx: &rusqlite::Transaction<'_>,
+        account_scope: Option<(&str, &str)>,
+        entries: &[FinanceEntry],
+    ) -> StoreResult<Decimal> {
         use rusqlite::{params_from_iter, types::Value};
         if let Some((installation, account)) = account_scope {
             Self::verify_source_account_sql(tx, installation, account)?;
@@ -27,13 +77,8 @@ impl AccountStore {
         };
         let mut added_loss = Decimal::ZERO;
         for e in entries {
-            if crate::finance::FinanceComponentScope::of(&e.component)
-                == crate::finance::FinanceComponentScope::StrategyOnly
-            {
-                return Err(StoreError::Invalid(
-                    "FUTURES_STRATEGY_WRITE_REQUIRES_RECONCILIATION",
-                ));
-            }
+            let strategy_only = crate::finance::FinanceComponentScope::of(&e.component)
+                == crate::finance::FinanceComponentScope::StrategyOnly;
             if e.component == "INTERNAL_CAPITAL_USD" {
                 return Err(StoreError::Invalid(
                     "CAPITAL_WRITE_REQUIRES_AUTHORIZED_OPERATION",
@@ -44,7 +89,9 @@ impl AccountStore {
             }
             // Proof is checked against raw fills/bills already inserted by
             // this same transaction, before a delta reaches durable totals.
-            Self::verify_strategy_finance_source_sql(tx, account_scope, e)?;
+            if !strategy_only {
+                Self::verify_strategy_finance_source_sql(tx, account_scope, e)?;
+            }
             // Reversals are economic facts, not an arbitrary positive credit.
             // Validate the original in this very transaction before changing
             // any totals. A missing/out-of-order original is retryable without
@@ -121,7 +168,7 @@ impl AccountStore {
                 tx.execute(match account_scope { None => "INSERT INTO instance_finance_totals VALUES(?1,?2,?3,?4) ON CONFLICT(instance_id,currency,component) DO UPDATE SET amount=excluded.amount", Some(_) => "INSERT INTO instance_finance_totals VALUES(?5,?6,?1,?2,?3,?4) ON CONFLICT(installation_id,account_key,instance_id,currency,component) DO UPDATE SET amount=excluded.amount" },
  params_from_iter(values(vec![instance.clone().into(),e.currency.clone().into(),e.component.clone().into(),exact(total).clone().into()])))?;
             }
-            if added == 1 {
+            if added == 1 && !strategy_only {
                 let prior: Option<String> = tx
                     .query_row(
                         match account_scope { None => "SELECT amount FROM finance_totals WHERE currency=?1 AND component=?2", Some(_) => "SELECT amount FROM finance_totals WHERE currency=?1 AND component=?2 AND installation_id=?3 AND account_key=?4" },
@@ -155,6 +202,8 @@ impl AccountStore {
                 || currency != e.currency
                 || instance != e.instance_id
                 || reversal != e.reverses_entry_id
+                || (strategy_only
+                    && (entry_id != e.entry_id || time != e.time || source != e.source_ref))
             {
                 return Err(StoreError::Invalid("CANONICAL_ECONOMIC_EVENT_CONFLICT"));
             }
@@ -170,14 +219,22 @@ impl AccountStore {
             )?;
             // Campaign accounting is conservative and never replenished by profits.
             // USD conversion must be supplied as its own attested component.
-            if added == 1 && e.component == "CAMPAIGN_LOSS_USD" {
+            if added == 1
+                && matches!(
+                    e.component.as_str(),
+                    "CAMPAIGN_LOSS_USD" | crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
+                )
+            {
                 if e.currency != "USD" || e.amount < Decimal::ZERO {
                     return Err(StoreError::Invalid("CAMPAIGN_USD_CONVERSION_REQUIRED"));
                 }
-                added_loss = added_loss
-                    .checked_add(e.amount)
-                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
-                let mut scopes = vec!["account".to_string()];
+                let mut scopes = Vec::new();
+                if !strategy_only {
+                    added_loss = added_loss
+                        .checked_add(e.amount)
+                        .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+                    scopes.push("account".to_string());
+                }
                 if let Some(instance) = &e.instance_id {
                     scopes.push(format!("strategy:{instance}"));
                 }

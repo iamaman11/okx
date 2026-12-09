@@ -214,6 +214,23 @@ fn apply_original_unified_finance_inner(
                 count: events.len(),
             })
         }
+        UnifiedFinanceWrite::ReconcileFuturesDelivery {
+            account,
+            region,
+            side,
+            events,
+            evidence,
+        } => {
+            let projected_fills = AccountStore::reconcile_futures_delivery_sql(
+                tx,
+                (installation, &account),
+                region,
+                side,
+                &events,
+                &evidence,
+            )?;
+            Ok(UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills })
+        }
         UnifiedFinanceWrite::RecordFuturesEventPrice { account, source } => {
             let receipt =
                 AccountStore::record_futures_event_price_sql(tx, installation, &account, &source)?;
