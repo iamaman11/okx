@@ -10,7 +10,10 @@ use okx_ipc_contracts::{
     account_governance::AccountControl,
     trading::{OrderConstraints, Protection, Sizing},
 };
-use okx_trade_execution::risk::{CashSpotBuyPlan, CashSpotOrderType};
+use okx_trade_execution::{
+    CashSpotPlanSources,
+    risk::{CashSpotBuyPlan, CashSpotOrderType},
+};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::time::Instant;
@@ -121,6 +124,51 @@ struct SourceAges {
     fee_exchange_ms: i64,
 }
 
+impl SourceAges {
+    fn check(sources: &CashSpotPlanSources, at: i64) -> Result<Self, String> {
+        let account_max = crate::config::ACCOUNT_MAX_AGE_MS;
+        let quote_max = crate::config::QUOTE_MAX_AGE_MS as i64;
+        Ok(Self {
+            reference_ms: source_age(
+                sources.reference_received_at_ms,
+                at,
+                account_max,
+                "SPOT_REFERENCE_STALE",
+            )?,
+            quote_receipt_ms: source_age(
+                sources.quote_received_at_ms,
+                at,
+                quote_max,
+                "SPOT_QUOTE_RECEIPT_STALE",
+            )?,
+            quote_exchange_ms: source_age(
+                sources.quote_exchange_at_ms,
+                at,
+                quote_max,
+                "SPOT_QUOTE_EXCHANGE_STALE",
+            )?,
+            funds_ms: source_age(
+                sources.funds_received_at_ms,
+                at,
+                account_max,
+                "SPOT_OWN_FUNDS_STALE",
+            )?,
+            fee_receipt_ms: source_age(
+                sources.fee_received_at_ms,
+                at,
+                account_max,
+                "ENTRY_FEE_SOURCE_STALE",
+            )?,
+            fee_exchange_ms: source_age(
+                sources.fee_exchange_at_ms,
+                at,
+                account_max,
+                "ENTRY_FEE_EXCHANGE_TIME_STALE",
+            )?,
+        })
+    }
+}
+
 fn source_age(at: i64, now: i64, max_age: i64, reason: &'static str) -> Result<i64, String> {
     if at <= 0 || !crate::config::evidence_fresh(at, now, max_age) {
         return Err(reason.into());
@@ -144,8 +192,8 @@ pub(super) struct CashSpotPreview {
     best_ask: String,
     best_ask_size: String,
     quote_exchange_timestamp_ms: String,
-    reference_generation: String,
-    fee_generation: String,
+    #[serde(flatten)]
+    sources: CashSpotPlanSources,
     source_ages: SourceAges,
     reservation_estimate: okx_trade_execution::risk::CashSpotReservationEstimate,
     native_risk_currency: &'static str,
@@ -297,49 +345,25 @@ impl TradeService {
         if funds.quote_currency != currency {
             return Err("SPOT_FUNDS_CURRENCY_MISMATCH".into());
         }
-        let mut source_ages = SourceAges {
-            reference_ms: source_age(
-                reference_at,
-                observed_at,
-                crate::config::ACCOUNT_MAX_AGE_MS,
-                "SPOT_REFERENCE_STALE",
-            )?,
-            quote_receipt_ms: source_age(
-                quote_at,
-                observed_at,
-                crate::config::QUOTE_MAX_AGE_MS as i64,
-                "SPOT_QUOTE_RECEIPT_STALE",
-            )?,
-            quote_exchange_ms: source_age(
-                exchange_at,
-                observed_at,
-                crate::config::QUOTE_MAX_AGE_MS as i64,
-                "SPOT_QUOTE_EXCHANGE_STALE",
-            )?,
-            funds_ms: source_age(
-                funds.observed_at_ms,
-                observed_at,
-                crate::config::ACCOUNT_MAX_AGE_MS,
-                "SPOT_OWN_FUNDS_STALE",
-            )?,
-            fee_receipt_ms: source_age(
-                fees.source_received_at
-                    .parse::<Timestamp>()
-                    .map_err(|_| "ENTRY_FEE_SOURCE_TIME_INVALID")?
-                    .as_millisecond(),
-                observed_at,
-                crate::config::ACCOUNT_MAX_AGE_MS,
-                "ENTRY_FEE_SOURCE_STALE",
-            )?,
-            fee_exchange_ms: source_age(
-                fees.exchange_timestamp_ms
-                    .parse::<i64>()
-                    .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?,
-                observed_at,
-                crate::config::ACCOUNT_MAX_AGE_MS,
-                "ENTRY_FEE_EXCHANGE_TIME_STALE",
-            )?,
+        let mut sources = CashSpotPlanSources {
+            reference_generation: rules.reference_generation.clone(),
+            fee_generation: fees.fee_generation.clone(),
+            reference_received_at_ms: reference_at,
+            quote_received_at_ms: quote_at,
+            quote_exchange_at_ms: exchange_at,
+            funds_received_at_ms: funds.observed_at_ms,
+            fee_received_at_ms: fees
+                .source_received_at
+                .parse::<Timestamp>()
+                .map_err(|_| "ENTRY_FEE_SOURCE_TIME_INVALID")?
+                .as_millisecond(),
+            fee_exchange_at_ms: fees
+                .exchange_timestamp_ms
+                .parse::<i64>()
+                .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?,
+            observed_at_ms: observed_at,
         };
+        SourceAges::check(&sources, observed_at)?;
         let fee_rate =
             verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, observed_at)?;
         trace.advance(PreviewStage::PeerDebits);
@@ -353,41 +377,11 @@ impl TradeService {
         if Instant::now() >= until {
             return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
         }
-        source_age(
-            exchange_at,
-            checked_at,
-            crate::config::QUOTE_MAX_AGE_MS as i64,
-            "SPOT_QUOTE_EXCHANGE_STALE",
-        )?;
-        source_age(
-            quote_at,
-            checked_at,
-            crate::config::QUOTE_MAX_AGE_MS as i64,
-            "SPOT_QUOTE_RECEIPT_STALE",
-        )?;
-        source_age(
-            funds.observed_at_ms,
-            checked_at,
-            crate::config::ACCOUNT_MAX_AGE_MS,
-            "SPOT_OWN_FUNDS_STALE",
-        )?;
-        verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, checked_at)?;
-        source_age(
-            reference_at,
-            checked_at,
-            crate::config::ACCOUNT_MAX_AGE_MS,
-            "SPOT_REFERENCE_STALE",
-        )?;
-        let sql_elapsed = checked_at - observed_at;
-        if sql_elapsed < 0 {
+        if checked_at < observed_at {
             return Err("SPOT_PREVIEW_CLOCK_REGRESSION".into());
         }
-        source_ages.reference_ms += sql_elapsed;
-        source_ages.quote_receipt_ms += sql_elapsed;
-        source_ages.quote_exchange_ms += sql_elapsed;
-        source_ages.funds_ms += sql_elapsed;
-        source_ages.fee_receipt_ms += sql_elapsed;
-        source_ages.fee_exchange_ms += sql_elapsed;
+        SourceAges::check(&sources, checked_at)?;
+        verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, checked_at)?;
         // A preview may size down before creating the immutable plan. A
         // subsequent reserve of that plan may not change its quantity.
         let available_after_peers = funds
@@ -470,8 +464,18 @@ impl TradeService {
             plan.limit_price(),
         )
         .map_err(err)?;
+        let calculation_digest = plan.calculation_digest().map_err(err)?;
+        let completed_at = now();
+        if Instant::now() >= until {
+            return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
+        }
+        if completed_at < checked_at {
+            return Err("SPOT_PREVIEW_CLOCK_REGRESSION".into());
+        }
+        sources.observed_at_ms = completed_at;
+        let source_ages = SourceAges::check(&sources, completed_at)?;
         Ok(CashSpotPreview {
-            calculation_digest: plan.calculation_digest().map_err(err)?,
+            calculation_digest,
             venue_order_terms,
             plan,
             policy_revision,
@@ -484,8 +488,7 @@ impl TradeService {
             best_ask: market.ticker.best_ask,
             best_ask_size: market.ticker.best_ask_size,
             quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
-            reference_generation: rules.reference_generation,
-            fee_generation: fees.fee_generation,
+            sources,
             source_ages,
             reservation_estimate,
             native_risk_currency: if currency == "USDT" {
@@ -520,6 +523,37 @@ mod tests {
         ] {
             assert!(!cash_pair_address(id));
         }
+    }
+
+    #[test]
+    fn cash_source_receipt_is_rechecked_at_completion() {
+        let mut sources = CashSpotPlanSources {
+            reference_generation: "reference".into(),
+            fee_generation: "fee".into(),
+            reference_received_at_ms: 10_000,
+            quote_received_at_ms: 10_000,
+            quote_exchange_at_ms: 10_000,
+            funds_received_at_ms: 10_000,
+            fee_received_at_ms: 10_000,
+            fee_exchange_at_ms: 10_000,
+            observed_at_ms: 10_000,
+        };
+        assert_eq!(
+            SourceAges::check(&sources, 10_000).unwrap().quote_exchange_ms,
+            0
+        );
+        let quote_max = crate::config::QUOTE_MAX_AGE_MS as i64;
+        sources.quote_exchange_at_ms = 9_999;
+        assert_eq!(
+            SourceAges::check(&sources, 10_000 + quote_max).err(),
+            Some("SPOT_QUOTE_EXCHANGE_STALE".into())
+        );
+        sources.quote_exchange_at_ms = 10_000;
+        sources.fee_exchange_at_ms = 10_001;
+        assert_eq!(
+            SourceAges::check(&sources, 10_000).err(),
+            Some("ENTRY_FEE_EXCHANGE_TIME_STALE".into())
+        );
     }
 
     #[test]
