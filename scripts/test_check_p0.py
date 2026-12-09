@@ -355,8 +355,19 @@ class FeedbackTests(unittest.TestCase):
         with patch("check_p0.tests", return_value="") as run_tests:
             execute({"engine"})
         self.assertEqual([call.args[0] for call in run_tests.call_args_list],
-                         ["okx-engine-domain", "okx-trade-execution", "okx-trading-engine"])
-        self.assertTrue(run_tests.call_args.kwargs["exact"])
+                         ["okx-engine-domain", "okx-trade-execution", "okx-api",
+                          "okx-trading-engine"])
+        api, engine = run_tests.call_args_list[-2:]
+        self.assertTrue(api.kwargs["exact"])
+        self.assertTrue(engine.kwargs["exact"])
+        self.assertTrue(any("exact_daily_and_delivery_sources" in name
+                            for name in api.kwargs["required"]))
+        self.assertTrue(any("refuses_missing_duplicate_wrong_time_kind" in name
+                            for name in api.kwargs["required"]))
+        self.assertTrue(any("exact_scheduled_address" in name
+                            for name in engine.kwargs["required"]))
+        self.assertTrue(any("futures_strategy_attribution_does_not_inflate_account_cash" in name
+                            for name in engine.kwargs["required"]))
         pages = [[{"filename": name, "status": "modified"} for name in (
             "crates/okx-trading-engine/src/query.rs",
             "crates/okx-research-protocol/src/analytics.rs",

@@ -66,6 +66,12 @@ LOCAL_COMPONENTS = {
 ENGINE_FEEDBACK = (
     "trade_service::strategies::pending_strategy_turn_does_not_delay_a_second_recovery_turn",
     "trade_service::strategies::budget_contract_tests::strategy_risk_budget_not_notional",
+    "source_capture::native_nav::futures_capture_tests::exact_scheduled_address_is_not_a_nearest_price",
+    "portfolio::tests::futures_strategy_attribution_does_not_inflate_account_cash",
+)
+FUTURES_HTTP_FEEDBACK = (
+    "public_data::futures_history::tests::exact_daily_and_delivery_sources_preserve_original_bytes_and_precision",
+    "public_data::futures_history::tests::refuses_missing_duplicate_wrong_time_kind_and_invalid_prices",
 )
 
 
@@ -557,6 +563,7 @@ def execute(scopes):
         # Ready independently runs the mandatory real isolation witnesses.
         tests("okx-engine-domain")
         tests("okx-trade-execution")
+        tests("okx-api", required=FUTURES_HTTP_FEEDBACK, exact=True)
         tests("okx-trading-engine", required=ENGINE_FEEDBACK, exact=True)
     if "kernel" in scopes:
         tests("okx-research-domain")
