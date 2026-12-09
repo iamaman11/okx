@@ -483,7 +483,10 @@ fn forward_v10_preserves_contract_plan_and_disallows_mixed_product_fields() {
     AccountStore::migrate_finance_installation(&mut db, "installation_test", &old).unwrap();
     let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
     assert_eq!(current.storage_schema_version, 11);
-    assert_eq!(AccountStore::plan_sql(&db, scope, "intent").unwrap(), old_plan);
+    assert_eq!(
+        AccountStore::plan_sql(&db, scope, "intent").unwrap(),
+        old_plan
+    );
     assert_eq!(
         db.query_row::<String, _, _>("SELECT plan_hash FROM intents", [], |r| r.get(0))
             .unwrap(),
@@ -526,6 +529,143 @@ fn forward_v10_preserves_contract_plan_and_disallows_mixed_product_fields() {
         AccountStore::inspect_finance_installation(&db, "installation_test").unwrap(),
         current
     );
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
+    use crate::risk::{CashSpotBuyInput, CashSpotBuyPlan, CashSpotOrderType, SpotBuyFeeCurrency};
+    use crate::{CashSpotIntentPlan, CashSpotPlanSources, Decision, IntentState, NewIntent};
+    use rust_decimal::Decimal;
+
+    let (path, mut db) = database();
+    AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
+    let scope = ("installation_test", "okx:real:test");
+    db.execute_batch(
+        "INSERT INTO account_meta VALUES
+         (1,'okx:real:test','installation_test',2,1,'verified-source','connect_0001','release');
+         INSERT INTO strategy_definition_versions VALUES
+         ('installation_test','okx:real:test','manual','1','{}','params',2);
+         INSERT INTO strategy_instances VALUES
+         ('installation_test','okx:real:test','manual','manual','1','{}',1,1,'100',NULL,'params');",
+    )
+    .unwrap();
+    let purchase = CashSpotBuyPlan::calculate(
+        "BTC-USDT",
+        CashSpotOrderType::Fok,
+        &CashSpotBuyInput {
+            quote_budget: Decimal::from(101),
+            available_quote: Decimal::from(100),
+            limit_price: Decimal::from(100),
+            tick_size: Decimal::new(1, 1),
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::from(10),
+            max_notional_usd: Decimal::from(1000),
+            usd_per_quote: Decimal::ONE,
+            fee_rate: Decimal::new(1, 3),
+            fee_currency: SpotBuyFeeCurrency::Base,
+        },
+    )
+    .unwrap();
+    let decision = Decision {
+        decision_id: "cash-decision".into(),
+        instance_id: None,
+        decision_at: 20,
+        input_digest: "inputs".into(),
+        policy_revision: 1,
+        code_version: "test".into(),
+    };
+    let mut intent = NewIntent {
+        plan: CashSpotIntentPlan {
+            purchase,
+            strategy_instance: "manual".into(),
+            strategy_definition_id: "manual".into(),
+            strategy_definition_version: "1".into(),
+            strategy_parameters_digest: "params".into(),
+            planned_loss_usd: Decimal::from(10),
+            stop_price: Decimal::from(95),
+            effective_entry_cap_usd: Decimal::from(101),
+            sources: CashSpotPlanSources {
+                reference_generation: "reference".into(),
+                fee_generation: "fee".into(),
+                reference_received_at_ms: 10,
+                quote_received_at_ms: 11,
+                quote_exchange_at_ms: 10,
+                funds_received_at_ms: 12,
+                fee_received_at_ms: 13,
+                fee_exchange_at_ms: 12,
+                observed_at_ms: 14,
+            },
+        },
+        intent_id: "cash-intent".into(),
+        idempotency_key: "cash-request".into(),
+        request_hash: "request".into(),
+        client_order_id: "cashclient".into(),
+        deadline: 100,
+        plan_hash: String::new(),
+        policy_revision: 1,
+        risk_increase: true,
+        instrument_id: "BTC-USDT".into(),
+    };
+    intent.plan_hash = intent.cash_plan_hash(scope.0, scope.1).unwrap();
+    {
+        let tx = db.transaction().unwrap();
+        assert!(
+            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &intent)
+                .unwrap()
+        );
+        assert!(
+            !AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &intent)
+                .unwrap()
+        );
+        let mut changed = intent.clone();
+        changed.plan.stop_price = Decimal::from(94);
+        assert!(matches!(
+            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &changed),
+            Err(StoreError::Invalid("SPOT_INTENT_PLAN_HASH_MISMATCH"))
+        ));
+        assert!(matches!(
+            AccountStore::plan_sql(&tx, Some(scope), "cash-intent"),
+            Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED"))
+        ));
+        assert!(matches!(
+            AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", "cash-intent"),
+            Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"))
+        ));
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
+        tx.commit().unwrap();
+    }
+    drop(db);
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let saved = AccountStore::read_cash_spot_intent_sql(&db, scope, "cash-request")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.plan, intent.plan);
+    assert_eq!(saved.plan_hash, intent.plan_hash);
+    assert_eq!(saved.state, IntentState::Prepared);
+    assert_eq!(saved.exchange_order_id, None);
+    assert!(
+        AccountStore::read_cash_spot_intent_sql(&db, (scope.0, "another"), "cash-request")
+            .unwrap()
+            .is_none()
+    );
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("DROP TRIGGER immutable_plan_update")
+        .unwrap();
+    tx.execute("UPDATE intent_plans SET quantity='2'", [])
+        .unwrap();
+    assert!(matches!(
+        AccountStore::read_cash_spot_intent_sql(&tx, scope, "cash-request"),
+        Err(StoreError::Invalid("SPOT_INTENT_PLAN_COLUMN_MISMATCH"))
+    ));
+    tx.rollback().unwrap();
     drop(db);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

@@ -1,0 +1,239 @@
+//! Immutable cash plan encoding and readback in the existing SQL owner.
+//! No separate lifecycle or send authority.
+use super::super::*;
+use sha2::{Digest, Sha256};
+
+impl CashSpotIntentPlan {
+    fn validate(&self, instrument: &str) -> StoreResult<()> {
+        if self.purchase.instrument_id() != instrument
+            || self.strategy_instance.is_empty()
+            || self.strategy_definition_id.is_empty()
+            || self.strategy_definition_version.is_empty()
+            || self.strategy_parameters_digest.is_empty()
+            || self.planned_loss_usd <= Decimal::ZERO
+            || self.stop_price <= Decimal::ZERO
+            || self.stop_price >= self.purchase.limit_price()
+            || self.effective_entry_cap_usd < self.purchase.modeled_total_cost_usd()
+        {
+            return Err(StoreError::Invalid("SPOT_INTENT_PLAN_INVALID"));
+        }
+        let s = &self.sources;
+        if s.reference_generation.is_empty()
+            || s.fee_generation.is_empty()
+            || s.observed_at_ms <= 0
+            || [
+                s.reference_received_at_ms,
+                s.quote_received_at_ms,
+                s.quote_exchange_at_ms,
+                s.funds_received_at_ms,
+                s.fee_received_at_ms,
+                s.fee_exchange_at_ms,
+            ]
+            .into_iter()
+            .any(|at| at <= 0 || at > s.observed_at_ms)
+        {
+            return Err(StoreError::Invalid("SPOT_INTENT_SOURCE_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+impl NewIntent<CashSpotIntentPlan> {
+    /// Scope and semantic identity are bound separately from the calculated
+    /// purchase. This does not certify balances, future FX or protection.
+    pub fn cash_plan_hash(&self, installation: &str, account: &str) -> StoreResult<String> {
+        self.plan.validate(&self.instrument_id)?;
+        if installation.is_empty()
+            || account.is_empty()
+            || self.intent_id.is_empty()
+            || self.idempotency_key.is_empty()
+            || self.client_order_id.is_empty()
+            || self.request_hash.is_empty()
+            || self.policy_revision <= 0
+            || self.deadline <= self.plan.sources.observed_at_ms
+            || !self.risk_increase
+        {
+            return Err(StoreError::Invalid("SPOT_INTENT_IDENTITY_INVALID"));
+        }
+        let mut plan = self.plan.clone();
+        plan.planned_loss_usd = plan.planned_loss_usd.normalize();
+        plan.stop_price = plan.stop_price.normalize();
+        plan.effective_entry_cap_usd = plan.effective_entry_cap_usd.normalize();
+        let body = serde_json::to_vec(&(
+            "okx.cash-spot-intent/v1",
+            installation,
+            account,
+            &self.intent_id,
+            &self.idempotency_key,
+            &self.request_hash,
+            &self.client_order_id,
+            &self.instrument_id,
+            self.policy_revision,
+            self.deadline,
+            self.risk_increase,
+            plan,
+        ))
+        .map_err(|_| StoreError::Invalid("SPOT_INTENT_ENCODING_INVALID"))?;
+        Ok(format!("{:x}", Sha256::digest(body)))
+    }
+}
+
+impl AccountStore {
+    /// Verify the original plan, shared SQL columns and immutable intent
+    /// hash. A contract row is not a cash plan. Missing/corrupt cash records
+    /// are never converted into fictitious derivative fields.
+    pub(super) fn cash_spot_plan_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        header: &StoredIntent<()>,
+    ) -> StoreResult<Option<CashSpotIntentPlan>> {
+        let raw = db
+            .query_row(
+                "SELECT product,cash_plan,operation,side,quantity,limit_price,
+                        stop_price,strategy_instance,planned_loss_usd,
+                        strategy_definition_id,strategy_definition_version,strategy_parameters_digest
+                 FROM intent_plans WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+                params![scope.0, scope.1, header.intent_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("INTENT_PLAN_MISSING"))?;
+        let (product, body, operation, side, qty, price, stop, strategy, loss, def, version, digest) =
+            raw;
+        if product == "contract" && body.is_none() {
+            return Ok(None);
+        }
+        if product != "spot" {
+            return Err(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"));
+        }
+        let plan: CashSpotIntentPlan = serde_json::from_str(
+            body.as_deref()
+                .ok_or(StoreError::Invalid("SPOT_INTENT_PLAN_MISSING"))?,
+        )
+        .map_err(|_| StoreError::Invalid("SPOT_INTENT_PLAN_CORRUPT"))?;
+        if operation != "open"
+            || side != "buy"
+            || decimal(qty)? != plan.purchase.estimate().gross_base
+            || decimal(price)? != plan.purchase.limit_price()
+            || stop.map(decimal).transpose()? != Some(plan.stop_price)
+            || decimal(loss)? != plan.planned_loss_usd
+            || strategy != plan.strategy_instance
+            || def != plan.strategy_definition_id
+            || version != plan.strategy_definition_version
+            || digest != plan.strategy_parameters_digest
+        {
+            return Err(StoreError::Invalid("SPOT_INTENT_PLAN_COLUMN_MISMATCH"));
+        }
+        let original = NewIntent {
+            plan,
+            intent_id: header.intent_id.clone(),
+            idempotency_key: header.idempotency_key.clone(),
+            request_hash: header.request_hash.clone(),
+            client_order_id: header.client_order_id.clone(),
+            deadline: header.deadline,
+            plan_hash: header.plan_hash.clone(),
+            policy_revision: header.policy_revision,
+            risk_increase: header.risk_increase,
+            instrument_id: header.instrument_id.clone(),
+        };
+        if original.cash_plan_hash(scope.0, scope.1)? != header.plan_hash {
+            return Err(StoreError::Invalid("SPOT_INTENT_PLAN_HASH_MISMATCH"));
+        }
+        Ok(Some(original.plan))
+    }
+
+    /// The actual SQL writer is tested through the original PREPARE
+    /// transaction. Keep it out of the runtime dispatcher until reservation,
+    /// recovery and all other consumers support the cash product.
+    #[cfg(test)]
+    pub(crate) fn prepare_cash_spot_sql_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        decision: &Decision,
+        intent: &NewIntent<CashSpotIntentPlan>,
+    ) -> StoreResult<bool> {
+        if intent.cash_plan_hash(scope.0, scope.1)? != intent.plan_hash {
+            return Err(StoreError::Invalid("SPOT_INTENT_PLAN_HASH_MISMATCH"));
+        }
+        let p = &intent.plan;
+        let body = serde_json::to_string(p)
+            .map_err(|_| StoreError::Invalid("SPOT_INTENT_ENCODING_INVALID"))?;
+        let inserted = Self::prepare_intent_sql(
+            tx,
+            Some(scope),
+            decision,
+            intent,
+            super::intents::PreparePlanFields {
+                quantity: p.purchase.estimate().gross_base,
+                limit_price: p.purchase.limit_price(),
+                planned_loss_usd: p.planned_loss_usd,
+                stop_price: Some(p.stop_price),
+                side: "buy",
+                strategy_instance: &p.strategy_instance,
+                strategy_definition_id: &p.strategy_definition_id,
+                strategy_definition_version: &p.strategy_definition_version,
+                strategy_parameters_digest: &p.strategy_parameters_digest,
+            },
+            || {
+                tx.execute(
+                    "INSERT INTO intent_plans(
+                     installation_id,account_key,intent_id,operation,side,quantity,limit_price,
+                     stop_price,strategy_instance,planned_loss_usd,strategy_definition_id,
+                     strategy_definition_version,strategy_parameters_digest,product,cash_plan)
+                     VALUES(?1,?2,?3,'open','buy',?4,?5,?6,?7,?8,?9,?10,?11,'spot',?12)",
+                    params![
+                        scope.0,
+                        scope.1,
+                        intent.intent_id,
+                        exact(p.purchase.estimate().gross_base),
+                        exact(p.purchase.limit_price()),
+                        exact(p.stop_price),
+                        p.strategy_instance,
+                        exact(p.planned_loss_usd),
+                        p.strategy_definition_id,
+                        p.strategy_definition_version,
+                        p.strategy_parameters_digest,
+                        body,
+                    ],
+                )?;
+                Ok(())
+            },
+        )?;
+        let saved =
+            Self::find_intent_header_sql(tx, Some(scope), "idempotency_key", &intent.idempotency_key)?
+                .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+        Self::cash_spot_plan_sql(tx, scope, &saved)?
+            .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
+        Ok(inserted)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_cash_spot_intent_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        key: &str,
+    ) -> StoreResult<Option<StoredIntent<CashSpotIntentPlan>>> {
+        let Some(header) = Self::find_intent_header_sql(db, Some(scope), "idempotency_key", key)?
+        else {
+            return Ok(None);
+        };
+        let plan = Self::cash_spot_plan_sql(db, scope, &header)?
+            .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
+        Ok(Some(header.with_plan(plan)))
+    }
+}

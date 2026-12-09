@@ -2,16 +2,16 @@ use super::super::*;
 
 /// Borrowed common plan facts used by the original PREPARE transaction.
 /// No product mechanics or duplicated durable financial state.
-struct PreparePlanFields<'a> {
-    quantity: Decimal,
-    limit_price: Decimal,
-    planned_loss_usd: Decimal,
-    stop_price: Option<Decimal>,
-    side: &'a str,
-    strategy_instance: &'a str,
-    strategy_definition_id: &'a str,
-    strategy_definition_version: &'a str,
-    strategy_parameters_digest: &'a str,
+pub(super) struct PreparePlanFields<'a> {
+    pub(super) quantity: Decimal,
+    pub(super) limit_price: Decimal,
+    pub(super) planned_loss_usd: Decimal,
+    pub(super) stop_price: Option<Decimal>,
+    pub(super) side: &'a str,
+    pub(super) strategy_instance: &'a str,
+    pub(super) strategy_definition_id: &'a str,
+    pub(super) strategy_definition_version: &'a str,
+    pub(super) strategy_parameters_digest: &'a str,
 }
 
 /// Older manual SQL commands persist NULL as the decision/receipt owner while
@@ -1193,7 +1193,7 @@ impl AccountStore {
     /// identity, policy, strategy version and decision ownership checks.
     /// Replay returns before either insert; errors propagate to the original
     /// caller's transaction/savepoint. No public header-only write exists.
-    fn prepare_intent_sql<P>(
+    pub(super) fn prepare_intent_sql<P>(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
         decision: &Decision,
@@ -1562,6 +1562,28 @@ impl AccountStore {
         column: &str,
         key: &str,
     ) -> StoreResult<Option<StoredIntent>> {
+        let Some(header) = Self::find_intent_header_sql(db, scope, column, key)? else {
+            return Ok(None);
+        };
+        // Cash plans may be read and verified, but are not yet admitted into
+        // derivative-only reserve/reconcile consumers.
+        if let Some(scope) = scope
+            && crate::finance::CashSpotPair::parse(&header.instrument_id).is_some()
+            && db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? >= 11
+            && Self::cash_spot_plan_sql(db, scope, &header)?.is_some()
+        {
+            return Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"));
+        }
+        let plan = Self::plan_sql(db, scope, &header.intent_id)?;
+        Ok(Some(header.with_plan(plan)))
+    }
+
+    pub(super) fn find_intent_header_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        column: &str,
+        key: &str,
+    ) -> StoreResult<Option<StoredIntent<()>>> {
         if !matches!(
             column,
             "intent_id" | "idempotency_key" | "client_order_id" | "exchange_order_id"
@@ -1591,7 +1613,7 @@ impl AccountStore {
             .query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| {
                 Ok((
                     StoredIntent {
-                        plan: IntentPlan::default(),
+                        plan: (),
                         intent_id: r.get(0)?,
                         idempotency_key: r.get(1)?,
                         request_hash: r.get(2)?,
@@ -1612,7 +1634,6 @@ impl AccountStore {
             .optional()?;
         raw.map(|(mut intent, state)| {
             intent.state = IntentState::parse(&state)?;
-            intent.plan = Self::plan_sql(db, scope, &intent.intent_id)?;
             Ok(intent)
         })
         .transpose()
@@ -1634,6 +1655,19 @@ impl AccountStore {
         if let Some((installation, account)) = scope {
             values.push(Value::Text(installation.to_owned()));
             values.push(Value::Text(account.to_owned()));
+        }
+        if let Some(scope) = scope
+            && db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? >= 11
+        {
+            let product: String = db.query_row(
+                "SELECT product FROM intent_plans
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+                params![scope.0, scope.1, id],
+                |r| r.get(0),
+            )?;
+            if product != "contract" {
+                return Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED"));
+            }
         }
         let (mut p, q, price, stop, loss, cv) =
             db.query_row(sql, params_from_iter(values.iter()), |r| {

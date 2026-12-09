@@ -136,6 +136,14 @@ impl CashSpotBuyPlan {
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
+    pub fn instrument_id(&self) -> &str {
+        &self.0.instrument
+    }
+
+    pub fn limit_price(&self) -> Decimal {
+        self.0.limit_price
+    }
+
     pub fn modeled_total_cost_usd(&self) -> Decimal {
         self.0.estimate.modeled_total_cost_usd
     }

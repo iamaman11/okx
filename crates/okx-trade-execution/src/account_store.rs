@@ -205,8 +205,8 @@ impl IntentState {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredIntent {
-    pub plan: IntentPlan,
+pub struct StoredIntent<P = IntentPlan> {
+    pub plan: P,
     pub intent_id: String,
     pub idempotency_key: String,
     pub request_hash: String,
@@ -221,6 +221,27 @@ pub struct StoredIntent {
     pub exchange_order_id: Option<String>,
     pub incident: Option<String>,
 }
+impl StoredIntent<()> {
+    fn with_plan<P>(self, plan: P) -> StoredIntent<P> {
+        StoredIntent {
+            plan,
+            intent_id: self.intent_id,
+            idempotency_key: self.idempotency_key,
+            request_hash: self.request_hash,
+            client_order_id: self.client_order_id,
+            state: self.state,
+            revision: self.revision,
+            deadline: self.deadline,
+            plan_hash: self.plan_hash,
+            policy_revision: self.policy_revision,
+            risk_increase: self.risk_increase,
+            instrument_id: self.instrument_id,
+            exchange_order_id: self.exchange_order_id,
+            incident: self.incident,
+        }
+    }
+}
+
 /// Exact durable SQL witness that no local POST claim was ever committed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnsentSqlReceipt {
@@ -347,6 +368,38 @@ pub struct IntentPlan {
     pub planned_loss_usd: Decimal,
     pub source_generation: i64,
 }
+/// Captured source identifiers and local receipt times. They must be
+/// independently authenticated at admission; a plan hash alone is not proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotPlanSources {
+    pub reference_generation: String,
+    pub fee_generation: String,
+    pub reference_received_at_ms: i64,
+    pub quote_received_at_ms: i64,
+    pub quote_exchange_at_ms: i64,
+    pub funds_received_at_ms: i64,
+    pub fee_received_at_ms: i64,
+    pub fee_exchange_at_ms: i64,
+    pub observed_at_ms: i64,
+}
+
+/// Immutable cash purchase plan. The protected-loss model and the economic
+/// entry cap are different values. Neither authorizes a venue mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotIntentPlan {
+    pub purchase: crate::risk::CashSpotBuyPlan,
+    pub strategy_instance: String,
+    pub strategy_definition_id: String,
+    pub strategy_definition_version: String,
+    pub strategy_parameters_digest: String,
+    pub planned_loss_usd: Decimal,
+    pub stop_price: Decimal,
+    pub effective_entry_cap_usd: Decimal,
+    pub sources: CashSpotPlanSources,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProtectionReceipt {
     pub intent_id: String,

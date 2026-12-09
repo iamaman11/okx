@@ -2,6 +2,7 @@ mod campaign_capture;
 mod definitions;
 mod finance;
 pub(in crate::account_store) mod finance_installation;
+mod intent_cash_spot;
 mod intents;
 mod orders;
 mod projections;
