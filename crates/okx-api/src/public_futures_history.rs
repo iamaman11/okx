@@ -177,7 +177,8 @@ impl PublicDataApi {
 mod tests {
     use super::*;
     use crate::{
-        HttpRequest, HttpSend, HttpTransport, OkxPublicClient, RateBudget, RawHttpResponse, Region,
+        Credentials, HttpRequest, HttpSend, HttpTransport, OkxRestClient, RateBudget,
+        RawHttpResponse, Region,
     };
     use std::{sync::Arc, time::Instant};
 
@@ -193,6 +194,16 @@ mod tests {
         fn send(&self, request: HttpRequest, _deadline: Instant) -> HttpSend<'_> {
             Box::pin(async move {
                 assert_eq!(request.method(), "GET");
+                // The public client borrowed by Engine must not send any
+                // private credentials, even when it shares the transport.
+                for name in [
+                    "ok-access-key",
+                    "ok-access-sign",
+                    "ok-access-passphrase",
+                    "ok-access-timestamp",
+                ] {
+                    assert!(!request.headers().contains_key(name));
+                }
                 let path = match self.kind {
                     FuturesPriceKind::DailySettlement => "/api/v5/public/settlement-history",
                     FuturesPriceKind::Delivery => "/api/v5/public/delivery-exercise-history",
@@ -220,15 +231,18 @@ mod tests {
 
     fn api(kind: FuturesPriceKind, body: &[u8]) -> PublicDataApi {
         PublicDataApi::new(
-            OkxPublicClient::with_http_transport(
+            OkxRestClient::with_http_transport(
                 OkxEnvironment::new(Region::Global, false),
+                Credentials::new("test-key".into(), "test-secret".into(), "test-passphrase".into())
+                    .unwrap(),
                 RateBudget::new(),
                 Arc::new(RecordedPrice {
                     kind,
                     body: body.to_vec(),
                 }),
             )
-            .unwrap(),
+            .unwrap()
+            .public_client(),
         )
     }
 
