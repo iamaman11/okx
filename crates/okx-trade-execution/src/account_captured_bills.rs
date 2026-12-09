@@ -445,8 +445,7 @@ impl AccountStore {
         side: crate::finance::FuturesPositionSide,
         events: &[FuturesLifecycleAddress],
     ) -> StoreResult<FuturesLifecycleBatch> {
-        Self::futures_lifecycle_windows_sql(db, scope, region, side, events)
-            .map(|(batch, _)| batch)
+        Self::futures_lifecycle_windows_sql(db, scope, region, side, events).map(|(batch, _)| batch)
     }
 
     fn futures_lifecycle_windows_sql(
@@ -469,14 +468,8 @@ impl AccountStore {
             {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
             }
-            let (candidate, next) = Self::futures_lifecycle_step_sql(
-                db,
-                scope,
-                region,
-                address,
-                side,
-                anchors.last(),
-            )?;
+            let (candidate, next) =
+                Self::futures_lifecycle_step_sql(db, scope, region, address, side, anchors.last())?;
             if results.last().is_some_and(|previous| {
                 previous.event.instrument_id != candidate.event.instrument_id
             }) {
@@ -556,8 +549,7 @@ impl AccountStore {
             .collect::<Result<Vec<_>, _>>()?;
         if raw.len() > 100
             || raw.last().is_none_or(|(_, k, _)| k != &kind)
-            || raw.iter().filter(|(_, k, _)| k != "34:355").count()
-                != usize::from(kind != "34:355")
+            || raw.iter().filter(|(_, k, _)| k != "34:355").count() != usize::from(kind != "34:355")
         {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
         }
@@ -637,7 +629,8 @@ impl AccountStore {
         let mut ids = batch.projected_fill_ids.clone();
         let mut entries = batch.strategy_entries.clone();
         if delivered {
-            if observed != Decimal::ZERO || lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO)
+            if observed != Decimal::ZERO
+                || lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO)
             {
                 return Err(invalid());
             }
