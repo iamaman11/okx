@@ -143,9 +143,12 @@ pub struct Decision {
     pub policy_revision: i64,
     pub code_version: String,
 }
+/// One intent identity and lifecycle for every product. The plan parameter
+/// carries the actual product mechanics; a contract plan remains the
+/// concrete type accepted by today's executable path.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct NewIntent {
-    pub plan: IntentPlan,
+pub struct NewIntent<P = IntentPlan> {
+    pub plan: P,
     pub intent_id: String,
     pub idempotency_key: String,
     pub request_hash: String,

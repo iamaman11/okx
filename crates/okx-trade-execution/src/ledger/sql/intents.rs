@@ -1,5 +1,19 @@
 use super::super::*;
 
+/// Borrowed common plan facts used by the original PREPARE transaction.
+/// No product mechanics or duplicated durable financial state.
+struct PreparePlanFields<'a> {
+    quantity: Decimal,
+    limit_price: Decimal,
+    planned_loss_usd: Decimal,
+    stop_price: Option<Decimal>,
+    side: &'a str,
+    strategy_instance: &'a str,
+    strategy_definition_id: &'a str,
+    strategy_definition_version: &'a str,
+    strategy_parameters_digest: &'a str,
+}
+
 /// Older manual SQL commands persist NULL as the decision/receipt owner while
 /// their plan is explicitly manual. Preserve that representation and its replay;
 /// NULL is never an implicit owner for a named strategy's new intent or grant.
@@ -1154,6 +1168,39 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("INVALID_CONTRACT_MECHANICS"));
         }
+        Self::prepare_intent_sql(
+            tx,
+            scope,
+            decision,
+            intent,
+            PreparePlanFields {
+                quantity: intent.plan.quantity,
+                limit_price: intent.plan.limit_price,
+                planned_loss_usd: intent.plan.planned_loss_usd,
+                stop_price: intent.plan.stop_price,
+                side: &intent.plan.side,
+                strategy_instance: &intent.plan.strategy_instance,
+                strategy_definition_id: &intent.plan.strategy_definition_id,
+                strategy_definition_version: &intent.plan.strategy_definition_version,
+                strategy_parameters_digest: &intent.plan.strategy_parameters_digest,
+            },
+            || Self::insert_contract_plan_sql(tx, scope, intent),
+        )
+    }
+
+    /// The one PREPARED transition, independent of the product's economics.
+    /// The plan writer is called exactly once, in the same transaction, after
+    /// identity, policy, strategy version and decision ownership checks.
+    /// Replay returns before either insert; errors propagate to the original
+    /// caller's transaction/savepoint. No public header-only write exists.
+    fn prepare_intent_sql<P>(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        decision: &Decision,
+        intent: &NewIntent<P>,
+        plan: PreparePlanFields<'_>,
+        write_plan: impl FnOnce() -> StoreResult<()>,
+    ) -> StoreResult<bool> {
         if let Some((installation, account)) = scope {
             if installation.is_empty() || account.is_empty() {
                 return Err(StoreError::Invalid("UNIFIED_PREPARE_SCOPE_INVALID"));
@@ -1196,11 +1243,11 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("INVALID_INTENT_DEADLINE_OR_POLICY"));
         }
-        if intent.plan.quantity <= Decimal::ZERO
-            || intent.plan.limit_price <= Decimal::ZERO
-            || intent.plan.planned_loss_usd < Decimal::ZERO
-            || !matches!(intent.plan.side.as_str(), "buy" | "sell")
-            || intent.plan.stop_price.is_some_and(|p| p <= Decimal::ZERO)
+        if plan.quantity <= Decimal::ZERO
+            || plan.limit_price <= Decimal::ZERO
+            || plan.planned_loss_usd < Decimal::ZERO
+            || !matches!(plan.side, "buy" | "sell")
+            || plan.stop_price.is_some_and(|p| p <= Decimal::ZERO)
         {
             return Err(StoreError::Invalid("INVALID_INTENT_PLAN"));
         }
@@ -1214,7 +1261,7 @@ impl AccountStore {
                   AND v.version=i.definition_version
                   AND v.parameters_digest=i.parameters_digest
                  WHERE i.installation_id=?1 AND i.account_key=?2 AND i.instance_id=?3",
-                params![installation, account, intent.plan.strategy_instance],
+                params![installation, account, plan.strategy_instance],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?,
             None => tx.query_row(
@@ -1224,19 +1271,19 @@ impl AccountStore {
                   AND v.version=i.definition_version
                   AND v.parameters_digest=i.parameters_digest
                  WHERE i.instance_id=?1",
-                [&intent.plan.strategy_instance],
+                [&plan.strategy_instance],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?,
         };
-        if definition.0 != intent.plan.strategy_definition_id
-            || definition.1 != intent.plan.strategy_definition_version
-            || definition.2 != intent.plan.strategy_parameters_digest
+        if definition.0 != plan.strategy_definition_id
+            || definition.1 != plan.strategy_definition_version
+            || definition.2 != plan.strategy_parameters_digest
         {
             return Err(StoreError::Invalid("STRATEGY_VERSION_CHANGED"));
         }
         if !strategy_owner_matches_plan(
             decision.instance_id.as_deref(),
-            &intent.plan.strategy_instance,
+            plan.strategy_instance,
         ) {
             return Err(StoreError::Invalid("STRATEGY_OWNER_MISMATCH"));
         }
@@ -1331,9 +1378,62 @@ impl AccountStore {
                         decision.decision_at
                     ],
                 )?;
+            }
+            None => {
                 tx.execute(
-                    "INSERT INTO intent_plans VALUES(
-                     ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                    "INSERT INTO intents(intent_id,idempotency_key,request_hash,decision_id,state,revision,client_order_id,deadline,plan_hash,policy_revision,risk_increase,instrument_id,created_at,updated_at)
+                     VALUES(?1,?2,?3,?4,'PREPARED',0,?5,?6,?7,?8,?9,?10,?11,?11)",
+                    params![
+                        intent.intent_id, intent.idempotency_key, intent.request_hash,
+                        decision.decision_id, intent.client_order_id, intent.deadline,
+                        intent.plan_hash, intent.policy_revision, intent.risk_increase,
+                        intent.instrument_id, decision.decision_at
+                    ],
+                )?;
+            }
+        }
+        write_plan()?;
+        if claimed_strategy {
+            match scope {
+                Some((installation, account)) => {
+                    tx.execute(
+                        "UPDATE strategy_instances SET last_decision_key=?4
+                         WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3",
+                        params![
+                            installation,
+                            account,
+                            plan.strategy_instance,
+                            intent.idempotency_key
+                        ],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "UPDATE strategy_instances SET last_decision_key=?2 WHERE instance_id=?1",
+                        params![plan.strategy_instance, intent.idempotency_key],
+                    )?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The existing derivative record uses explicit columns, rather than a
+    /// positional INSERT tied to the entire table's shape.
+    fn insert_contract_plan_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        intent: &NewIntent,
+    ) -> StoreResult<()> {
+        match scope {
+            Some((installation, account)) => {
+                tx.execute(
+                    "INSERT INTO intent_plans(
+                     installation_id,account_key,intent_id,operation,side,quantity,limit_price,
+                     stop_price,strategy_instance,planned_loss_usd,source_generation,position_side,
+                     private_source_generation,contract_value,inverse,settlement_currency,
+                     strategy_definition_id,strategy_definition_version,strategy_parameters_digest)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
                     params![
                         installation,
                         account,
@@ -1359,17 +1459,12 @@ impl AccountStore {
             }
             None => {
                 tx.execute(
-                    "INSERT INTO intents(intent_id,idempotency_key,request_hash,decision_id,state,revision,client_order_id,deadline,plan_hash,policy_revision,risk_increase,instrument_id,created_at,updated_at)
-                     VALUES(?1,?2,?3,?4,'PREPARED',0,?5,?6,?7,?8,?9,?10,?11,?11)",
-                    params![
-                        intent.intent_id, intent.idempotency_key, intent.request_hash,
-                        decision.decision_id, intent.client_order_id, intent.deadline,
-                        intent.plan_hash, intent.policy_revision, intent.risk_increase,
-                        intent.instrument_id, decision.decision_at
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO intent_plans VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    "INSERT INTO intent_plans(
+                     intent_id,operation,side,quantity,limit_price,stop_price,strategy_instance,
+                     planned_loss_usd,source_generation,position_side,private_source_generation,
+                     contract_value,inverse,settlement_currency,strategy_definition_id,
+                     strategy_definition_version,strategy_parameters_digest)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                     params![
                         intent.intent_id, intent.plan.operation, intent.plan.side,
                         exact(intent.plan.quantity), exact(intent.plan.limit_price),
@@ -1383,29 +1478,7 @@ impl AccountStore {
                 )?;
             }
         }
-        if claimed_strategy {
-            match scope {
-                Some((installation, account)) => {
-                    tx.execute(
-                        "UPDATE strategy_instances SET last_decision_key=?4
-                         WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3",
-                        params![
-                            installation,
-                            account,
-                            intent.plan.strategy_instance,
-                            intent.idempotency_key
-                        ],
-                    )?;
-                }
-                None => {
-                    tx.execute(
-                        "UPDATE strategy_instances SET last_decision_key=?2 WHERE instance_id=?1",
-                        params![intent.plan.strategy_instance, intent.idempotency_key],
-                    )?;
-                }
-            }
-        }
-        Ok(true)
+        Ok(())
     }
 
     pub fn prepare(

@@ -634,7 +634,7 @@ pub(super) fn verify_post_held_entry_sources(
     fx: &UsdConversion,
     observed_at_ms: i64,
 ) -> Result<(), String> {
-    let current_fee = entry_budget::verified_entry_fee_rate(
+    let current_fee = order_terms::verified_entry_fee_rate(
         fee,
         &quote.instrument_id,
         reference_generation,

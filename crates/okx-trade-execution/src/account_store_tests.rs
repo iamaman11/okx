@@ -6414,6 +6414,59 @@ fn intent_with_plan_hash_and_id(
     s.prepare(&d, &i).unwrap()
 }
 #[test]
+fn prepare_rolls_back_identity_and_decision_when_product_plan_write_fails() {
+    let mut s = store();
+    let original = intent(&mut s);
+    let decision = Decision {
+        decision_id: "second-decision".into(),
+        instance_id: None,
+        decision_at: 2,
+        input_digest: "second-input".into(),
+        policy_revision: 1,
+        code_version: "test".into(),
+    };
+    let next = NewIntent {
+        plan: original.plan,
+        intent_id: "second-intent".into(),
+        idempotency_key: "second-request".into(),
+        request_hash: "second-body".into(),
+        client_order_id: "secondclient".into(),
+        deadline: 100,
+        plan_hash: "second-plan".into(),
+        policy_revision: 1,
+        risk_increase: true,
+        instrument_id: "BTC-USDT-SWAP".into(),
+    };
+    s.connection
+        .execute_batch(
+            "CREATE TRIGGER reject_fixture_plan BEFORE INSERT ON intent_plans
+             BEGIN SELECT RAISE(ABORT,'FIXTURE_PLAN_WRITE_FAILED'); END;",
+        )
+        .unwrap();
+    assert!(s.prepare(&decision, &next).is_err());
+    assert!(s.intent("second-intent").unwrap().is_none());
+    assert_eq!(
+        s.connection
+            .query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM decisions WHERE decision_id='second-decision'",
+                [],
+                |row| row.get(0)
+            )
+            .unwrap(),
+        0
+    );
+    s.connection
+        .execute_batch("DROP TRIGGER reject_fixture_plan")
+        .unwrap();
+    let saved = s.prepare(&decision, &next).unwrap();
+    assert_eq!(saved.intent_id, "second-intent");
+    assert_eq!(saved.plan, next.plan);
+    let replay = s.prepare(&decision, &next).unwrap();
+    assert_eq!(replay.intent_id, saved.intent_id);
+    assert_eq!(replay.plan, saved.plan);
+}
+
+#[test]
 fn cash_pair_cannot_be_prepared_as_a_derivative_contract() {
     let mut s = store();
     let original = intent(&mut s);
