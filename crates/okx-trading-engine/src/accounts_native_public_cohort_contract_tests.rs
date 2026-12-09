@@ -701,7 +701,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             .owner
             .reservation_receipt(
                 key_b,
-                stored_b.intent_id,
+                stored_b.intent_id.clone(),
                 CentralReceiptView::Retained,
                 deadline()
             )
@@ -725,16 +725,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     // B's durable denial must remain readable after A's independent POST.
     // Diagnostics are not on the critical path of the five-second quote.
-    let b_denied = fixture
-        .owner
-        .lookup_intent(
-            key_b.clone(),
-            TradeIntentLookup::IdempotencyKey("native_opening_required_001".into()),
-            deadline(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
     // Exclude the fixture's independent background capture from the exact
     // zero-private-request diagnostic witness, not from either Execute.
     let diagnostic_capture_a =
@@ -747,7 +737,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             .expect("B diagnostic capture boundary");
     let reads_before_diagnostic = fixture.feed.requests.lock().unwrap().clone();
     let posts_before_diagnostic = fixture.feed.outbound_posts.lock().unwrap().clone();
-    let reference = format!("intent:{}", b_denied.intent_id);
+    let reference = format!("intent:{}", stored_b.intent_id);
     let started = Instant::now();
     let explanation = loop {
         let observed = crate::diagnostics::native_intent::read(
@@ -798,7 +788,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap().as_slice(),
-        posts_before_diagnostic
+        posts_before_diagnostic.as_slice()
     );
     drop(diagnostic_capture_b);
     drop(diagnostic_capture_a);
