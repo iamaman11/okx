@@ -129,6 +129,7 @@ fn source_age(at: i64, now: i64, max_age: i64, reason: &'static str) -> Result<i
 pub(super) struct CashSpotPreview {
     #[serde(flatten)]
     plan: CashSpotBuyPlan,
+    calculation_digest: String,
     policy_revision: u64,
     requested_budget_usd: String,
     effective_budget_usd: String,
@@ -364,12 +365,12 @@ impl TradeService {
             fee_rate,
             fee_currency: funds.fee_currency,
         };
-        let plan =
-            CashSpotBuyPlan::calculate(instrument, terms.order_type, &input).map_err(err)?;
+        let plan = CashSpotBuyPlan::calculate(instrument, terms.order_type, &input).map_err(err)?;
         if plan.modeled_total_cost_usd() > effective {
             return Err("SPOT_BUY_ROUNDING_EXCEEDS_LIMIT".into());
         }
         Ok(CashSpotPreview {
+            calculation_digest: plan.calculation_digest().map_err(err)?,
             plan,
             policy_revision,
             requested_budget_usd: exact(requested),

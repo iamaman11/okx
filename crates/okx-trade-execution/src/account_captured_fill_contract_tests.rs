@@ -287,5 +287,38 @@ fn native_external_spot_sale_is_cash_not_a_short_and_replay_preserves_source() {
             expected
         );
     }
+    let mut unlinked = input;
+    let row = &mut unlinked.rows[0];
+    row.bill_id.clear();
+    row.fill.trade_id = "unlinked-spot-trade".into();
+    row.fill.fill_id = "BTC-USDT:unlinked-spot-trade:spot-order".into();
+    assert!(matches!(
+        apply(unlinked).unwrap(),
+        UnifiedFinanceWriteReceipt::SourcePageIngested
+    ));
+    dispatch(
+        &tx,
+        "installation",
+        UnifiedFinanceWrite::ProjectPendingFills {
+            account: "captured-spot".into(),
+            limit: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        tx.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        1,
+        "unlinked cash fill must not debit an independent fee before the original bill"
+    );
+    assert_eq!(
+        tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM fills", [], |r| r.get(0))
+            .unwrap(),
+        2
+    );
     tx.commit().unwrap();
 }

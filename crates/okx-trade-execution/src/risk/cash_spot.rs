@@ -2,17 +2,19 @@
 use crate::risk::money::RiskAmount;
 use crate::{StoreError, StoreResult};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// For a cash buy, OKX feeType 0 charges the acquired base asset;
 /// feeType 1 charges the quote asset. Unknown settings are not defaulted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpotBuyFeeCurrency {
     Base,
     Quote,
 }
 
 /// A bounded cash limit purchase. No derivative order or position mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CashSpotOrderType {
     Limit,
@@ -40,7 +42,8 @@ impl CashSpotOrderType {
 }
 
 /// All quantities use actual asset units, not derivative contracts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashSpotBuyInput {
     pub quote_budget: Decimal,
     pub available_quote: Decimal,
@@ -55,7 +58,8 @@ pub struct CashSpotBuyInput {
     pub fee_currency: SpotBuyFeeCurrency,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashSpotBuyQuote {
     pub gross_base: Decimal,
     pub modeled_net_base: Decimal,
@@ -67,18 +71,26 @@ pub struct CashSpotBuyQuote {
     pub modeled_total_cost_usd: Decimal,
 }
 
-/// Validated product-specific plan for a cash buy estimate. Private fields
-/// and no Deserialize prevent callers from constructing a fabricated estimate.
-/// This is not a durable intent, reservation, or one-shot send capability.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct CashSpotBuyPlan {
+/// Complete calculation witness; only the checked public wrapper can be
+/// constructed. This record never conveys authenticated source authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CashSpotBuyRecord {
     instrument: String,
     base_currency: String,
     quote_currency: String,
     order_type: CashSpotOrderType,
     limit_price: Decimal,
+    calculation_input: CashSpotBuyInput,
     estimate: CashSpotBuyQuote,
 }
+
+/// Validated cash purchase calculation, with exact inputs for independent
+/// recomputation. Reopening serialized data recomputes rather than trusting
+/// stored output. This is not a reservation or a one-shot send capability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct CashSpotBuyPlan(CashSpotBuyRecord);
 
 impl CashSpotBuyPlan {
     pub fn calculate(
@@ -88,23 +100,64 @@ impl CashSpotBuyPlan {
     ) -> StoreResult<Self> {
         let pair = crate::finance::CashSpotPair::parse(instrument)
             .ok_or(StoreError::Invalid("SPOT_BUY_REFERENCE_INVALID"))?;
-        let estimate = cash_spot_buy_estimate(input)?;
-        Ok(Self {
+        let mut input = input.clone();
+        for value in [
+            &mut input.quote_budget,
+            &mut input.available_quote,
+            &mut input.limit_price,
+            &mut input.tick_size,
+            &mut input.lot_size,
+            &mut input.min_base,
+            &mut input.max_base,
+            &mut input.max_notional_usd,
+            &mut input.usd_per_quote,
+            &mut input.fee_rate,
+        ] {
+            *value = value.normalize();
+        }
+        let estimate = cash_spot_buy_estimate(&input)?;
+        Ok(Self(CashSpotBuyRecord {
             instrument: instrument.to_owned(),
             base_currency: pair.base.to_owned(),
             quote_currency: pair.quote.to_owned(),
             order_type,
-            limit_price: input.limit_price.normalize(),
+            limit_price: input.limit_price,
+            calculation_input: input,
             estimate,
-        })
+        }))
+    }
+
+    /// The calculation digest does NOT include account/policy/source
+    /// provenance or authorization. The future durable intent must bind those
+    /// independently rather than treating this digest as its final plan hash.
+    pub fn calculation_digest(&self) -> StoreResult<String> {
+        let bytes = serde_json::to_vec(&("okx.cash-spot-buy-calculation/v1", &self.0))
+            .map_err(|_| StoreError::Invalid("SPOT_BUY_CALCULATION_ENCODING_INVALID"))?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn modeled_total_cost_usd(&self) -> Decimal {
-        self.estimate.modeled_total_cost_usd
+        self.0.estimate.modeled_total_cost_usd
     }
 
     pub fn estimate(&self) -> &CashSpotBuyQuote {
-        &self.estimate
+        &self.0.estimate
+    }
+}
+
+impl<'de> Deserialize<'de> for CashSpotBuyPlan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let record = CashSpotBuyRecord::deserialize(deserializer)?;
+        let verified = Self::calculate(
+            &record.instrument,
+            record.order_type,
+            &record.calculation_input,
+        )
+        .map_err(serde::de::Error::custom)?;
+        if verified.0 != record {
+            return Err(serde::de::Error::custom("SPOT_BUY_CALCULATION_MISMATCH"));
+        }
+        Ok(verified)
     }
 }
 
@@ -246,10 +299,46 @@ mod tests {
         assert!(wire.get("contract_value").is_none());
         assert!(wire.get("position_side").is_none());
         for instrument in ["BTC-USDT-SWAP", "BTC-USDT-261225", "BTC-BTC"] {
-            assert!(CashSpotBuyPlan::calculate(instrument, CashSpotOrderType::Fok, &input).is_err());
+            assert!(
+                CashSpotBuyPlan::calculate(instrument, CashSpotOrderType::Fok, &input).is_err()
+            );
         }
         assert!(CashSpotOrderType::parse("market").is_err());
         assert!(CashSpotOrderType::parse("post_only").is_err());
+    }
+
+    #[test]
+    fn cash_calculation_reopens_only_after_exact_recomputation() {
+        let input = cash_input();
+        let plan = CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
+        let digest = plan.calculation_digest().unwrap();
+        let wire = serde_json::to_value(&plan).unwrap();
+        let reopened: CashSpotBuyPlan = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(reopened, plan);
+        assert_eq!(reopened.calculation_digest().unwrap(), digest);
+        for (field, value) in [
+            ("base_currency", serde_json::json!("ETH")),
+            ("limit_price", serde_json::json!("101")),
+            ("contract_value", serde_json::json!("1")),
+        ] {
+            let mut changed = wire.clone();
+            changed[field] = value;
+            assert!(serde_json::from_value::<CashSpotBuyPlan>(changed).is_err());
+        }
+        let mut changed = wire.clone();
+        changed["estimate"]["gross_base"] = serde_json::json!("2");
+        assert!(serde_json::from_value::<CashSpotBuyPlan>(changed).is_err());
+        let mut changed = wire;
+        changed["calculation_input"]["available_quote"] = serde_json::json!("0");
+        assert!(serde_json::from_value::<CashSpotBuyPlan>(changed).is_err());
+        let mut equivalent = input;
+        equivalent.limit_price = dec("100.000");
+        let same =
+            CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &equivalent).unwrap();
+        assert_eq!(same.calculation_digest().unwrap(), digest);
+        let ioc =
+            CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Ioc, &equivalent).unwrap();
+        assert_ne!(ioc.calculation_digest().unwrap(), digest);
     }
 
     #[test]

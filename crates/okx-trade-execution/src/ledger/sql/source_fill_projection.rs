@@ -112,6 +112,11 @@ impl AccountStore {
                 ..Default::default()
             });
         }
+        // A two-asset address may be SPOT or MARGIN. Without an original
+        // native product receipt neither can be projected as a derivative.
+        if crate::finance::CashSpotPair::parse(&fill.instrument_id).is_some() {
+            return Err(StoreError::Invalid("CASH_FILL_PRODUCT_SOURCE_UNPROVEN"));
+        }
         let instance: Option<String> = if let Some(id) = &fill.intent_id {
             db.query_row(match scope { None => "SELECT instance_id FROM decisions JOIN intents USING(decision_id) WHERE intent_id=?1", Some(_) => "SELECT d.instance_id FROM decisions d JOIN intents i ON i.installation_id=d.installation_id AND i.account_key=d.account_key AND i.decision_id=d.decision_id WHERE i.intent_id=?1 AND i.installation_id=?2 AND i.account_key=?3" },params_from_iter(values(vec![id.clone().into()])),|r|r.get(0))?
         } else {
