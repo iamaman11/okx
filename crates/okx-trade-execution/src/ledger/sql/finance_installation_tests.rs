@@ -577,20 +577,19 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         code_version: "test".into(),
     };
     let mut intent = NewIntent {
-        plan: CashSpotIntentPlan {
-            planned_loss_usd: purchase
-                .initial_reservation_estimate(Decimal::from(95), 20, Decimal::from(101))
-                .unwrap()
-                .planned_loss_usd,
+        plan: CashSpotIntentPlan::manual_buy(
             purchase,
-            strategy_instance: "manual".into(),
-            strategy_definition_id: "manual".into(),
-            strategy_definition_version: "1".into(),
-            strategy_parameters_digest: "params".into(),
-            stop_price: Decimal::from(95),
-            max_slippage_bps: 20,
-            effective_entry_cap_usd: Decimal::from(101),
-            sources: CashSpotPlanSources {
+            crate::StrategyDefinitionVersion {
+                definition_id: "manual".into(),
+                version: "1".into(),
+                parameters: "{}".into(),
+                parameters_digest: "params".into(),
+                created_at: 2,
+            },
+            Decimal::from(95),
+            20,
+            Decimal::from(101),
+            CashSpotPlanSources {
                 reference_generation: "reference".into(),
                 fee_generation: "fee".into(),
                 reference_received_at_ms: 10,
@@ -601,7 +600,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 fee_exchange_at_ms: 12,
                 observed_at_ms: 14,
             },
-        },
+        )
+        .unwrap(),
         intent_id: "cash-intent".into(),
         idempotency_key: "cash-request".into(),
         request_hash: "request".into(),
