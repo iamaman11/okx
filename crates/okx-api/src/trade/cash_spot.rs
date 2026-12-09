@@ -171,7 +171,11 @@ mod tests {
         }
         assert!(terms("BTC-USDT", Decimal::ZERO, Decimal::ONE).is_err());
         assert!(terms("BTC-USDT", Decimal::ONE, -Decimal::ONE).is_err());
-        for id in ["", "not-a-client-id", "abcdefghijklmnopqrstuvwxyz0123456789"] {
+        for id in [
+            "",
+            "not-a-client-id",
+            "abcdefghijklmnopqrstuvwxyz0123456789",
+        ] {
             assert!(
                 terms("BTC-USDT", Decimal::ONE, Decimal::ONE)
                     .unwrap()

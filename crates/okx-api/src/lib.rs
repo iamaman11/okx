@@ -62,7 +62,7 @@ pub use trade::{
     ApiPositionSide, ApiTradeMode, ApiTriggerPriceType, AttachedAlgoOrderRequest,
     CancelAlgoOrderAck, CancelAlgoOrderRequest, CancelOrderRequest, CashPlaceOrderRequest,
     CashPlaceOrderTerms, OrderOperationAck, PendingAccountAlgoRiskInventory,
-    PendingDerivativeAlgoRiskInventory, PendingProtectiveAlgoInventory, PendingProtectiveAlgoSample,
-    PlaceOrderRequest, TradeAlgoOrderDetails, TradeApi, TradeOrderDetails, TradeResponse,
-    VenuePlaceOrder,
+    PendingDerivativeAlgoRiskInventory, PendingProtectiveAlgoInventory,
+    PendingProtectiveAlgoSample, PlaceOrderRequest, TradeAlgoOrderDetails, TradeApi,
+    TradeOrderDetails, TradeResponse, VenuePlaceOrder,
 };
