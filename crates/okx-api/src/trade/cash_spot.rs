@@ -1,0 +1,183 @@
+//! Native cash limit-order body. No derivative fields and no transport
+//! or financial authorization owned by this module.
+use super::{ApiOrderSide, ApiOrderType, OkxError, validate_client_id, validate_instrument_id};
+use rust_decimal::Decimal;
+use serde::Serialize;
+
+/// The exact bounded SPOT order terms, before a durable client ID is assigned.
+/// sz is in BASE units; px is quote per base. Market sizing and automatic
+/// price amendment are deliberately not part of this contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CashPlaceOrderTerms {
+    #[serde(rename = "instId")]
+    instrument_id: String,
+    #[serde(rename = "tdMode")]
+    mode: &'static str,
+    side: ApiOrderSide,
+    #[serde(rename = "ordType")]
+    order_type: ApiOrderType,
+    #[serde(rename = "sz")]
+    size: String,
+    #[serde(rename = "px")]
+    price: String,
+    #[serde(rename = "tradeQuoteCcy")]
+    quote_currency: String,
+    #[serde(rename = "pxAmendType")]
+    price_amendment: &'static str,
+}
+
+impl CashPlaceOrderTerms {
+    pub fn new(
+        instrument: &str,
+        side: ApiOrderSide,
+        order_type: ApiOrderType,
+        base_size: Decimal,
+        price: Decimal,
+    ) -> Result<Self, OkxError> {
+        validate_instrument_id(instrument)?;
+        let mut parts = instrument.split('-');
+        let base = parts.next().unwrap_or_default();
+        let quote = parts.next().unwrap_or_default();
+        let asset = |value: &str| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        };
+        if !asset(base) || !asset(quote) || base == quote || parts.next().is_some() {
+            return Err(OkxError::Config("SPOT_ORDER_PAIR_INVALID".into()));
+        }
+        if base_size <= Decimal::ZERO || price <= Decimal::ZERO {
+            return Err(OkxError::Config("SPOT_ORDER_AMOUNT_INVALID".into()));
+        }
+        Ok(Self {
+            instrument_id: instrument.to_owned(),
+            mode: "cash",
+            side,
+            order_type,
+            size: base_size.normalize().to_string(),
+            price: price.normalize().to_string(),
+            quote_currency: quote.to_owned(),
+            price_amendment: "0",
+        })
+    }
+
+    /// The caller obtains this exact client ID from the existing durable
+    /// intent. Constructing a request does not reserve funds or permit POST.
+    pub fn with_client_order_id(
+        self,
+        client_order_id: &str,
+    ) -> Result<CashPlaceOrderRequest, OkxError> {
+        validate_client_id("clOrdId", client_order_id)?;
+        Ok(CashPlaceOrderRequest {
+            terms: self,
+            client_order_id: client_order_id.to_owned(),
+        })
+    }
+}
+
+/// A checked request for the original TradeApi place-order transport.
+/// Protection creation and reconciliation remain the execution owner's job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CashPlaceOrderRequest {
+    #[serde(flatten)]
+    terms: CashPlaceOrderTerms,
+    #[serde(rename = "clOrdId")]
+    client_order_id: String,
+}
+
+impl CashPlaceOrderRequest {
+    pub(super) fn instrument_id(&self) -> &str {
+        &self.terms.instrument_id
+    }
+
+    pub(super) fn validate(&self) -> Result<(), OkxError> {
+        validate_instrument_id(self.instrument_id())?;
+        validate_client_id("clOrdId", &self.client_order_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trade::VenuePlaceOrder;
+    use serde_json::json;
+
+    #[test]
+    fn bounded_spot_wire_is_native_buy_and_sell() {
+        for (side, order_type, wire_side, wire_type) in [
+            (ApiOrderSide::Buy, ApiOrderType::Fok, "buy", "fok"),
+            (ApiOrderSide::Sell, ApiOrderType::Ioc, "sell", "ioc"),
+            (ApiOrderSide::Buy, ApiOrderType::Limit, "buy", "limit"),
+            (
+                ApiOrderSide::Sell,
+                ApiOrderType::PostOnly,
+                "sell",
+                "post_only",
+            ),
+        ] {
+            let terms = CashPlaceOrderTerms::new(
+                "BTC-USDT",
+                side,
+                order_type,
+                Decimal::new(125, 3),
+                Decimal::new(10000, 2),
+            )
+            .unwrap();
+            let preview = serde_json::to_value(&terms).unwrap();
+            assert!(preview.get("clOrdId").is_none());
+            let request = terms.with_client_order_id("cashOrder1").unwrap();
+            let venue = VenuePlaceOrder::from(&request);
+            venue.validate().unwrap();
+            assert_eq!(venue.instrument_id(), "BTC-USDT");
+            assert_eq!(
+                serde_json::to_value(venue).unwrap(),
+                json!({
+                    "instId": "BTC-USDT",
+                    "tdMode": "cash",
+                    "side": wire_side,
+                    "ordType": wire_type,
+                    "sz": "0.125",
+                    "px": "100",
+                    "tradeQuoteCcy": "USDT",
+                    "pxAmendType": "0",
+                    "clOrdId": "cashOrder1"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn cash_wire_refuses_wrong_pair_amount_and_client_identity() {
+        let terms = |instrument, size, price| {
+            CashPlaceOrderTerms::new(
+                instrument,
+                ApiOrderSide::Buy,
+                ApiOrderType::Fok,
+                size,
+                price,
+            )
+        };
+        for instrument in [
+            "BTC-USDT-SWAP",
+            "BTC-USDT-261225",
+            "BTC-BTC",
+            "BTC-",
+            "-USDT",
+            "btc-USDT",
+            "BTC USDT",
+        ] {
+            assert!(terms(instrument, Decimal::ONE, Decimal::ONE).is_err());
+        }
+        assert!(terms("BTC-USDT", Decimal::ZERO, Decimal::ONE).is_err());
+        assert!(terms("BTC-USDT", Decimal::ONE, -Decimal::ONE).is_err());
+        for id in ["", "not-a-client-id", "abcdefghijklmnopqrstuvwxyz0123456789"] {
+            assert!(
+                terms("BTC-USDT", Decimal::ONE, Decimal::ONE)
+                    .unwrap()
+                    .with_client_order_id(id)
+                    .is_err()
+            );
+        }
+    }
+}

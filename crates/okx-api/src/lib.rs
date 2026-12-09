@@ -60,8 +60,9 @@ pub use trade::{
     ACCOUNT_RATE_LIMIT_EVIDENCE_SCHEMA_V3, AccountRateLimitEvidence, AccountRateLimitSource,
     AmendAlgoOrderAck, AmendAlgoOrderRequest, AmendOrderRequest, ApiOrderSide, ApiOrderType,
     ApiPositionSide, ApiTradeMode, ApiTriggerPriceType, AttachedAlgoOrderRequest,
-    CancelAlgoOrderAck, CancelAlgoOrderRequest, CancelOrderRequest, OrderOperationAck,
-    PendingAccountAlgoRiskInventory, PendingDerivativeAlgoRiskInventory,
-    PendingProtectiveAlgoInventory, PendingProtectiveAlgoSample, PlaceOrderRequest,
-    TradeAlgoOrderDetails, TradeApi, TradeOrderDetails, TradeResponse,
+    CancelAlgoOrderAck, CancelAlgoOrderRequest, CancelOrderRequest, CashPlaceOrderRequest,
+    CashPlaceOrderTerms, OrderOperationAck, PendingAccountAlgoRiskInventory,
+    PendingDerivativeAlgoRiskInventory, PendingProtectiveAlgoInventory, PendingProtectiveAlgoSample,
+    PlaceOrderRequest, TradeAlgoOrderDetails, TradeApi, TradeOrderDetails, TradeResponse,
+    VenuePlaceOrder,
 };

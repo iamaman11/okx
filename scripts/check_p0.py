@@ -71,10 +71,15 @@ ENGINE_FEEDBACK = (
     "source_capture::native_nav::futures_capture_tests::exact_scheduled_address_is_not_a_nearest_price",
     "portfolio::tests::futures_strategy_attribution_does_not_inflate_account_cash",
     "source_capture::native_nav::futures_capture_tests::automatic_delivery_fetches_exact_price_but_refuses_unowned_history",
+    "trade_service::cash_spot::tests::cash_preview_address_is_not_a_derivative_or_same_asset",
+    "trade_service::cash_spot::tests::cash_source_age_reports_the_exact_expired_source",
 )
-FUTURES_HTTP_FEEDBACK = (
+VENUE_HTTP_FEEDBACK = (
     "public_data::futures_history::tests::exact_daily_and_delivery_sources_preserve_original_bytes_and_precision",
     "public_data::futures_history::tests::refuses_missing_duplicate_wrong_time_kind_and_invalid_prices",
+    "trade::cash_spot::tests::bounded_spot_wire_is_native_buy_and_sell",
+    "trade::cash_spot::tests::cash_wire_refuses_wrong_pair_amount_and_client_identity",
+    "trade::tests::long_short_place_payload_is_exact_and_has_no_reduce_only_field",
 )
 
 
@@ -566,7 +571,7 @@ def execute(scopes):
         # Ready independently runs the mandatory real isolation witnesses.
         tests("okx-engine-domain")
         tests("okx-trade-execution")
-        tests("okx-api", required=FUTURES_HTTP_FEEDBACK, exact=True)
+        tests("okx-api", required=VENUE_HTTP_FEEDBACK, exact=True)
         tests("okx-trading-engine", required=ENGINE_FEEDBACK, exact=True)
     if "kernel" in scopes:
         tests("okx-research-domain")

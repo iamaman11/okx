@@ -9,6 +9,9 @@ use crate::{
     RateRequestPlan, client::ApiEnvelope, error::OkxError,
 };
 
+mod cash_spot;
+pub use cash_spot::{CashPlaceOrderRequest, CashPlaceOrderTerms};
+
 const PLACE_ORDER_PATH: &str = "/api/v5/trade/order";
 const CANCEL_ORDER_PATH: &str = "/api/v5/trade/cancel-order";
 const CANCEL_ALGO_PATH: &str = "/api/v5/trade/cancel-algos";
@@ -122,6 +125,43 @@ pub struct PlaceOrderRequest {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub attached_algo_orders: Vec<AttachedAlgoOrderRequest>,
+}
+
+/// The existing place-order route accepts either exact native product
+/// body, without embedding a product tag into the exchange wire format.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub enum VenuePlaceOrder<'a> {
+    Contract(&'a PlaceOrderRequest),
+    Cash(&'a CashPlaceOrderRequest),
+}
+
+impl<'a> From<&'a PlaceOrderRequest> for VenuePlaceOrder<'a> {
+    fn from(value: &'a PlaceOrderRequest) -> Self {
+        Self::Contract(value)
+    }
+}
+
+impl<'a> From<&'a CashPlaceOrderRequest> for VenuePlaceOrder<'a> {
+    fn from(value: &'a CashPlaceOrderRequest) -> Self {
+        Self::Cash(value)
+    }
+}
+
+impl VenuePlaceOrder<'_> {
+    fn instrument_id(&self) -> &str {
+        match self {
+            Self::Contract(request) => &request.instrument_id,
+            Self::Cash(request) => request.instrument_id(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), OkxError> {
+        match self {
+            Self::Contract(request) => validate_place(request),
+            Self::Cash(request) => request.validate(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -818,14 +858,15 @@ impl TradeApi {
         normalize_account_algo_risk_inventory(responses)
     }
 
-    pub fn admit_place_order(
+    pub fn admit_place_order<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
     ) -> Result<RateRequestPlan, OkxError> {
-        validate_place(request)?;
+        let request = request.into();
+        request.validate()?;
         let rate_plan = self.client.rate_budget().trade_rest_plan(
             RateOperationClass::PlaceOrder,
-            &request.instrument_id,
+            request.instrument_id(),
             None,
         );
         self.client
@@ -835,18 +876,19 @@ impl TradeApi {
         Ok(rate_plan)
     }
 
-    pub async fn place_order_after_admission(
+    pub async fn place_order_after_admission<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
         timing: &MutationTiming,
         rate_plan: &RateRequestPlan,
     ) -> Result<TradeResponse<OrderOperationAck>, OkxError> {
-        validate_place(request)?;
+        let request = request.into();
+        request.validate()?;
         Ok(self
             .client
             .private_post_after_admission(
                 PLACE_ORDER_PATH,
-                request,
+                &request,
                 timing.request_timestamp(),
                 Some(timing.exp_time_ms()),
                 rate_plan,
@@ -855,11 +897,12 @@ impl TradeApi {
             .into())
     }
 
-    pub async fn place_order(
+    pub async fn place_order<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
         timing: &MutationTiming,
     ) -> Result<TradeResponse<OrderOperationAck>, OkxError> {
+        let request = request.into();
         let rate_plan = self.admit_place_order(request)?;
         self.place_order_after_admission(request, timing, &rate_plan)
             .await
@@ -1653,7 +1696,12 @@ mod tests {
 
     #[test]
     fn long_short_place_payload_is_exact_and_has_no_reduce_only_field() {
-        let encoded = serde_json::to_value(place()).expect("serialize");
+        let request = place();
+        let encoded = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(
+            serde_json::to_value(VenuePlaceOrder::from(&request)).unwrap(),
+            encoded
+        );
         assert_eq!(encoded["instId"], "DOGE-USDT-SWAP");
         assert_eq!(encoded["tdMode"], "cross");
         assert_eq!(encoded["side"], "buy");

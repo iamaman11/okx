@@ -5,6 +5,7 @@ use super::{
 };
 use crate::accounts::AccountResources;
 use jiff::Timestamp;
+use okx_api::{ApiOrderSide, ApiOrderType, CashPlaceOrderTerms};
 use okx_ipc_contracts::{
     account_governance::AccountControl,
     trading::{OrderConstraints, Protection, Sizing},
@@ -132,6 +133,7 @@ pub(super) struct CashSpotPreview {
     #[serde(flatten)]
     plan: CashSpotBuyPlan,
     calculation_digest: String,
+    venue_order_terms: CashPlaceOrderTerms,
     policy_revision: u64,
     requested_budget_usd: String,
     effective_budget_usd: String,
@@ -456,8 +458,21 @@ impl TradeService {
                 effective,
             )
             .map_err(err)?;
+        let venue_order_terms = CashPlaceOrderTerms::new(
+            instrument,
+            ApiOrderSide::Buy,
+            match terms.order_type {
+                CashSpotOrderType::Limit => ApiOrderType::Limit,
+                CashSpotOrderType::Fok => ApiOrderType::Fok,
+                CashSpotOrderType::Ioc => ApiOrderType::Ioc,
+            },
+            plan.estimate().gross_base,
+            plan.limit_price(),
+        )
+        .map_err(err)?;
         Ok(CashSpotPreview {
             calculation_digest: plan.calculation_digest().map_err(err)?,
+            venue_order_terms,
             plan,
             policy_revision,
             requested_budget_usd: exact(requested),
