@@ -164,11 +164,9 @@ impl TradeService {
             }
             stage = TerminalReleaseStage::FillCoverage;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
-            let partition = if i.instrument_id.ends_with("-SWAP") {
-                "SWAP"
-            } else {
-                "FUTURES"
-            };
+            let partition =
+                okx_trade_execution::finance::linear_usdt_contract_fill_partition(&i.instrument_id)
+                    .ok_or("FILL_PRODUCT_UNSUPPORTED")?;
             let complete = r
                 .execution
                 .store

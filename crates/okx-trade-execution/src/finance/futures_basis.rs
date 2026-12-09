@@ -179,6 +179,18 @@ pub(crate) fn dated_usdt_contract_address(instrument: &str) -> bool {
     })
 }
 
+/// Select the fill history address for existing linear USDT contract
+/// settlement. This is not a venue product attestation or entry permission.
+pub fn linear_usdt_contract_fill_partition(instrument: &str) -> Option<&'static str> {
+    if instrument.ends_with("-USDT-SWAP") {
+        Some("SWAP")
+    } else if dated_usdt_contract_address(instrument) {
+        Some("FUTURES")
+    } else {
+        None
+    }
+}
+
 pub fn replay_linear_futures_basis(
     history: &FuturesBasisHistory,
 ) -> StoreResult<FuturesBasisReplay> {
@@ -549,5 +561,21 @@ mod tests {
         assert_eq!(flat.basis.entry_notional, Decimal::ZERO);
         assert_eq!(flat.basis.prior_strategy_minus_venue_pnl, Decimal::ZERO);
         assert!(flat.lots.is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn linear_contract_history_address_is_not_an_unknown_product_fallback() {
+    assert_eq!(
+        linear_usdt_contract_fill_partition("BTC-USDT-SWAP"),
+        Some("SWAP")
+    );
+    assert_eq!(
+        linear_usdt_contract_fill_partition("BTC-USDT-261225"),
+        Some("FUTURES")
+    );
+    for unsupported in ["BTC-USDT", "BTC-USD-261225", "BTC-USDT-OPTION", ""] {
+        assert_eq!(linear_usdt_contract_fill_partition(unsupported), None);
     }
 }

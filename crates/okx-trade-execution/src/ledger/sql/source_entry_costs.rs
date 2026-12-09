@@ -92,16 +92,14 @@ impl AccountStore {
             )
             .optional()?
             .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?;
-        let dated = crate::finance::futures_basis::dated_usdt_contract_address(&instrument);
         // A symbol chooses the source address only. Dated executions must
         // also match native immutable fill/bill provenance below.
-        let partition = if instrument.ends_with("-USDT-SWAP") {
-            "SWAP"
-        } else if dated && scope.is_some() {
-            "FUTURES"
-        } else {
+        let partition = crate::finance::linear_usdt_contract_fill_partition(&instrument)
+            .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
+        let dated = partition == "FUTURES";
+        if dated && scope.is_none() {
             return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
-        };
+        }
         let cursor = Self::entry_settlement_cursor_sql(db, scope, "fills", partition)?
             .ok_or(StoreError::Invalid("ENTRY_FILL_COVERAGE_UNPROVEN"))?;
         if !cursor.cursor.is_empty()
