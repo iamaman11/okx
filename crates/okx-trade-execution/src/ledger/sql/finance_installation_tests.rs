@@ -960,6 +960,56 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap()
             .is_none()
     );
+    {
+        let tx = db.transaction().unwrap();
+        tx.execute_batch("SAVEPOINT cash_no_send").unwrap();
+        tx.execute(
+            "INSERT INTO operation_receipts(
+             installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
+             VALUES(?1,?2,'risk-reserve:cash-intent','RISK_RESERVE_ATTEMPT','request','key',30)",
+            params![scope.0, scope.1],
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "COMMAND_EXPIRED",
+                101,
+                false,
+            ),
+            Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"))
+        ));
+        tx.execute_batch("ROLLBACK TO cash_no_send; RELEASE cash_no_send")
+            .unwrap();
+        assert!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "COMMAND_EXPIRED",
+                101,
+                false,
+            )
+            .unwrap()
+        );
+        assert!(
+            AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap()
+        );
+        assert!(
+            !AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "COMMAND_EXPIRED",
+                102,
+                false,
+            )
+            .unwrap()
+        );
+        tx.rollback().unwrap();
+    }
     let tx = db.transaction().unwrap();
     tx.execute_batch("DROP TRIGGER immutable_plan_update")
         .unwrap();

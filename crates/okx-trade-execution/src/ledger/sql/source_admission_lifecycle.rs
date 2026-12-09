@@ -127,28 +127,56 @@ impl AccountStore {
         if reason.is_empty() {
             return Err(StoreError::Invalid("UNSENT_REASON_REQUIRED"));
         }
-        let intent = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+        let (state, request_hash) = match product {
+            TradeIntentReadback::Contract(intent) => (intent.state, intent.request_hash),
+            TradeIntentReadback::CashSpot(intent) => {
+                let (installation, account) =
+                    scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                // Until cash release is implemented, only an intent that
+                // provably never attempted a reserve can be closed here.
+                let reserve_evidence: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM risk_receipts
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                     OR EXISTS(SELECT 1 FROM risk_entries
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                     OR EXISTS(SELECT 1 FROM operation_receipts
+                     WHERE installation_id=?1 AND account_key=?2
+                       AND operation_id='risk-reserve:'||?3)",
+                    params![installation, account, id],
+                    |r| r.get(0),
+                )?;
+                if reserve_evidence
+                    || proven_not_reserved
+                    || intent.exchange_order_id.is_some()
+                    || !matches!(intent.state, IntentState::Prepared | IntentState::Rejected)
+                {
+                    return Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"));
+                }
+                (intent.state, intent.request_hash)
+            }
+        };
         if Self::admission_begin_post_at_sql(tx, scope, id)?.is_some() {
             return Err(StoreError::Invalid("POST_OUTCOME_REQUIRES_RECONCILIATION"));
         }
-        let first = intent.state != IntentState::Rejected;
+        let first = state != IntentState::Rejected;
         if first {
-            if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
+            if !matches!(state, IntentState::Prepared | IntentState::Reserved) {
                 return Err(StoreError::Invalid("INVALID_INTENT_TRANSITION"));
             }
             match scope {
                 Some((i, a)) => {
                     tx.execute("UPDATE intents SET state='REJECTED',incident=?2,updated_at=?3,revision=revision+1 WHERE intent_id=?1 AND installation_id=?4 AND account_key=?5",params![id,reason,now,i,a])?;
                     tx.execute("UPDATE risk_receipts SET state='UNSENT_PENDING_CENTRAL' WHERE intent_id=?1 AND installation_id=?2 AND account_key=?3",params![id,i,a])?;
-                    tx.execute("INSERT INTO operation_receipts(installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at) VALUES(?1,?2,?3,'REJECTED_UNSENT',?4,?5,?6)",params![i,a,format!("terminal:{id}"),intent.request_hash,reason,now])?;
+                    tx.execute("INSERT INTO operation_receipts(installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at) VALUES(?1,?2,?3,'REJECTED_UNSENT',?4,?5,?6)",params![i,a,format!("terminal:{id}"),request_hash,reason,now])?;
                 }
                 None => {
                     tx.execute("UPDATE intents SET state='REJECTED',incident=?2,updated_at=?3,revision=revision+1 WHERE intent_id=?1",params![id,reason,now])?;
                     tx.execute("UPDATE risk_receipts SET state='UNSENT_PENDING_CENTRAL' WHERE intent_id=?1",[id])?;
                     tx.execute(
                         "INSERT INTO operation_receipts VALUES(?1,'REJECTED_UNSENT',?2,?3,?4)",
-                        params![format!("terminal:{id}"), intent.request_hash, reason, now],
+                        params![format!("terminal:{id}"), request_hash, reason, now],
                     )?;
                 }
             }
@@ -156,7 +184,7 @@ impl AccountStore {
         if proven_not_reserved {
             let original = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
             if original.as_ref().is_none_or(|v| {
-                v.kind != "REJECTED_UNSENT" || v.request_hash != intent.request_hash
+                v.kind != "REJECTED_UNSENT" || v.request_hash != request_hash
             }) {
                 return Err(StoreError::Invalid("UNSENT_TERMINAL_RECEIPT_MISSING"));
             }
