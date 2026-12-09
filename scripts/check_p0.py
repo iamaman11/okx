@@ -73,6 +73,7 @@ ENGINE_FEEDBACK = (
     "source_capture::native_nav::futures_capture_tests::automatic_delivery_fetches_exact_price_but_refuses_unowned_history",
     "trade_service::cash_spot::tests::cash_preview_address_is_not_a_derivative_or_same_asset",
     "trade_service::cash_spot::tests::cash_source_age_reports_the_exact_expired_source",
+    "trade_service::unsent_release::tests::cash_prepare_uses_original_owner_without_reserve_or_post",
 )
 VENUE_HTTP_FEEDBACK = (
     "public_data::futures_history::tests::exact_daily_and_delivery_sources_preserve_original_bytes_and_precision",

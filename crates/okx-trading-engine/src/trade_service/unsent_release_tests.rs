@@ -152,3 +152,160 @@ async fn ur09_demo_release_is_inapplicable_before_authority_or_sql() {
     drop(capture);
     f.finish().await;
 }
+
+#[tokio::test]
+async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
+    use okx_trade_execution::{
+        CashSpotIntentPlan, CashSpotPlanSources, IntentState, StoreError, TradeIntentLookup,
+        TradeIntentReadback,
+        risk::{CashSpotBuyInput, CashSpotBuyPlan, CashSpotOrderType, SpotBuyFeeCurrency},
+    };
+
+    let f = fixture().await;
+    let capture = f._account.recorded_capture_gate.write().await;
+    let account = f.config.account_key.wire();
+    let definition = f
+        .owner
+        .plan_definition(deadline(), account.clone(), "manual".into(), false)
+        .await
+        .unwrap();
+    let before = f.owner.campaign_summary(f.campaign.clone()).await.unwrap();
+    let purchase = CashSpotBuyPlan::calculate(
+        "BTC-USDT",
+        CashSpotOrderType::Fok,
+        &CashSpotBuyInput {
+            quote_budget: Decimal::from(101),
+            available_quote: Decimal::from(100),
+            limit_price: Decimal::from(100),
+            tick_size: Decimal::new(1, 1),
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::from(10),
+            max_notional_usd: Decimal::from(1000),
+            usd_per_quote: Decimal::ONE,
+            fee_rate: Decimal::new(1, 3),
+            fee_currency: SpotBuyFeeCurrency::Base,
+        },
+    )
+    .unwrap();
+    let observed = jiff::Timestamp::now().as_millisecond();
+    let sources = CashSpotPlanSources {
+        reference_generation: "reference".into(),
+        fee_generation: "fee".into(),
+        reference_received_at_ms: observed,
+        quote_received_at_ms: observed,
+        quote_exchange_at_ms: observed,
+        funds_received_at_ms: observed,
+        fee_received_at_ms: observed,
+        fee_exchange_at_ms: observed,
+        observed_at_ms: observed,
+    };
+    let decision = Decision {
+        decision_id: "native_cash_prepare_decision".into(),
+        instance_id: None,
+        decision_at: observed,
+        input_digest: "b".repeat(64),
+        policy_revision: 1,
+        code_version: "a".repeat(40),
+    };
+    let mut intent = NewIntent {
+        intent_id: "native_cash_prepare_intent".into(),
+        idempotency_key: "native_cash_prepare_command".into(),
+        request_hash: "b".repeat(64),
+        client_order_id: "nativecashprepare001".into(),
+        deadline: observed + 30_000,
+        plan_hash: String::new(),
+        policy_revision: 1,
+        risk_increase: true,
+        instrument_id: "BTC-USDT".into(),
+        plan: CashSpotIntentPlan::manual_buy(
+            purchase,
+            definition,
+            Decimal::from(95),
+            20,
+            Decimal::from(101),
+            sources,
+        )
+        .unwrap(),
+    };
+    intent.plan_hash = intent
+        .cash_plan_hash(f.owner.installation_id(), &account)
+        .unwrap();
+    let prepare = |candidate: NewIntent<CashSpotIntentPlan>| {
+        f.owner.prepare_cash_spot_admission(
+            deadline(),
+            account.clone(),
+            decision.clone(),
+            candidate,
+        )
+    };
+    let saved = prepare(intent.clone()).await.unwrap();
+    assert_eq!(saved.state, IntentState::Prepared);
+    assert_eq!(saved.plan_hash, intent.plan_hash);
+    assert_eq!(saved.plan, intent.plan);
+    let replay = prepare(intent.clone()).await.unwrap();
+    assert_eq!(replay.intent_id, saved.intent_id);
+    assert_eq!(replay.revision, saved.revision);
+
+    let mut conflicting = intent.clone();
+    conflicting.request_hash = "c".repeat(64);
+    assert!(matches!(
+        prepare(conflicting).await,
+        Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"))
+    ));
+
+    let mut stale = intent.clone();
+    stale.intent_id = "native_cash_prepare_stale".into();
+    stale.idempotency_key = "native_cash_prepare_stale_command".into();
+    let at = observed - 6_000;
+    stale.plan.sources = CashSpotPlanSources {
+        reference_generation: "reference".into(),
+        fee_generation: "fee".into(),
+        reference_received_at_ms: at,
+        quote_received_at_ms: at,
+        quote_exchange_at_ms: at,
+        funds_received_at_ms: at,
+        fee_received_at_ms: at,
+        fee_exchange_at_ms: at,
+        observed_at_ms: at,
+    };
+    stale.plan_hash = stale
+        .cash_plan_hash(f.owner.installation_id(), &account)
+        .unwrap();
+    assert!(matches!(
+        prepare(stale.clone()).await,
+        Err(StoreError::Invalid("SPOT_PREPARE_SOURCE_STALE"))
+    ));
+    assert!(
+        f.owner
+            .lookup_product_intent(
+                account.clone(),
+                TradeIntentLookup::IntentId(stale.intent_id),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let read = f
+        .owner
+        .lookup_product_intent(
+            account,
+            TradeIntentLookup::IntentId(saved.intent_id.clone()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        read,
+        TradeIntentReadback::CashSpot(read) if read.plan_hash == saved.plan_hash
+    ));
+    assert_eq!(
+        f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
+        before
+    );
+    assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
+    drop(capture);
+    f.finish().await;
+}
