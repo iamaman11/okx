@@ -49,7 +49,10 @@ async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_pe
     // A deterministic synthetic future expiry relative to the test clock.
     // The string has process lifetime, as do the other recorded market IDs.
     static DATED: std::sync::LazyLock<(String, i64)> = std::sync::LazyLock::new(|| {
-        let expiry = (jiff::Timestamp::now().as_millisecond().div_euclid(86_400_000) + 2)
+        let expiry = (jiff::Timestamp::now()
+            .as_millisecond()
+            .div_euclid(86_400_000)
+            + 2)
             * 86_400_000
             + 28_800_000;
         let date = jiff::Timestamp::from_millisecond(expiry)
@@ -415,7 +418,9 @@ impl HttpTransport for SecondReferenceHttp {
     }
 }
 
-async fn second_market(spec: ContractFixture) -> (
+async fn second_market(
+    spec: ContractFixture,
+) -> (
     okx_market_runtime::PublicWsCoordinator,
     okx_market_runtime::PublicWsHandle,
     Arc<RecordedWsConnector>,
@@ -434,13 +439,7 @@ async fn second_market(spec: ContractFixture) -> (
         (json!([instrument]), json!([]))
     };
     let http = Arc::new(SecondReferenceHttp {
-        pages: Mutex::new(
-            [
-                ("SWAP", envelope(swap)),
-                ("FUTURES", envelope(futures)),
-            ]
-            .into(),
-        ),
+        pages: Mutex::new([("SWAP", envelope(swap)), ("FUTURES", envelope(futures))].into()),
         reads: AtomicUsize::new(0),
     });
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
