@@ -1067,6 +1067,24 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::intent_fill_cost_evidence_sql(&tx, Some(scope), "cash-intent", 45)
                 .unwrap()
         );
+        // The raw fill alone cannot prove independent fee billing.
+        assert!(matches!(
+            AccountStore::intent_fee_bill_evidence_sql(&tx, Some(scope), "cash-intent", 45),
+            Err(StoreError::Invalid("ENTRY_BILLS_COVERAGE_UNPROVEN"))
+        ));
+        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &page).unwrap();
+        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
+        let verified =
+            AccountStore::intent_fee_bill_evidence_sql(&tx, Some(scope), "cash-intent", 45)
+                .unwrap();
+        assert_eq!(verified.linked_bill_count, 1);
+        assert_eq!(verified.conservative_verified_fee_usdt, Decimal::new(1, 2));
+        assert_eq!(verified.fill, cost);
+        assert_eq!(
+            verified,
+            AccountStore::intent_fee_bill_evidence_sql(&tx, Some(scope), "cash-intent", 45)
+                .unwrap()
+        );
         let fill = page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
         let projected =
