@@ -28,7 +28,7 @@ fn risk_book_contract_new_installation_creation_and_current_reopen_are_not_an_im
     let first = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(first.initialize_request_id, "initialize_test_0001");
     assert_eq!(first.schema_version, 8);
-    assert_eq!(first.storage_schema_version, 10);
+    assert_eq!(first.storage_schema_version, 11);
     assert!(first.created_at_ms > 0);
     assert_eq!(
         db.query_row::<i64, _, _>(
@@ -82,7 +82,7 @@ fn risk_book_contract_new_installation_fee_and_late_guards_exist_before_first_re
     let (path, mut db) = database();
     let initialized = AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
     assert_eq!(initialized.schema_version, 8);
-    assert_eq!(initialized.storage_schema_version, 10);
+    assert_eq!(initialized.storage_schema_version, 11);
     let before = schema_digest(&db).unwrap();
     let guards: i64 = db
         .query_row(
@@ -249,7 +249,7 @@ fn forward_native_migration_preserves_creation_receipt_and_original_bills() {
     assert_eq!(original, verified);
     AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).unwrap();
     let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
-    assert_eq!(current.storage_schema_version, 10);
+    assert_eq!(current.storage_schema_version, 11);
     assert_eq!(current.schema_version, original.schema_version);
     assert_eq!(current.request_sha256, original.request_sha256);
     assert_eq!(current.created_at_ms, original.created_at_ms);
@@ -300,6 +300,8 @@ fn interrupted_upgrade_and_unknown_schema_never_change_original_data() {
         // An uncommitted DDL transaction is dropped before publication.
         assert_eq!(schema_digest(&tx).unwrap(), V9_SCHEMA_SHA256);
         tx.execute_batch(V10_SCHEMA).unwrap();
+        assert_eq!(schema_digest(&tx).unwrap(), V10_SCHEMA_SHA256);
+        tx.execute_batch(V11_SCHEMA).unwrap();
         assert_eq!(schema_digest(&tx).unwrap(), EXPECTED_SCHEMA_SHA256);
     }
     assert_eq!(
@@ -361,7 +363,7 @@ async fn native_owner_upgrades_exact_v8_before_serving_current_receipts() {
         .installation_receipt(Instant::now() + Duration::from_secs(3))
         .await
         .unwrap();
-    assert_eq!(current.storage_schema_version, 10);
+    assert_eq!(current.storage_schema_version, 11);
     assert_eq!(current.request_sha256, original.request_sha256);
     assert_eq!(current.created_at_ms, original.created_at_ms);
     let mut terminated = owner.termination_signal();
@@ -419,7 +421,7 @@ fn forward_v9_preserves_original_source_evidence() {
     assert_eq!(verified, old);
     AccountStore::migrate_finance_installation(&mut db, "installation_test", &verified).unwrap();
     let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
-    assert_eq!(current.storage_schema_version, 10);
+    assert_eq!(current.storage_schema_version, 11);
     assert_eq!(current.request_sha256, old.request_sha256);
     assert_eq!(
         db.query_row::<String, _, _>(
@@ -444,6 +446,85 @@ fn forward_v9_preserves_original_source_evidence() {
         )
         .unwrap(),
         (digest, raw.to_vec())
+    );
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn forward_v10_preserves_contract_plan_and_disallows_mixed_product_fields() {
+    let (path, mut db) = database();
+    original_v8(&mut db);
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute_batch(V9_SCHEMA).unwrap();
+    tx.execute_batch(V10_SCHEMA).unwrap();
+    tx.execute_batch(
+        "INSERT INTO strategy_definition_versions VALUES
+         ('installation_test','okx:real:test','manual','1','{}','params',2);
+         INSERT INTO decisions VALUES
+         ('installation_test','okx:real:test','decision',NULL,2,'inputs',1,'test');
+         INSERT INTO intents(
+          installation_id,account_key,intent_id,idempotency_key,request_hash,decision_id,
+          state,revision,client_order_id,deadline,plan_hash,policy_revision,risk_increase,
+          instrument_id,created_at,updated_at)
+         VALUES('installation_test','okx:real:test','intent','request','body','decision',
+          'PREPARED',0,'client',100,'original-plan-hash',1,1,'BTC-USDT-SWAP',2,2);
+         INSERT INTO intent_plans VALUES(
+          'installation_test','okx:real:test','intent','open','buy','2','100','95',
+          'manual','10',7,'long',8,'0.01',0,'USDT','manual','1','params');",
+    )
+    .unwrap();
+    let old = AccountStore::inspect_finance_schema(&tx, "installation_test", 10).unwrap();
+    let scope = Some(("installation_test", "okx:real:test"));
+    let old_plan = AccountStore::plan_sql(&tx, scope, "intent").unwrap();
+    tx.commit().unwrap();
+    AccountStore::migrate_finance_installation(&mut db, "installation_test", &old).unwrap();
+    let current = AccountStore::inspect_finance_installation(&db, "installation_test").unwrap();
+    assert_eq!(current.storage_schema_version, 11);
+    assert_eq!(AccountStore::plan_sql(&db, scope, "intent").unwrap(), old_plan);
+    assert_eq!(
+        db.query_row::<String, _, _>("SELECT plan_hash FROM intents", [], |r| r.get(0))
+            .unwrap(),
+        "original-plan-hash"
+    );
+    let (product, cash): (String, Option<String>) = db
+        .query_row("SELECT product,cash_plan FROM intent_plans", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(product, "contract");
+    assert_eq!(cash, None);
+    assert!(
+        db.execute("UPDATE intent_plans SET quantity='3'", [])
+            .is_err()
+    );
+    assert!(db.execute("DELETE FROM intent_plans", []).is_err());
+    // Exercise actual table constraints inside a disposable transaction, not
+    // a production SPOT intent or reservation.
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("DROP TRIGGER immutable_plan_update")
+        .unwrap();
+    for invalid in [
+        "UPDATE intent_plans SET product='spot',cash_plan='{}'",
+        "UPDATE intent_plans SET contract_value=NULL",
+        "UPDATE intent_plans SET cash_plan='{}'",
+    ] {
+        assert!(tx.execute(invalid, []).is_err());
+    }
+    tx.execute(
+        "UPDATE intent_plans SET product='spot',cash_plan='{}',contract_value=NULL,
+         inverse=NULL,position_side=NULL,settlement_currency=NULL,
+         source_generation=NULL,private_source_generation=NULL",
+        [],
+    )
+    .unwrap();
+    // Roll back fixture-only mutation and dropped trigger.
+    tx.rollback().unwrap();
+    assert_eq!(
+        AccountStore::inspect_finance_installation(&db, "installation_test").unwrap(),
+        current
     );
     drop(db);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
