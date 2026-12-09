@@ -524,10 +524,7 @@ async fn verify_contract(spec: ContractFixture) {
         assert_eq!(final_summary.reserved_loss_usd, "0");
         let account = fixture
             .owner
-            .stopped_account_summary(
-                fixture.campaign.clone(),
-                fixture.config.account_key.wire(),
-            )
+            .stopped_account_summary(fixture.campaign.clone(), fixture.config.account_key.wire())
             .await
             .unwrap();
         assert_eq!(account.active_reservations, 0);
