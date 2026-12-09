@@ -165,6 +165,10 @@ impl CashSpotBuyPlan {
         self.0.limit_price
     }
 
+    pub(crate) fn usd_per_quote(&self) -> Decimal {
+        self.0.calculation_input.usd_per_quote
+    }
+
     pub fn modeled_total_cost_usd(&self) -> Decimal {
         self.0.estimate.modeled_total_cost_usd
     }

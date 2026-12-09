@@ -462,25 +462,86 @@ impl AccountStore {
     ) -> StoreResult<EntrySettlementEvidence> {
         let db: &Connection = tx;
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
-        let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
+        let product = Self::find_product_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_INTENT_MISSING"))?;
-        if (terminal && !matches!(intent.state, IntentState::Filled | IntentState::Cancelled))
+        let (state, plan_hash, planned_quantity, cash) = match product {
+            TradeIntentReadback::Contract(intent) => {
+                (intent.state, intent.plan_hash, intent.plan.quantity, None)
+            }
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.plan_hash,
+                intent.plan.purchase.estimate().gross_base,
+                Some(intent.plan),
+            ),
+        };
+        if (terminal && !matches!(state, IntentState::Filled | IntentState::Cancelled))
             || (!terminal
                 && !matches!(
-                    intent.state,
+                    state,
                     IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
                 ))
             || venue_updated_at <= 0
             || covered_through < venue_updated_at
             || venue_filled_quantity <= Decimal::ZERO
-            || venue_filled_quantity > intent.plan.quantity
+            || venue_filled_quantity > planned_quantity
         {
             return Err(StoreError::Invalid(
                 "ENTRY_SETTLEMENT_TERMINAL_SOURCE_UNVERIFIED",
             ));
         }
-        let admission = Self::entry_admission_sql(db, scope, id)?
-            .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_ADMISSION_MISSING"))?;
+        // The cash reserve already binds a revalidated native asset plan,
+        // its FX rate and exact RiskBook proposal. Do not invent a
+        // derivative quote/admission receipt for it.
+        let (observed_at, entry_proof_digest, usd_rate, other_costs) =
+            if let Some(plan) = &cash {
+                let (installation, account) =
+                    scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                let (held_at, proof, upper, loss): (i64, String, String, String) = db
+                    .query_row(
+                        "SELECT e.held_at_ms,e.entry_proof_digest,e.entry_upper_usd,e.loss_usd
+                         FROM risk_entries e JOIN risk_receipts r
+                          ON r.installation_id=e.installation_id AND r.account_key=e.account_key
+                          AND r.intent_id=e.intent_id AND r.reservation_key=e.reservation_key
+                         JOIN intents i ON i.installation_id=e.installation_id
+                          AND i.account_key=e.account_key AND i.intent_id=e.intent_id
+                         WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
+                          AND e.plan_sha256=i.plan_hash AND r.plan_hash=i.plan_hash
+                          AND e.policy_revision=i.policy_revision
+                          AND r.policy_revision=i.policy_revision
+                          AND e.state IN ('POSTED','UNKNOWN','OPEN','RELEASED')
+                          AND e.post_authorized_at_ms=i.begin_post_at
+                          AND e.post_authorized_at_ms>=e.held_at_ms
+                          AND e.post_sequence>e.book_sequence
+                          AND length(e.post_proof_digest)=64",
+                        params![installation, account, id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?
+                    .ok_or(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"))?;
+                if held_at < plan.sources.observed_at_ms
+                    || plan.purchase.quote_currency() != "USDT"
+                    || decimal(upper)? != plan.purchase.modeled_total_cost_usd()
+                    || decimal(loss)? != plan.planned_loss_usd
+                    || proof.len() != 64
+                    || !proof.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"));
+                }
+                (held_at, proof, plan.purchase.usd_per_quote(), Decimal::ZERO)
+            } else {
+                let admission = Self::entry_admission_sql(db, scope, id)?
+                    .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_ADMISSION_MISSING"))?;
+                if admission.plan_hash != plan_hash || admission.account_key != meta.account_key {
+                    return Err(StoreError::Invalid("ENTRY_SETTLEMENT_RESERVATION_MISMATCH"));
+                }
+                (
+                    admission.observed_at,
+                    admission.entry_proof_digest,
+                    admission.admission_usd_per_usdt,
+                    admission.other_entry_costs_upper_usd,
+                )
+            };
         let began_post: Option<i64> = db.query_row(
             match scope {
                 None => "SELECT begin_post_at FROM intents WHERE intent_id=?1",
@@ -490,7 +551,7 @@ impl AccountStore {
             |row| row.get(0),
         )?;
         if began_post
-            .is_none_or(|at| at <= 0 || at < admission.observed_at || venue_updated_at < at)
+            .is_none_or(|at| at <= 0 || at < observed_at || venue_updated_at < at)
         {
             return Err(StoreError::Invalid(
                 "ENTRY_SETTLEMENT_POST_CAUSALITY_UNVERIFIED",
@@ -513,12 +574,12 @@ impl AccountStore {
             .transpose()?;
         if let Some(old) = saved.as_ref() {
             if old.intent_id != id
-                || old.plan_hash != intent.plan_hash
+                || old.plan_hash != plan_hash
                 || old.account_key != meta.account_key
                 || old.settlement_revision == 0
                 || (terminal_receipt.is_some() && old.schema != "okx.entry-terminal-settlement/v1")
                 || (terminal_receipt.is_none() && old.schema != "okx.entry-partial-settlement/v1")
-                || previous.is_some_and(|receipt| receipt.request_hash != intent.plan_hash)
+                || previous.is_some_and(|receipt| receipt.request_hash != plan_hash)
             {
                 return Err(StoreError::Invalid("ENTRY_SETTLEMENT_PREVIOUS_INVALID"));
             }
@@ -544,13 +605,17 @@ impl AccountStore {
         if let Some(old) = saved.as_ref() {
             let historical =
                 Self::intent_fee_bill_evidence_sql(db, scope, id, old.source_covered_through_ms)?;
-            let (historical_extra, historical_extra_digest) =
+            let (historical_extra, historical_extra_digest) = if cash.is_some() {
+                // Cash fee evidence rejects any unmatched order fee itself.
+                (Decimal::ZERO, String::new())
+            } else {
                 Self::intent_additional_entry_fee_evidence_sql(
                     db,
                     scope,
                     id,
                     old.source_covered_through_ms,
-                )?;
+                )?
+            };
             let original_total = historical
                 .fill
                 .gross_notional_usdt
@@ -558,10 +623,10 @@ impl AccountStore {
                 .and_then(|v| v.checked_add(historical_extra))
                 .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?;
             let original_usd = original_total
-                .checked_mul(admission.admission_usd_per_usdt)
+                .checked_mul(usd_rate)
                 .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?
                 .round_dp_with_strategy(9, rust_decimal::RoundingStrategy::ToPositiveInfinity)
-                .checked_add(admission.other_entry_costs_upper_usd)
+                .checked_add(other_costs)
                 .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?;
             // Amount equality alone cannot prove immutable economic events:
             // a replacement fill or bill could have the same total. Rebuild
@@ -572,8 +637,8 @@ impl AccountStore {
                     &meta.account_key,
                     &meta.installation_id,
                     id,
-                    &intent.plan_hash,
-                    &admission.entry_proof_digest,
+                    &plan_hash,
+                    &entry_proof_digest,
                     &historical.fill.source_digest,
                     &historical.source_digest,
                     &historical.fill.reservation_key,
@@ -590,8 +655,8 @@ impl AccountStore {
                     &meta.account_key,
                     &meta.installation_id,
                     id,
-                    &intent.plan_hash,
-                    &admission.entry_proof_digest,
+                    &plan_hash,
+                    &entry_proof_digest,
                     &historical.fill.source_digest,
                     &historical.source_digest,
                     &historical.fill.reservation_key,
@@ -625,7 +690,7 @@ impl AccountStore {
         let bill = Self::intent_fee_bill_evidence_sql(db, scope, id, witness_through)?;
         let fill = &bill.fill;
         if fill.intent_id != id
-            || fill.plan_hash != intent.plan_hash
+            || fill.plan_hash != plan_hash
             || fill.filled_quantity != venue_filled_quantity
             || fill.exchange_order_id.is_empty()
             || fill.fill_count == 0
@@ -640,23 +705,26 @@ impl AccountStore {
             "ENTRY_SETTLEMENT_CENTRAL_RECEIPT_MISSING",
         ))?;
         if central.reservation_key != fill.reservation_key
-            || central.account_key != admission.account_key
-            || central.plan_hash != admission.plan_hash
+            || central.account_key != meta.account_key
+            || central.plan_hash != plan_hash
         {
             return Err(StoreError::Invalid("ENTRY_SETTLEMENT_RESERVATION_MISMATCH"));
         }
-        let (extra_fee, extra_digest) =
-            Self::intent_additional_entry_fee_evidence_sql(db, scope, id, witness_through)?;
+        let (extra_fee, extra_digest) = if cash.is_some() {
+            (Decimal::ZERO, String::new())
+        } else {
+            Self::intent_additional_entry_fee_evidence_sql(db, scope, id, witness_through)?
+        };
         let full_usdt = fill
             .gross_notional_usdt
             .checked_add(bill.conservative_verified_fee_usdt)
             .and_then(|v| v.checked_add(extra_fee))
             .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?;
         let usd = full_usdt
-            .checked_mul(admission.admission_usd_per_usdt)
+            .checked_mul(usd_rate)
             .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?
             .round_dp_with_strategy(9, rust_decimal::RoundingStrategy::ToPositiveInfinity)
-            .checked_add(admission.other_entry_costs_upper_usd)
+            .checked_add(other_costs)
             .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_OVERFLOW"))?;
         if full_usdt <= Decimal::ZERO || usd <= Decimal::ZERO {
             return Err(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_INVALID"));
@@ -698,8 +766,8 @@ impl AccountStore {
                 &meta.account_key,
                 &meta.installation_id,
                 id,
-                &intent.plan_hash,
-                &admission.entry_proof_digest,
+                &plan_hash,
+                &entry_proof_digest,
                 &fill.source_digest,
                 &bill.source_digest,
                 &fill.reservation_key,
@@ -716,8 +784,8 @@ impl AccountStore {
                 &meta.account_key,
                 &meta.installation_id,
                 id,
-                &intent.plan_hash,
-                &admission.entry_proof_digest,
+                &plan_hash,
+                &entry_proof_digest,
                 &fill.source_digest,
                 &bill.source_digest,
                 &fill.reservation_key,
@@ -733,7 +801,7 @@ impl AccountStore {
             schema: schema.into(),
             account_key: meta.account_key.clone(),
             intent_id: id.into(),
-            plan_hash: intent.plan_hash,
+            plan_hash,
             reservation_key: fill.reservation_key.clone(),
             venue_order_id: fill.exchange_order_id.clone(),
             venue_update_ms: venue_updated_at,

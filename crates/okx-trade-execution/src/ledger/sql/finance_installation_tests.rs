@@ -1085,6 +1085,59 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::intent_fee_bill_evidence_sql(&tx, Some(scope), "cash-intent", 45)
                 .unwrap()
         );
+        // Recorded fixture, not a production POST claim. Settlement must
+        // reject a locally ACKed order whose central POST is not proven.
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            IntentState::PartiallyFilled,
+            Some("order-1"),
+            "recorded-cash-partial",
+            42,
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::bind_partial_entry_settlement_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                42,
+                Decimal::new(1, 1),
+                45,
+            ),
+            Err(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"))
+        ));
+        tx.execute(
+            "UPDATE risk_entries SET state='OPEN',post_authorized_at_ms=35,
+             post_sequence=book_sequence+1,post_proof_digest=?1,post_source_digest=?2
+             WHERE intent_id='cash-intent'",
+            params!["a".repeat(64), "b".repeat(64)],
+        )
+        .unwrap();
+        let settlement = AccountStore::bind_partial_entry_settlement_sql(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            42,
+            Decimal::new(1, 1),
+            45,
+        )
+        .unwrap();
+        assert_eq!(settlement.cumulative_entry_usd, Decimal::new(1001, 2));
+        assert_eq!(settlement.venue_filled_quantity, Decimal::new(1, 1));
+        assert_eq!(
+            settlement,
+            AccountStore::bind_partial_entry_settlement_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                42,
+                Decimal::new(1, 1),
+                45,
+            )
+            .unwrap()
+        );
         let fill = page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
         let projected =
