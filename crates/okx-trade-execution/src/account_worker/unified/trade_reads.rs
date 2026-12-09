@@ -171,6 +171,22 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    /// Locate a terminal contract in the original pending fill/bill history.
+    pub async fn pending_futures_delivery(
+        &self,
+        account: String,
+        deadline: Instant,
+    ) -> StoreResult<Option<crate::FuturesDeliverySource>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::pending_futures_delivery_sql(&tx, (&installation, &account))?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
     /// Replay successive lifecycle events from the original account opening.
     /// No externally supplied reset anchor and no financial writes.
     pub async fn futures_lifecycle_sequence_candidate(

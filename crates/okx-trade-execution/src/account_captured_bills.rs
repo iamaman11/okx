@@ -250,6 +250,15 @@ pub struct FuturesLifecycleAddress {
     pub event_at_ms: i64,
 }
 
+/// Original lifecycle bill addresses selected by the native collector.
+/// The posting timestamp is NOT a public settlement timestamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesDeliverySource {
+    pub instrument_id: String,
+    pub side: crate::finance::FuturesPositionSide,
+    pub bills: Vec<(String, FuturesEventPriceKind, i64)>,
+}
+
 struct FuturesLifecycleBill {
     instrument: String,
     kind: String,
@@ -462,6 +471,76 @@ impl AccountStore {
     /// immutable history and a separately observed flat account position.
     /// No arbitrary financial rows, lot quantities or fill ACKs are accepted.
     /// The caller is the trusted native source producer, as for strategy NAV.
+    pub(crate) fn pending_futures_delivery_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+    ) -> StoreResult<Option<FuturesDeliverySource>> {
+        use crate::finance::FuturesPositionSide;
+        Self::verify_source_account_sql(db, installation, account)?;
+        let delivery: Option<(String, String)> = db
+            .query_row(
+                "SELECT s.instrument_id,b.kind
+                 FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2
+                 AND b.kind IN ('3:112','3:113')
+                 AND (s.instrument_id GLOB 'BTC-USDT-*' OR s.instrument_id GLOB 'ETH-USDT-*')
+                 AND EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+                     USING(installation_id,account_key,fill_id)
+                     WHERE p.installation_id=s.installation_id AND p.account_key=s.account_key
+                     AND f.instrument_id=s.instrument_id)
+                 ORDER BY b.time,b.bill_id LIMIT 1",
+                params![installation, account],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((instrument_id, kind)) = delivery else {
+            return Ok(None);
+        };
+        let side = match kind.as_str() {
+            "3:112" => FuturesPositionSide::Long,
+            "3:113" => FuturesPositionSide::Short,
+            _ => return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_KIND_CONFLICT")),
+        };
+        let raw = db
+            .prepare(
+                "SELECT b.bill_id,b.kind,b.time FROM futures_bill_sources s
+                 JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
+                 AND b.kind IN ('34:355','3:112','3:113')
+                 ORDER BY b.time,b.bill_id LIMIT 101",
+            )?
+            .query_map(params![installation, account, instrument_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if raw.len() > 100
+            || raw.last().is_none_or(|(_, k, _)| k != &kind)
+            || raw.iter().filter(|(_, k, _)| k != "34:355").count() != 1
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+        }
+        let bills = raw
+            .into_iter()
+            .map(|(id, k, at)| {
+                let event_kind = if k == "34:355" {
+                    FuturesEventPriceKind::DailySettlement
+                } else {
+                    FuturesEventPriceKind::Delivery
+                };
+                (id, event_kind, at)
+            })
+            .collect();
+        Ok(Some(FuturesDeliverySource {
+            instrument_id,
+            side,
+            bills,
+        }))
+    }
+
     pub(crate) fn reconcile_futures_delivery_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -480,7 +559,10 @@ impl AccountStore {
             .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"))?;
         let instrument = &last.event.instrument_id;
         if last.event.kind != FuturesLifecycleKind::Delivery
-            || batch.projected_lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO)
+            || batch
+                .projected_lots
+                .iter()
+                .any(|lot| lot.remaining_qty != Decimal::ZERO)
         {
             return Err(StoreError::Invalid("FUTURES_TERMINAL_DELIVERY_REQUIRED"));
         }
@@ -491,8 +573,7 @@ impl AccountStore {
             || evidence.conversion.source_digest.is_empty()
             || evidence.venue_positions.len() > 256
             || evidence.venue_positions.iter().any(|position| {
-                position.instrument_id == *instrument
-                    && position.signed_contracts != Decimal::ZERO
+                position.instrument_id == *instrument && position.signed_contracts != Decimal::ZERO
             })
         {
             return Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"));

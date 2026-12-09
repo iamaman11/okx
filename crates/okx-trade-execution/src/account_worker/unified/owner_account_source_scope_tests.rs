@@ -1378,6 +1378,16 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             deadline(),
         )
     };
+    let pending = owner
+        .pending_futures_delivery(key('a'), deadline())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.instrument_id, INSTRUMENT);
+    assert_eq!(pending.side, FuturesPositionSide::Long);
+    assert_eq!(pending.bills.len(), 3);
+    assert_eq!(pending.bills[0].0, "daily-one");
+    assert_eq!(pending.bills[2].0, "delivery");
     let results = read().await.unwrap();
     assert_eq!(results.events.len(), 3);
     assert_eq!(results.projected_lots.len(), 1);
@@ -1638,6 +1648,13 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     ));
     assert_eq!(apply(evidence.clone()).await.unwrap(), 2);
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
+    assert!(
+        owner
+            .pending_futures_delivery(key('a'), deadline())
+            .await
+            .unwrap()
+            .is_none()
+    );
     let committed = owner
         .submit(|db| {
             Ok((

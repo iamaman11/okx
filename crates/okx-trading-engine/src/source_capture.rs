@@ -493,10 +493,10 @@ pub(crate) async fn capture_account_sources_traced(
     let source = snapshot.source_received_at.clone();
     let version = format!("{generation}:{}", snapshot.account_generation);
     let nav_started = Instant::now();
-    let (owner, account) = execution.store.scope();
     native_nav::reconcile(
-        owner,
-        account,
+        execution,
+        private_ws,
+        capture_until,
         AccountNavSnapshot {
             as_of: now,
             generation,
