@@ -84,6 +84,85 @@ pub(super) fn validate_source(row: &CapturedFill) -> StoreResult<()> {
 }
 
 impl AccountStore {
+    /// A signed cash fill may be attributed only to a durably posted buy.
+    /// The original intent binds quantity, price, account and client identity.
+    pub(crate) fn verify_managed_spot_buy_fill_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotIntentPlan>,
+        fill: &Fill,
+    ) -> StoreResult<()> {
+        let plan = &intent.plan.purchase;
+        if fill.instrument_id != intent.instrument_id
+            || fill.side != "buy"
+            || fill.qty <= Decimal::ZERO
+            || fill.qty > plan.estimate().gross_base
+            || fill.price <= Decimal::ZERO
+            || fill.price > plan.limit_price()
+            || fill.intent_id.as_ref().is_some_and(|id| id != &intent.intent_id)
+            || intent
+                .exchange_order_id
+                .as_ref()
+                .is_some_and(|id| id != &fill.exchange_order_id)
+        {
+            return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH"));
+        }
+        let posted: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+             ON r.installation_id=i.installation_id AND r.account_key=i.account_key
+             AND r.intent_id=i.intent_id AND r.plan_hash=i.plan_hash
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+             AND i.begin_post_at>0 AND i.begin_post_at<=?4
+             AND i.state IN ('POSTING','UNKNOWN','ACKNOWLEDGED','PARTIALLY_FILLED','FILLED','CANCELLED')
+             AND r.state IN ('POSTED','UNKNOWN','OPEN','TERMINAL_PENDING_CENTRAL','RELEASED'))",
+            params![scope.0, scope.1, intent.intent_id, fill.time],
+            |r| r.get(0),
+        )?;
+        if !posted {
+            return Err(StoreError::Invalid("SPOT_MANAGED_FILL_POST_UNPROVEN"));
+        }
+        // Verify the exact cumulative gross base amount, including this
+        // incoming fill if it has not yet been ingested.
+        let mut query = db.prepare(
+            "SELECT fill_id,qty,exchange_order_id FROM fills
+             WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+        )?;
+        let mut total = Decimal::ZERO;
+        let mut already_present = false;
+        for row in query.query_map(params![scope.0, scope.1, intent.intent_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (id, qty, order) = row?;
+            if order != fill.exchange_order_id {
+                return Err(StoreError::Invalid("SPOT_MANAGED_FILL_ORDER_CONFLICT"));
+            }
+            let qty = Decimal::from_str_exact(&qty)
+                .map_err(|_| StoreError::Invalid("SPOT_MANAGED_FILL_QUANTITY_INVALID"))?;
+            if id == fill.fill_id {
+                if qty != fill.qty {
+                    return Err(StoreError::Invalid("SPOT_MANAGED_FILL_QUANTITY_INVALID"));
+                }
+                already_present = true;
+            }
+            total = total
+                .checked_add(qty)
+                .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        }
+        if !already_present {
+            total = total
+                .checked_add(fill.qty)
+                .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+        }
+        if total > plan.estimate().gross_base {
+            return Err(StoreError::Invalid("SPOT_MANAGED_FILL_QUANTITY_EXCEEDED"));
+        }
+        Ok(())
+    }
+
     /// Persist the native source receipt using the existing scoped operation
     /// receipt store, in the same savepoint as the raw fill and fee page.
     pub(crate) fn record_spot_fill_sources_sql(

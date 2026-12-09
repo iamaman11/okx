@@ -98,16 +98,43 @@ impl AccountStore {
                 ..Default::default()
             });
         }
-        // A signed external cash execution changes balances, not a
-        // derivative position. Its fee was committed with the source page.
-        // Never create a fictitious short or charge that fee a second time.
+        // A managed cash buy owns only the acquired net base quantity.
+        // The signed fee is already in the original source page. External
+        // cash executions never manufacture a managed position or short.
         if Self::verified_spot_fill_source_sql(db, scope, &fill)? {
-            if fill.intent_id.is_some() {
-                return Err(StoreError::Invalid("SPOT_MANAGED_LOT_PROJECTION_REQUIRED"));
+            let mut lots = Vec::new();
+            if let Some(id) = &fill.intent_id {
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                let intent = Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?;
+                let Some(TradeIntentReadback::CashSpot(intent)) = intent else {
+                    return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH"));
+                };
+                Self::verify_managed_spot_buy_fill_sql(db, scope, &intent, &fill)?;
+                let effect = crate::finance::cash_spot_fill_effect(&fill)?;
+                let instance: Option<String> = db.query_row(
+                    "SELECT d.instance_id FROM decisions d JOIN intents i
+                     ON d.installation_id=i.installation_id AND d.account_key=i.account_key
+                     AND d.decision_id=i.decision_id
+                     WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3",
+                    params![scope.0, scope.1, id],
+                    |r| r.get(0),
+                )?;
+                lots.push(StoredLot {
+                    lot_id: format!("lot:{}", fill.fill_id),
+                    instance_id: instance,
+                    intent_id: Some(id.clone()),
+                    fill_id: Some(fill.fill_id.clone()),
+                    instrument_id: fill.instrument_id.clone(),
+                    side: "long".into(),
+                    remaining_qty: effect.base_delta,
+                    cost: fill.price,
+                    opened_at: fill.time,
+                });
             }
             return Ok(IngestPage {
                 projected_fill_ids: vec![fill.fill_id.clone()],
                 fills: vec![fill],
+                lots,
                 cursor,
                 ..Default::default()
             });
@@ -400,6 +427,13 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         fill: &Fill,
     ) -> StoreResult<FillEffect> {
+        if Self::verified_spot_fill_source_sql(db, scope, fill)? {
+            // The product-specific projector above ignores this legacy
+            // direction hint and proves its own asset movement.
+            return Ok(FillEffect::Open {
+                side: "long".into(),
+            });
+        }
         let plan = fill
             .intent_id
             .as_deref()

@@ -454,18 +454,35 @@ impl AccountStore {
             if fill.fill_id != id {
                 return Err(StoreError::Invalid("CAPTURE_FILL_IDENTITY_INVALID"));
             }
-            let owner = Self::source_order_owner_sql(
+            let owner = Self::source_product_order_owner_sql(
                 db,
                 scope,
                 &row.client_order_id,
                 &fill.exchange_order_id,
             )?;
-            if owner
-                .as_ref()
-                .is_some_and(|intent| intent.instrument_id != fill.instrument_id)
-            {
-                return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
-            }
+            let (intent_id, strategy) = match owner {
+                Some(TradeIntentReadback::Contract(intent)) => {
+                    if intent.instrument_id != fill.instrument_id || input.partition == "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    (Some(intent.intent_id), Some(intent.plan.strategy_instance))
+                }
+                Some(TradeIntentReadback::CashSpot(intent)) => {
+                    if input.partition != "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_buy_fill_sql(
+                        db,
+                        (installation, account),
+                        &intent,
+                        fill,
+                    )?;
+                    (Some(intent.intent_id), Some(intent.plan.strategy_instance))
+                }
+                None => (None, None),
+            };
             let key = if row.bill_id.is_empty() {
                 format!("fill:{id}")
             } else {
@@ -485,7 +502,7 @@ impl AccountStore {
                     allocation_leg: "account".into(),
                     amount: fill.fee,
                     currency: fill.currency.clone(),
-                    instance_id: owner.as_ref().map(|i| i.plan.strategy_instance.clone()),
+                    instance_id: strategy,
                     source_ref: format!("fill:{id}"),
                     time: fill.time,
                     reverses_entry_id: None,
@@ -505,7 +522,7 @@ impl AccountStore {
                 });
             }
             let mut bound = fill.clone();
-            bound.intent_id = owner.map(|i| i.intent_id);
+            bound.intent_id = intent_id;
             page.fills.push(bound);
         }
         Ok(page)
