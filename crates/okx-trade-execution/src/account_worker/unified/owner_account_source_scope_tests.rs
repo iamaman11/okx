@@ -1856,7 +1856,9 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
 
 #[tokio::test]
 async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
-    use crate::{AccountStore, Decision, FuturesBillSource, FuturesFillSource, IntentPlan, NewIntent};
+    use crate::{
+        AccountStore, Decision, FuturesBillSource, FuturesFillSource, IntentPlan, NewIntent,
+    };
     let root = std::env::temp_dir().join(format!(
         "okx-futures-entry-fee-{}-{}",
         std::process::id(),
@@ -1976,63 +1978,78 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     let mut wrong = page.clone();
     wrong.rows[0].futures_source.as_mut().unwrap().reported_fee = "-0.2".into();
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), wrong, conversion()).await,
+        owner
+            .ingest_captured_bills(key('a'), wrong, conversion())
+            .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"))
     ));
     let mut missing = page.clone();
     missing.rows[0].futures_source = None;
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), missing, conversion()).await,
+        owner
+            .ingest_captured_bills(key('a'), missing, conversion())
+            .await,
         Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"))
     ));
     let mut foreign = page.clone();
     foreign.rows[0].futures_source.as_mut().unwrap().margin_mode = "isolated".into();
     assert!(matches!(
-        owner.ingest_captured_bills(key('a'), foreign, conversion()).await,
+        owner
+            .ingest_captured_bills(key('a'), foreign, conversion())
+            .await,
         Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"))
     ));
-    let before = owner.submit(|db| {
-        Ok((
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>(
-                "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'",
-                [],
-                |r| r.get(0),
-            )?,
-        ))
-    }).await.unwrap();
+    let before = owner
+        .submit(|db| {
+                Ok((
+                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
+                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
+                    db.query_row::<i64, _, _>(
+                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+        })
+        .await
+        .unwrap();
     assert_eq!(before, (0, 0, 0));
     for _ in 0..2 {
-        owner.ingest_captured_bills(key('a'), page.clone(), conversion()).await.unwrap();
+        owner
+            .ingest_captured_bills(key('a'), page.clone(), conversion())
+            .await
+            .unwrap();
     }
-    let committed = owner.submit(|db| {
-        Ok((
-            db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
-            db.query_row::<i64, _, _>(
-                "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'
-                 AND operation_id='entry-bill:sequence-intent:same-bill'",
-                [],
-                |r| r.get(0),
-            )?,
-            db.query_row::<i64, _, _>(
-                "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_INDEX'
-                 AND operation_id='entry-bill-owner:same-bill'",
-                [],
-                |r| r.get(0),
-            )?,
-            db.query_row::<String, _, _>(
-                "SELECT amount FROM finance_totals WHERE component='FEE' AND currency='USDT'",
-                [],
-                |r| r.get(0),
-            )?,
-            db.query_row::<i64, _, _>(
-                "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
-                [],
-                |r| r.get(0),
-            )?,
-        ))
-    }).await.unwrap();
+    let committed = owner
+        .submit(|db| {
+                Ok((
+                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
+                    db.query_row::<i64, _, _>(
+                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'
+                         AND operation_id='entry-bill:sequence-intent:same-bill'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                    db.query_row::<i64, _, _>(
+                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_INDEX'
+                         AND operation_id='entry-bill-owner:same-bill'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                    db.query_row::<String, _, _>(
+                        "SELECT amount FROM finance_totals WHERE component='FEE' AND currency='USDT'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                    db.query_row::<i64, _, _>(
+                        "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+        })
+        .await
+        .unwrap();
     assert_eq!(committed, (1, 1, 1, "-0.1".into(), 1));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();

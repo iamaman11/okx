@@ -189,14 +189,20 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         link: &EntryOrderFeeLink,
     ) -> StoreResult<()> {
-        let invalid = StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED");
-        let (installation, account) = scope.ok_or(invalid)?;
-        let dated = link.instrument_id.rsplit_once('-').is_some_and(|(family, expiry)| {
-            family.strip_suffix("-USDT").is_some_and(|base| {
-                !base.is_empty()
-                    && base.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            }) && expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
-        });
+        let invalid = || StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED");
+        let (installation, account) = scope.ok_or_else(invalid)?;
+        let dated = link
+            .instrument_id
+            .rsplit_once('-')
+            .is_some_and(|(family, expiry)| {
+                family.strip_suffix("-USDT").is_some_and(|base| {
+                    !base.is_empty()
+                        && base
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                }) && expiry.len() == 6
+                    && expiry.bytes().all(|b| b.is_ascii_digit())
+            });
         if !dated {
             return Err(StoreError::Invalid("ENTRY_BILL_LINK_INVALID"));
         }
@@ -207,7 +213,7 @@ impl AccountStore {
             |row| row.get(0),
         )?;
         if !native {
-            return Err(invalid);
+            return Err(invalid());
         }
         let source: Option<String> = tx
             .query_row(
@@ -226,18 +232,18 @@ impl AccountStore {
                 |row| row.get(0),
             )
             .optional()?;
-        let source = source.ok_or(invalid)?;
+        let source = source.ok_or_else(invalid)?;
         if Decimal::from_str_exact(&source).ok() != Some(link.fee_usdt) {
-            return Err(invalid);
+            return Err(invalid());
         }
         let intent = Self::find_intent_sql(tx, scope, "intent_id", &link.intent_id)?
-            .ok_or(invalid)?;
+            .ok_or_else(invalid)?;
         if intent.plan.inverse
             || intent.plan.settlement_currency != "USDT"
             || intent.plan.contract_value <= Decimal::ZERO
             || intent.plan.operation != "open"
         {
-            return Err(invalid);
+            return Err(invalid());
         }
         Ok(())
     }

@@ -268,6 +268,12 @@ fn apply_original_unified_finance_inner(
             )?;
             if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
                 AccountStore::record_futures_bill_sources_sql(tx, installation, &account, &input)?;
+                if futures_fee_links
+                    .iter()
+                    .any(|link| link.instrument_id.ends_with("-SWAP"))
+                {
+                    return Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"));
+                }
                 AccountStore::record_entry_fee_links_sql(
                     tx,
                     Some((installation, &account)),
