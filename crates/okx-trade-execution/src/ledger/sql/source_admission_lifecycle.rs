@@ -158,7 +158,13 @@ impl AccountStore {
                      WHERE r.installation_id=?1 AND r.account_key=?2 AND r.intent_id=?3
                        AND r.plan_hash=?4 AND r.policy_revision=?5
                        AND r.state='HELD' AND e.state='HELD')",
-                    params![installation, account, id, intent.plan_hash, intent.policy_revision],
+                    params![
+                        installation,
+                        account,
+                        id,
+                        intent.plan_hash,
+                        intent.policy_revision
+                    ],
                     |r| r.get(0),
                 )?;
                 let admissible = match intent.state {

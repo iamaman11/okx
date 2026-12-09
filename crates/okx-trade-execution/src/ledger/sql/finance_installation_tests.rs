@@ -956,14 +956,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
             .unwrap()
         );
-        let original = AccountStore::unsent_release_receipt_sql(
-            &tx,
-            Some(scope.0),
-            scope.1,
-            "cash-intent",
-        )
-        .unwrap()
-        .unwrap();
+        let original =
+            AccountStore::unsent_release_receipt_sql(&tx, Some(scope.0), scope.1, "cash-intent")
+                .unwrap()
+                .unwrap();
         let sequence: u64 = tx
             .query_row(
                 "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
@@ -1017,9 +1013,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap(),
             "0"
         );
-        assert!(
-            !AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap()
-        );
+        assert!(!AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap());
         tx.execute_batch("ROLLBACK TO joint_cash_fixture; RELEASE joint_cash_fixture")
             .unwrap();
         tx.commit().unwrap();
