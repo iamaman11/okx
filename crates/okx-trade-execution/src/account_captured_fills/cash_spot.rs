@@ -261,9 +261,9 @@ impl AccountStore {
         // An empty clOrdId may be returned by OKX; the caller must already
         // bind the exchange order. A conflicting supplied clOrdId is never
         // evidence for the managed order.
-        if expected_client_id.is_some_and(|id| {
-            !source.client_order_id.is_empty() && source.client_order_id != id
-        }) {
+        if expected_client_id
+            .is_some_and(|id| !source.client_order_id.is_empty() && source.client_order_id != id)
+        {
             return Err(StoreError::Invalid("SPOT_FILL_CLIENT_ID_CONFLICT"));
         }
         Ok(Some(source.bill_id))

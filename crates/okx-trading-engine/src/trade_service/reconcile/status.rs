@@ -617,6 +617,9 @@ impl TradeService {
                     )
                     .await
                     {
+                        Ok(entry_settlement::EntrySettlementOutcome::NotApplicable) => {
+                            IncrementalEntrySettlement::NotEvaluated
+                        }
                         Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
                         Err(reason) => IncrementalEntrySettlement::Pending {
                             reason_code: reason.reason_code,
@@ -645,24 +648,32 @@ impl TradeService {
             IncrementalEntrySettlement::Pending { .. } => "pending",
             _ => "not_evaluated",
         };
-        let recovery = if no_send {
-            RecoveryOutcome::from_central_release(&central_release)
-        } else {
-            RecoveryOutcome::Pending {
-                reason_code: Some(match &incremental_entry {
-                    IncrementalEntrySettlement::Pending { reason_code, .. } => reason_code.clone(),
-                    _ => "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN".into(),
-                }),
-            }
-        };
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if financial_complete {
             "SPOT_NO_SEND_RESERVE_RELEASED"
         } else if reserved_no_send {
             "SPOT_NO_SEND_RELEASE_PENDING"
+        } else if matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
+            "SPOT_AWAITING_SEND"
+        } else if venue_readback_reason.is_some() {
+            "SPOT_ORDER_READBACK_PENDING"
+        } else if incremental_entry.is_pending() {
+            "SPOT_ENTRY_SETTLEMENT_PENDING"
         } else {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
+        };
+        let recovery = if no_send {
+            RecoveryOutcome::from_central_release(&central_release)
+        } else {
+            RecoveryOutcome::Pending {
+                reason_code: Some(match &incremental_entry {
+                    IncrementalEntrySettlement::Pending { reason_code, .. } => reason_code.clone(),
+                    _ => venue_readback_reason
+                        .clone()
+                        .unwrap_or_else(|| reason.into()),
+                }),
+            }
         };
         let financial_quality = if before_reserve {
             "not_applicable"
@@ -677,7 +688,7 @@ impl TradeService {
             TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
                 CashSpotStatus {
                     intent,
-                    send_state: if no_send {
+                    send_state: if no_send || reason == "SPOT_AWAITING_SEND" {
                         "NOT_STARTED"
                     } else if order_verified {
                         "VENUE_ORDER_VERIFIED"
@@ -693,7 +704,7 @@ impl TradeService {
                     reason_code: reason,
                 },
                 StatusQuality {
-                    execution: if no_send {
+                    execution: if no_send || reason == "SPOT_AWAITING_SEND" {
                         "not_started"
                     } else if order_verified {
                         "verified"
