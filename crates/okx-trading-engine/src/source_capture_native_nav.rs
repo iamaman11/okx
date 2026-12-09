@@ -417,13 +417,11 @@ mod futures_capture_tests {
             .source_capture_state(deadline())
             .await
             .unwrap();
-        let generation = i64::try_from(
-            fixture._account.private_ws.status().await.connection_generation,
-        )
-        .unwrap();
+        let generation =
+            i64::try_from(fixture._account.private_ws.status().await.connection_generation)
+                .unwrap();
         // An event strictly after the fixture's original flat opening.
-        let at = (state.initialized_at.div_euclid(86_400_000) + 1) * 86_400_000
-            + 28_800_000;
+        let at = (state.initialized_at.div_euclid(86_400_000) + 1) * 86_400_000 + 28_800_000;
         let date = Timestamp::from_millisecond(at)
             .unwrap()
             .to_zoned_datetime(TimeZone::UTC);
@@ -628,20 +626,23 @@ mod futures_capture_tests {
             Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
         ));
         assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
-        assert!(owner
-            .pending_futures_delivery(account.clone(), deadline())
-            .await
-            .unwrap()
-            .is_some());
-        assert!(owner
-            .active_lots(account, instrument, deadline())
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            owner
+                .pending_futures_delivery(account.clone(), deadline())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            owner
+                .active_lots(account, instrument, deadline())
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
         drop(runtime);
         drop(gate);
         fixture.finish().await;
     }
-
 }
