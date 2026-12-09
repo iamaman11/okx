@@ -380,8 +380,7 @@ mod futures_capture_tests {
                 assert_eq!(query["instFamily"], "BTC-USDT");
                 assert_eq!(query["instType"], "FUTURES");
                 assert_eq!(query["after"], (self.at + 1).to_string());
-                self.reads
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(okx_api::RawHttpResponse {
                     status: okx_api::HttpStatusCode::OK,
                     headers: Default::default(),
@@ -417,9 +416,15 @@ mod futures_capture_tests {
             .source_capture_state(deadline())
             .await
             .unwrap();
-        let generation =
-            i64::try_from(fixture._account.private_ws.status().await.connection_generation)
-                .unwrap();
+        let generation = i64::try_from(
+            fixture
+                ._account
+                .private_ws
+                .status()
+                .await
+                .connection_generation,
+        )
+        .unwrap();
         // An event strictly after the fixture's original flat opening.
         let at = (state.initialized_at.div_euclid(86_400_000) + 1) * 86_400_000 + 28_800_000;
         let date = Timestamp::from_millisecond(at)
