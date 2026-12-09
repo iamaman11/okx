@@ -66,6 +66,8 @@ LOCAL_COMPONENTS = {
 ENGINE_FEEDBACK = (
     "trade_service::strategies::pending_strategy_turn_does_not_delay_a_second_recovery_turn",
     "trade_service::strategies::budget_contract_tests::strategy_risk_budget_not_notional",
+    "trade_service::entry_budget::tests::e1_known_quote_rejects_bad_fx_identity_and_stale_fee_equally",
+    "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
     "source_capture::native_nav::futures_capture_tests::exact_scheduled_address_is_not_a_nearest_price",
     "portfolio::tests::futures_strategy_attribution_does_not_inflate_account_cash",
     "source_capture::native_nav::futures_capture_tests::automatic_delivery_fetches_exact_price_but_refuses_unowned_history",
