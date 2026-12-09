@@ -598,8 +598,7 @@ impl TradeService {
                             | IntentState::PartiallyFilled
                             | IntentState::Filled
                             | IntentState::Cancelled
-                    )
-                {
+                    ) {
                     match r
                         .execution
                         .trade

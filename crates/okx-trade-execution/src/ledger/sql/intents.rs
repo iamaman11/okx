@@ -2271,8 +2271,7 @@ impl AccountStore {
                         )
                         .optional()?;
                     if let Some((kind, hash, result)) = previous {
-                        if kind != "TERMINAL" || hash != request_hash || result != evidence
-                        {
+                        if kind != "TERMINAL" || hash != request_hash || result != evidence {
                             return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
                         }
                     } else {
