@@ -182,7 +182,7 @@ impl AccountStore {
             || fill.side != "sell"
             || fill.price < p.limit_price
             || fill.qty > p.quote.order_base
-            || !matches!(fill.currency.as_str(), v if v == pair.base || v == pair.quote)
+            || (fill.currency != pair.base && fill.currency != pair.quote)
             || fill.intent_id.as_ref().is_some_and(|id| id != &intent.intent_id)
             || intent.exchange_order_id.as_ref().is_some_and(|id| id != &fill.exchange_order_id)
         {

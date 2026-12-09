@@ -631,6 +631,162 @@ impl AccountStore {
         )
     }
 
+    /// The fixed sale must still fit signed available base and the exact
+    /// original owned lots. Serialize unresolved sales of the same base
+    /// asset across pairs; neither another buy nor a peer's hold is available.
+    fn verify_cash_sale_admission_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotSaleIntentPlan>,
+        current: &crate::finance::CashSpotSellInput,
+        sources: &CashSpotPlanSources,
+        now: i64,
+    ) -> StoreResult<()> {
+        let p = &intent.plan;
+        if now >= intent.deadline {
+            return Err(StoreError::Invalid("COMMAND_EXPIRED"));
+        }
+        verify_cash_reserve_sources(&p.sources, sources, now)?;
+        let owned =
+            Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
+        let pair = crate::finance::CashSpotPair::parse(&intent.instrument_id)
+            .ok_or(StoreError::Invalid("SPOT_SALE_PLAN_INVALID"))?;
+        let mut query = tx.prepare(
+            "SELECT i.instrument_id FROM intents i JOIN intent_plans p
+             USING(installation_id,account_key,intent_id)
+             JOIN risk_receipts r USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id<>?3
+             AND p.product='spot' AND p.operation='close'
+             AND (r.state<>'RELEASED' OR i.updated_at>=?4)",
+        )?;
+        for row in query.query_map(
+            params![scope.0, scope.1, intent.intent_id, sources.funds_received_at_ms],
+            |r| r.get::<_, String>(0),
+        )? {
+            let other = row?;
+            if crate::finance::CashSpotPair::parse(&other)
+                .is_none_or(|other| other.base == pair.base)
+            {
+                return Err(StoreError::Invalid("SPOT_SALE_PEER_BASE_UNRESOLVED"));
+            }
+        }
+        if Self::protection_sql(tx, Some(scope), &p.original_intent_id)?.is_some() {
+            return Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"));
+        }
+        if current.owned_base != owned
+            || current.peer_base_debit != Decimal::ZERO
+            || current.requested_base_debit != p.input.requested_base_debit
+            || current.fee_rate != p.input.fee_rate
+            || current.fee_in_base != p.input.fee_in_base
+            || current.lot_size != p.input.lot_size
+            || current.min_base != p.input.min_base
+            || current.max_base != p.input.max_base
+            || crate::finance::cash_spot_sell_quantity(current)?.order_base < p.quote.order_base
+        {
+            return Err(StoreError::Invalid("SPOT_SALE_FIXED_DEBIT_UNPROVEN"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_cash_spot_sale_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        current: &crate::finance::CashSpotSellInput,
+        sources: &CashSpotPlanSources,
+        now: i64,
+    ) -> StoreResult<CentralReceipt> {
+        let product = Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?;
+        let Some(TradeIntentReadback::CashSpotSale(intent)) = product else {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_REQUIRED"));
+        };
+        if intent.state == IntentState::Reserved {
+            let saved = Self::reservation_receipt_sql(
+                tx, Some(scope), id, CentralReceiptView::Retained,
+            )?
+            .ok_or(StoreError::Invalid("SPOT_SALE_RESERVATION_MISSING"))?;
+            if saved.reservation_key == format!("local:{id}")
+                && saved.plan_hash == intent.plan_hash
+            {
+                return Ok(saved);
+            }
+            return Err(StoreError::Invalid("SPOT_SALE_RESERVATION_CONFLICT"));
+        }
+        if intent.state != IntentState::Prepared {
+            return Err(StoreError::Invalid("SPOT_SALE_STATE_INVALID"));
+        }
+        let policy = Self::account_policy_sql(tx, Some(scope))?;
+        if policy.revision != intent.policy_revision {
+            return Err(StoreError::Invalid("POLICY_CHANGED"));
+        }
+        Self::verify_cash_sale_admission_sql(tx, scope, &intent, current, sources, now)?;
+        let proof = serde_json::to_vec(&(
+            "okx.cash-sale-local-reserve/v1",
+            scope,
+            id,
+            &intent.plan_hash,
+            current,
+            sources,
+        ))
+        .map_err(|_| StoreError::Invalid("SPOT_SALE_RESERVE_ENCODING"))?;
+        let receipt = CentralReceipt {
+            reservation_key: format!("local:{id}"),
+            account_key: scope.1.into(),
+            installation_id: scope.0.into(),
+            instance_id: None,
+            intent_id: id.into(),
+            plan_hash: intent.plan_hash.clone(),
+            policy_revision: intent.policy_revision,
+            receipt_hash: format!("{:x}", Sha256::digest(proof)),
+            requested_loss_usd: Decimal::ZERO,
+            conversion_digest: "local".into(),
+        };
+        Self::reserve_sql_transaction_with_owner(tx, Some(scope), &receipt, now, || {
+            Ok("manual".into())
+        })?;
+        Ok(receipt)
+    }
+
+    /// The original local BEGIN_POST CAS, with a second signed balance
+    /// observation following the actual RESERVED transaction.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Bind original identity and post-HELD sources."
+    )]
+    pub(crate) fn claim_cash_spot_sale_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        plan_hash: &str,
+        revision: i64,
+        current: &crate::finance::CashSpotSellInput,
+        sources: &CashSpotPlanSources,
+        now: i64,
+    ) -> StoreResult<bool> {
+        let product = Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?;
+        let Some(TradeIntentReadback::CashSpotSale(intent)) = product else {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_REQUIRED"));
+        };
+        if intent.plan_hash != plan_hash || intent.policy_revision != revision {
+            return Err(StoreError::Invalid("SPOT_SALE_POST_IDENTITY_CONFLICT"));
+        }
+        if intent.state != IntentState::Reserved {
+            return Ok(false);
+        }
+        let held_at: i64 = tx.query_row(
+            "SELECT updated_at FROM intents WHERE installation_id=?1 AND account_key=?2
+             AND intent_id=?3 AND state='RESERVED' AND begin_post_at IS NULL",
+            params![scope.0, scope.1, id],
+            |r| r.get(0),
+        )?;
+        if sources.funds_received_at_ms <= held_at || sources.quote_received_at_ms <= held_at {
+            return Err(StoreError::Invalid("SPOT_SALE_POST_HELD_SOURCE_UNPROVEN"));
+        }
+        Self::verify_cash_sale_admission_sql(tx, scope, &intent, current, sources, now)?;
+        let key = format!("local:{id}");
+        Self::begin_post_sql_transaction(tx, Some(scope), id, revision, now, Some(&key))
+    }
+
     /// Product-specific account check inside the original joint reserve
     /// savepoint. The trusted producer provides observations, not money grants.
     pub(crate) fn reserve_cash_spot_sql(

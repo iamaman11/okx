@@ -306,7 +306,9 @@ impl UnifiedFinanceHandle {
                 return Ok(saved);
             }
             let now = super::opening_ingress::owner_now_ms()?;
-            if intent.deadline <= now || decision.decision_at > now {
+            if intent.deadline <= now || decision.decision_at > now
+                || now - intent.plan.sources.observed_at_ms > 2_000
+            {
                 return Err(StoreError::Invalid("COMMAND_EXPIRED"));
             }
             let policy = AccountStore::account_policy_sql(&tx, Some(scope))?;

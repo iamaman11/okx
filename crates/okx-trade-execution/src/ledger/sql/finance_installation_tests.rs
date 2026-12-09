@@ -1411,6 +1411,157 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap(),
             "0.1"
         );
+        // Prepare a real typed local sale against the original projected
+        // partial buy; retain the fixture savepoint, never contact a venue.
+        let input = crate::finance::CashSpotSellInput {
+            requested_base_debit: Decimal::new(999, 4),
+            owned_base: Decimal::new(999, 4),
+            available_base: Decimal::new(999, 4),
+            peer_base_debit: Decimal::ZERO,
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::ONE,
+            fee_rate: Decimal::new(1, 3),
+            fee_in_base: true,
+        };
+        let observed = |at| crate::CashSpotPlanSources {
+            reference_generation: "reference".into(),
+            fee_generation: "fee".into(),
+            reference_received_at_ms: at,
+            quote_received_at_ms: at,
+            quote_exchange_at_ms: at,
+            funds_received_at_ms: at,
+            fee_received_at_ms: at,
+            fee_exchange_at_ms: at,
+            observed_at_ms: at,
+        };
+        let sale_decision = Decision {
+            decision_id: "sale-decision".into(),
+            decision_at: 50,
+            ..decision.clone()
+        };
+        let mut sale = NewIntent {
+            intent_id: "cash-sale".into(),
+            idempotency_key: "cash-sale-request".into(),
+            request_hash: "3".repeat(64),
+            client_order_id: "cashsaleclient".into(),
+            deadline: 100,
+            plan_hash: String::new(),
+            policy_revision: intent.policy_revision,
+            risk_increase: false,
+            instrument_id: intent.instrument_id.clone(),
+            plan: crate::CashSpotSaleIntentPlan {
+                original_intent_id: intent.intent_id.clone(),
+                original_plan_hash: intent.plan_hash.clone(),
+                order_type: CashSpotOrderType::Ioc,
+                limit_price: Decimal::from(100),
+                tick_size: Decimal::new(1, 1),
+                quote: crate::finance::cash_spot_sell_quantity(&input).unwrap(),
+                input: input.clone(),
+                strategy_definition_version: "1".into(),
+                strategy_parameters_digest: "params".into(),
+                sources: observed(50),
+            },
+        };
+        sale.plan_hash = sale.cash_sale_plan_hash(scope.0, scope.1).unwrap();
+        let prepare_sale = |sale: &NewIntent<crate::CashSpotSaleIntentPlan>| {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::PrepareCashSpotSale {
+                    account: scope.1.into(),
+                    decision: sale_decision.clone(),
+                    intent: sale.clone(),
+                },
+            )
+        };
+        assert!(matches!(
+            prepare_sale(&sale).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared { inserted: true, .. }
+        ));
+        assert!(matches!(
+            prepare_sale(&sale).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared { inserted: false, .. }
+        ));
+        let saved = AccountStore::find_product_intent_sql(
+            &tx, Some(scope), "intent_id", "cash-sale",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            saved,
+            crate::TradeIntentReadback::CashSpotSale(saved)
+                if saved.plan == sale.plan && saved.state == IntentState::Prepared
+        ));
+        let mut conflict = sale.clone();
+        conflict.request_hash = "4".repeat(64);
+        conflict.plan_hash = conflict.cash_sale_plan_hash(scope.0, scope.1).unwrap();
+        assert!(matches!(
+            prepare_sale(&conflict),
+            Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"))
+        ));
+        let held = AccountStore::reserve_cash_spot_sale_sql(
+            &tx, scope, &sale.intent_id, &input, &observed(51), 51,
+        )
+        .unwrap();
+        assert_eq!(held.reservation_key, "local:cash-sale");
+        let claim = |sources: &crate::CashSpotPlanSources, current: &crate::finance::CashSpotSellInput| {
+            AccountStore::claim_cash_spot_sale_sql(
+                &tx, scope, &sale.intent_id, &sale.plan_hash,
+                sale.policy_revision, current, sources, 53,
+            )
+        };
+        assert!(matches!(
+            claim(&observed(51), &input),
+            Err(StoreError::Invalid("SPOT_SALE_POST_HELD_SOURCE_UNPROVEN"))
+        ));
+        let mut insufficient = input.clone();
+        insufficient.available_base = Decimal::new(1, 2);
+        assert!(matches!(
+            claim(&observed(52), &insufficient),
+            Err(StoreError::Invalid("SPOT_SALE_FIXED_DEBIT_UNPROVEN"))
+        ));
+        assert!(claim(&observed(52), &input).unwrap());
+        assert!(!claim(&observed(52), &input).unwrap());
+
+        let mut sale_capture = capture.clone();
+        sale_capture.cursor.watermark = 60;
+        sale_capture.rows[0].client_order_id = sale.client_order_id.clone();
+        sale_capture.rows[0].bill_id = "cash-sale-bill".into();
+        sale_capture.rows[0].fill = crate::Fill {
+            fill_id: "BTC-USDT:trade-2:order-2".into(),
+            trade_id: "trade-2".into(),
+            exchange_order_id: "order-2".into(),
+            side: "sell".into(),
+            qty: Decimal::new(4, 2),
+            fee: Decimal::new(-4, 5),
+            time: 55,
+            ..capture.rows[0].fill.clone()
+        };
+        let sale_page =
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &sale_capture).unwrap();
+        AccountStore::record_source_fills_sql(&tx, Some(scope), &sale_page.fills).unwrap();
+        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &sale_capture, 60)
+            .unwrap();
+        let fill = sale_page.fills[0].clone();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+        let reduced =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                .unwrap();
+        assert_eq!(reduced.lots.len(), 1);
+        assert_eq!(reduced.lots[0].remaining_qty, Decimal::new(5986, 5));
+        assert_eq!(reduced.lots[0].intent_id.as_deref(), Some("cash-intent"));
+        AccountStore::record_position_lots_sql(&tx, Some(scope), &reduced.lots).unwrap();
+        AccountStore::acknowledge_projected_fills_sql(
+            &tx, Some(scope), &reduced.projected_fill_ids,
+        )
+        .unwrap();
+        let fill = sale_page.fills[0].clone();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+        let replay =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                .unwrap();
+        assert!(replay.lots.is_empty());
         tx.execute_batch("ROLLBACK TO cash_recorded_fill; RELEASE cash_recorded_fill")
             .unwrap();
 
