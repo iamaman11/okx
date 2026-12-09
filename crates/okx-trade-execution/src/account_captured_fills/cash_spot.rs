@@ -176,15 +176,22 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let p = &intent.plan;
         let invalid = || StoreError::Invalid("SPOT_SALE_FILL_PLAN_MISMATCH");
-        let pair = crate::finance::CashSpotPair::parse(&intent.instrument_id).ok_or_else(invalid)?;
+        let pair =
+            crate::finance::CashSpotPair::parse(&intent.instrument_id).ok_or_else(invalid)?;
         if intent.risk_increase
             || fill.instrument_id != intent.instrument_id
             || fill.side != "sell"
             || fill.price < p.limit_price
             || fill.qty > p.quote.order_base
             || (fill.currency != pair.base && fill.currency != pair.quote)
-            || fill.intent_id.as_ref().is_some_and(|id| id != &intent.intent_id)
-            || intent.exchange_order_id.as_ref().is_some_and(|id| id != &fill.exchange_order_id)
+            || fill
+                .intent_id
+                .as_ref()
+                .is_some_and(|id| id != &intent.intent_id)
+            || intent
+                .exchange_order_id
+                .as_ref()
+                .is_some_and(|id| id != &fill.exchange_order_id)
         {
             return Err(invalid());
         }
@@ -220,7 +227,8 @@ impl AccountStore {
         let mut present = false;
         let mut add = |row: &Fill| -> StoreResult<()> {
             let effect = crate::finance::cash_spot_fill_effect(row)?;
-            if row.side != "sell" || row.price < p.limit_price
+            if row.side != "sell"
+                || row.price < p.limit_price
                 || row.exchange_order_id != fill.exchange_order_id
                 || (row.currency != pair.base && row.currency != pair.quote)
             {
@@ -232,9 +240,12 @@ impl AccountStore {
         };
         for row in query.query_map(params![scope.0, scope.1, intent.intent_id], |r| {
             Ok((
-                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?, r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
             ))
         })? {
@@ -250,8 +261,11 @@ impl AccountStore {
                 ..fill.clone()
             };
             if saved.fill_id == fill.fill_id {
-                if saved.qty != fill.qty || saved.price != fill.price || saved.fee != fill.fee
-                    || saved.currency != fill.currency || saved.side != fill.side
+                if saved.qty != fill.qty
+                    || saved.price != fill.price
+                    || saved.fee != fill.fee
+                    || saved.currency != fill.currency
+                    || saved.side != fill.side
                     || saved.exchange_order_id != fill.exchange_order_id
                 {
                     return Err(invalid());
@@ -299,12 +313,18 @@ impl AccountStore {
             )? {
                 Some(TradeIntentReadback::CashSpot(intent)) => {
                     Self::verify_managed_spot_buy_fill_sql(
-                        tx, (installation, account), &intent, &row.fill,
+                        tx,
+                        (installation, account),
+                        &intent,
+                        &row.fill,
                     )?;
                 }
                 Some(TradeIntentReadback::CashSpotSale(intent)) => {
                     Self::verify_managed_spot_sale_fill_sql(
-                        tx, (installation, account), &intent, &row.fill,
+                        tx,
+                        (installation, account),
+                        &intent,
+                        &row.fill,
                     )?;
                 }
                 _ => {}

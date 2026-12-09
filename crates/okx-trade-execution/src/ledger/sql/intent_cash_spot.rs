@@ -545,9 +545,8 @@ impl AccountStore {
         instrument: &str,
         plan: &CashSpotSaleIntentPlan,
     ) -> StoreResult<Decimal> {
-        let original = Self::find_product_intent_sql(
-            db, Some(scope), "intent_id", &plan.original_intent_id,
-        )?;
+        let original =
+            Self::find_product_intent_sql(db, Some(scope), "intent_id", &plan.original_intent_id)?;
         let Some(TradeIntentReadback::CashSpot(original)) = original else {
             return Err(StoreError::Invalid("SPOT_SALE_ORIGINAL_BUY_REQUIRED"));
         };
@@ -579,9 +578,9 @@ impl AccountStore {
         decision: &Decision,
         intent: &NewIntent<CashSpotSaleIntentPlan>,
     ) -> StoreResult<bool> {
-        if let Some(saved) = Self::read_cash_spot_sale_intent_sql(
-            tx, scope, &intent.idempotency_key,
-        )? {
+        if let Some(saved) =
+            Self::read_cash_spot_sale_intent_sql(tx, scope, &intent.idempotency_key)?
+        {
             if saved.request_hash != intent.request_hash {
                 return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
             }
@@ -653,8 +652,7 @@ impl AccountStore {
             return Err(StoreError::Invalid("COMMAND_EXPIRED"));
         }
         verify_cash_reserve_sources(&p.sources, sources, now)?;
-        let owned =
-            Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
+        let owned = Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
         let pair = crate::finance::CashSpotPair::parse(&intent.instrument_id)
             .ok_or(StoreError::Invalid("SPOT_SALE_PLAN_INVALID"))?;
         let mut query = tx.prepare(
@@ -666,7 +664,12 @@ impl AccountStore {
              AND (r.state<>'RELEASED' OR i.updated_at>=?4)",
         )?;
         for row in query.query_map(
-            params![scope.0, scope.1, intent.intent_id, sources.funds_received_at_ms],
+            params![
+                scope.0,
+                scope.1,
+                intent.intent_id,
+                sources.funds_received_at_ms
+            ],
             |r| r.get::<_, String>(0),
         )? {
             let other = row?;
@@ -707,12 +710,10 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_SALE_PLAN_REQUIRED"));
         };
         if intent.state == IntentState::Reserved {
-            let saved = Self::reservation_receipt_sql(
-                tx, Some(scope), id, CentralReceiptView::Retained,
-            )?
-            .ok_or(StoreError::Invalid("SPOT_SALE_RESERVATION_MISSING"))?;
-            if saved.reservation_key == format!("local:{id}")
-                && saved.plan_hash == intent.plan_hash
+            let saved =
+                Self::reservation_receipt_sql(tx, Some(scope), id, CentralReceiptView::Retained)?
+                    .ok_or(StoreError::Invalid("SPOT_SALE_RESERVATION_MISSING"))?;
+            if saved.reservation_key == format!("local:{id}") && saved.plan_hash == intent.plan_hash
             {
                 return Ok(saved);
             }

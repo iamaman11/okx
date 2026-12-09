@@ -111,11 +111,16 @@ impl AccountStore {
                     Some(TradeIntentReadback::CashSpotSale(sale)) => {
                         Self::verify_managed_spot_sale_fill_sql(db, scope, &sale, &fill)?;
                         Self::verify_cash_sale_inventory_sql(
-                            db, scope, &fill.instrument_id, &sale.plan,
+                            db,
+                            scope,
+                            &fill.instrument_id,
+                            &sale.plan,
                         )?;
                         let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
                         let updates = crate::finance::cash_spot_sale_lot_updates(
-                            &sale.plan.original_intent_id, &fill, &active,
+                            &sale.plan.original_intent_id,
+                            &fill,
+                            &active,
                         )?;
                         return Ok(IngestPage {
                             projected_fill_ids: vec![fill.fill_id.clone()],

@@ -410,10 +410,12 @@ fn apply_original_unified_finance_inner(
             intent,
         } => {
             let scope = (installation, account.as_str());
-            let inserted =
-                AccountStore::prepare_cash_spot_sale_sql_transaction(tx, scope, &decision, &intent)?;
-            let saved = AccountStore::read_cash_spot_sale_intent_sql(tx, scope, &intent.idempotency_key)?
-                .ok_or(StoreError::Invalid("SPOT_SALE_PREPARED_INTENT_MISSING"))?;
+            let inserted = AccountStore::prepare_cash_spot_sale_sql_transaction(
+                tx, scope, &decision, &intent,
+            )?;
+            let saved =
+                AccountStore::read_cash_spot_sale_intent_sql(tx, scope, &intent.idempotency_key)?
+                    .ok_or(StoreError::Invalid("SPOT_SALE_PREPARED_INTENT_MISSING"))?;
             Ok(UnifiedFinanceWriteReceipt::Prepared {
                 inserted,
                 intent_id: saved.intent_id,

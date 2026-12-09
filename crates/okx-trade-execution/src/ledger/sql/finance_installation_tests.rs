@@ -1481,13 +1481,15 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         ));
         assert!(matches!(
             prepare_sale(&sale).unwrap(),
-            UnifiedFinanceWriteReceipt::Prepared { inserted: false, .. }
+            UnifiedFinanceWriteReceipt::Prepared {
+                inserted: false,
+                ..
+            }
         ));
-        let saved = AccountStore::find_product_intent_sql(
-            &tx, Some(scope), "intent_id", "cash-sale",
-        )
-        .unwrap()
-        .unwrap();
+        let saved =
+            AccountStore::find_product_intent_sql(&tx, Some(scope), "intent_id", "cash-sale")
+                .unwrap()
+                .unwrap();
         assert!(matches!(
             saved,
             crate::TradeIntentReadback::CashSpotSale(saved)
@@ -1501,14 +1503,26 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"))
         ));
         let held = AccountStore::reserve_cash_spot_sale_sql(
-            &tx, scope, &sale.intent_id, &input, &observed(51), 51,
+            &tx,
+            scope,
+            &sale.intent_id,
+            &input,
+            &observed(51),
+            51,
         )
         .unwrap();
         assert_eq!(held.reservation_key, "local:cash-sale");
-        let claim = |sources: &crate::CashSpotPlanSources, current: &crate::finance::CashSpotSellInput| {
+        let claim = |sources: &crate::CashSpotPlanSources,
+                     current: &crate::finance::CashSpotSellInput| {
             AccountStore::claim_cash_spot_sale_sql(
-                &tx, scope, &sale.intent_id, &sale.plan_hash,
-                sale.policy_revision, current, sources, 53,
+                &tx,
+                scope,
+                &sale.intent_id,
+                &sale.plan_hash,
+                sale.policy_revision,
+                current,
+                sources,
+                53,
             )
         };
         assert!(matches!(
@@ -1554,7 +1568,9 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert_eq!(reduced.lots[0].intent_id.as_deref(), Some("cash-intent"));
         AccountStore::record_position_lots_sql(&tx, Some(scope), &reduced.lots).unwrap();
         AccountStore::acknowledge_projected_fills_sql(
-            &tx, Some(scope), &reduced.projected_fill_ids,
+            &tx,
+            Some(scope),
+            &reduced.projected_fill_ids,
         )
         .unwrap();
         let fill = sale_page.fills[0].clone();

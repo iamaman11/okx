@@ -297,9 +297,9 @@ impl UnifiedFinanceHandle {
             if decision.instance_id.is_some() || !account.starts_with("okx:real:") {
                 return Err(StoreError::Invalid("SPOT_MANUAL_REAL_PREPARE_REQUIRED"));
             }
-            if let Some(saved) = AccountStore::read_cash_spot_sale_intent_sql(
-                &tx, scope, &intent.idempotency_key,
-            )? {
+            if let Some(saved) =
+                AccountStore::read_cash_spot_sale_intent_sql(&tx, scope, &intent.idempotency_key)?
+            {
                 if saved.request_hash != intent.request_hash {
                     return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
                 }
