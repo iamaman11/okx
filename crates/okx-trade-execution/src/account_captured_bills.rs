@@ -720,12 +720,13 @@ impl AccountStore {
         (installation, account): (&str, &str),
         instrument: &str,
     ) -> StoreResult<Vec<StoredLot>> {
-        db.prepare(
-                "SELECT lot_id,instance_id,intent_id,fill_id,instrument_id,side,
+        let mut statement = db.prepare(
+            "SELECT lot_id,instance_id,intent_id,fill_id,instrument_id,side,
                         remaining_qty,cost,opened_at
                  FROM position_lots WHERE installation_id=?1 AND account_key=?2
                  AND instrument_id=?3 ORDER BY lot_id",
-            )?
+        )?;
+        statement
             .query_map(params![installation, account, instrument], |row| {
                 Ok((
                     StoredLot {

@@ -58,7 +58,13 @@ impl AccountStore {
             match scope {None=>"SELECT EXISTS(SELECT 1 FROM fill_projection_pending LIMIT 1) OR EXISTS(SELECT 1 FROM funding_projection_pending LIMIT 1)",Some(_)=>"SELECT EXISTS(SELECT 1 FROM fill_projection_pending WHERE installation_id=?1 AND account_key=?2 LIMIT 1) OR EXISTS(SELECT 1 FROM funding_projection_pending WHERE installation_id=?1 AND account_key=?2 LIMIT 1)"},
             params_from_iter(values(vec![])), |r| r.get(0)
         )?;
-        if pending {
+        let futures_pending = match scope {
+            Some((installation, account)) => {
+                Self::pending_futures_projection_sql(db, installation, account)?
+            }
+            None => false,
+        };
+        if pending || futures_pending {
             return Err(StoreError::Invalid("STRATEGY_NAV_PROJECTION_PENDING"));
         }
         // F1: check an atomic, monotonic provenance proof, not all finance rows.
