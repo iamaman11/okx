@@ -467,10 +467,7 @@ impl AccountStore {
         FuturesLifecycleBatch::from_events(db, scope, results)
     }
 
-    /// Finalize a completely delivered, one-sided contract from the original
-    /// immutable history and a separately observed flat account position.
-    /// No arbitrary financial rows, lot quantities or fill ACKs are accepted.
-    /// The caller is the trusted native source producer, as for strategy NAV.
+    /// Locate a delivered contract that still has unprocessed executions.
     pub(crate) fn pending_futures_delivery_sql(
         db: &Connection,
         (installation, account): (&str, &str),
@@ -541,6 +538,10 @@ impl AccountStore {
         }))
     }
 
+    /// Finalize a completely delivered, one-sided contract from the original
+    /// immutable history and a separately observed flat account position.
+    /// No arbitrary financial rows, lot quantities or fill ACKs are accepted.
+    /// The caller is the trusted native source producer, as for strategy NAV.
     pub(crate) fn reconcile_futures_delivery_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),

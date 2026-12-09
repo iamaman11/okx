@@ -269,9 +269,11 @@ async fn reconcile_pending_delivery(
             .await
         {
             Ok(_) => {}
-            Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_UNAVAILABLE")) => {
+            Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND")) => {
                 let public_kind = match kind {
-                    FuturesEventPriceKind::DailySettlement => okx_api::FuturesPriceKind::DailySettlement,
+                    FuturesEventPriceKind::DailySettlement => {
+                        okx_api::FuturesPriceKind::DailySettlement
+                    }
                     FuturesEventPriceKind::Delivery => okx_api::FuturesPriceKind::Delivery,
                 };
                 let captured = tokio::time::timeout_at(
@@ -296,7 +298,9 @@ async fn reconcile_pending_delivery(
                             price: captured.price,
                             raw_response: captured.raw_body,
                             http_status: captured.http_delivery.response_status,
-                            transport_send_invocations: captured.http_delivery.transport_send_invocations,
+                            transport_send_invocations: captured
+                                .http_delivery
+                                .transport_send_invocations,
                             response_body_bytes: captured.http_delivery.response_body_bytes,
                         },
                     )
@@ -304,10 +308,14 @@ async fn reconcile_pending_delivery(
             }
             Err(error) => return Err(error),
         }
-        events.push(FuturesLifecycleAddress { bill_id, event_at_ms });
+        events.push(FuturesLifecycleAddress {
+            bill_id,
+            event_at_ms,
+        });
     }
     let current = private_ws.status().await;
-    if !current.logged_in || i64::try_from(current.connection_generation).ok() != Some(generation) {
+    if !current.logged_in || i64::try_from(current.connection_generation).ok() != Some(generation)
+    {
         return Err(StoreError::Invalid("SOURCE_GENERATION_CHANGED"));
     }
     if Instant::now() >= until {
@@ -325,8 +333,13 @@ mod futures_capture_tests {
 
     #[test]
     fn exact_scheduled_address_is_not_a_nearest_price() {
-        let at = Timestamp::from_str("2026-12-25T08:00:00Z").unwrap().as_millisecond();
-        assert_eq!(lifecycle_event_at("BTC-USDT-261225", Delivery, at + 1).unwrap(), at);
+        let at = Timestamp::from_str("2026-12-25T08:00:00Z")
+            .unwrap()
+            .as_millisecond();
+        assert_eq!(
+            lifecycle_event_at("BTC-USDT-261225", Delivery, at + 1).unwrap(),
+            at
+        );
         assert!(lifecycle_event_at("BTC-USDT-261225", Delivery, at - 1).is_err());
         assert!(lifecycle_event_at("BTC-USDT-261225", DailySettlement, at + 1).is_err());
         assert_eq!(
