@@ -69,6 +69,15 @@ pub struct AccountConfig {
     pub perm: String,
 }
 
+/// Exact SPOT borrowing configuration from the existing signed config endpoint.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpotCashAccountConfig {
+    #[serde(flatten)]
+    pub account: AccountConfig,
+    #[serde(rename = "enableSpotBorrow", default)]
+    pub enable_spot_borrow: Option<bool>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Instrument {
     #[serde(rename = "instType", default)]
@@ -478,6 +487,20 @@ impl AccountApi {
             .into_iter()
             .next()
             .ok_or_else(|| OkxError::Config("OKX returned no account configuration".to_owned()))
+    }
+
+    pub async fn spot_cash_config_wait(
+        &self,
+        max_wait: Duration,
+    ) -> Result<SpotCashAccountConfig, OkxError> {
+        let rows = self
+            .client
+            .private_get_wait::<SpotCashAccountConfig>("/api/v5/account/config", &[], max_wait)
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Err(OkxError::Response("SPOT_CONFIG_CARDINALITY".into()));
+        };
+        Ok(row.clone())
     }
 
     pub async fn instruments(

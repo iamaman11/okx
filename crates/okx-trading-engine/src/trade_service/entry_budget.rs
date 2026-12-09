@@ -758,6 +758,91 @@ pub(super) fn verified_known_entry_quote(
     ))
 }
 
+impl TradeService {
+    /// Internal read-only cash quote using the existing account observer and
+    /// fee gate. The supplied FX is indicative; final SQL admission is separate.
+    pub async fn estimate_cash_spot_buy(
+        &self,
+        account: &str,
+        rules: &okx_observation::InstrumentRulesSnapshot,
+        limit_price: Decimal,
+        quote_budget: Decimal,
+        usd_per_quote: Decimal,
+        until: Instant,
+    ) -> Result<okx_trade_execution::risk::CashSpotBuyQuote, String> {
+        let spec = &rules.instrument;
+        if spec.instrument_type != okx_observation::InstrumentType::Spot
+            || spec.state != "live"
+            || spec.contract_value.is_some()
+            || spec.contract_type.is_some()
+        {
+            return Err("SPOT_BUY_REFERENCE_INVALID".into());
+        }
+        let currency = spec
+            .quote_currency
+            .as_deref()
+            .ok_or("SPOT_BUY_QUOTE_CURRENCY_MISSING")?;
+        let resource = self.accounts.resolve(account).await.ok_or("ACCOUNT_NOT_FOUND")?;
+        let funds = resource
+            .observer
+            .spot_cash_funds_until(
+                &resource.configuration.account_key.verified_uid,
+                currency,
+                until,
+            )
+            .await
+            .map_err(err)?;
+        let fees = resource
+            .observer
+            .fee_schedule_until(rules, until)
+            .await
+            .map_err(err)?;
+        let observed_at = now();
+        let reference_time = jiff::Timestamp::from_str(&rules.source_received_at)
+            .map_err(|_| "SPOT_BUY_REFERENCE_TIME_INVALID")?
+            .as_millisecond();
+        if Instant::now() >= until
+            || !crate::config::evidence_fresh(
+                funds.observed_at_ms,
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+            )
+            || !crate::config::evidence_fresh(
+                reference_time,
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+            )
+            || funds.quote_currency != currency
+        {
+            return Err("SPOT_BUY_SOURCE_STALE_OR_SCOPE_MISMATCH".into());
+        }
+        let fee_rate = verified_entry_fee_rate(
+            &fees,
+            &spec.instrument_id,
+            &rules.reference_generation,
+            observed_at,
+        )?;
+        let input = okx_trade_execution::risk::CashSpotBuyInput {
+            quote_budget,
+            available_quote: funds.available_quote,
+            limit_price,
+            tick_size: dec(&spec.tick_size)?,
+            lot_size: dec(&spec.lot_size)?,
+            min_base: dec(&spec.min_size)?,
+            max_base: dec(spec.max_limit_size.as_deref().ok_or("SPOT_BUY_MAX_SIZE_MISSING")?)?,
+            max_notional_usd: dec(
+                spec.max_limit_amount
+                    .as_deref()
+                    .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?,
+            )?,
+            usd_per_quote,
+            fee_rate,
+            fee_currency: funds.fee_currency,
+        };
+        okx_trade_execution::risk::cash_spot_buy_estimate(&input).map_err(err)
+    }
+}
+
 pub(super) fn quote(
     qty: Decimal,
     ct: Decimal,

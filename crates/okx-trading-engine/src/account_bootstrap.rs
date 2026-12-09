@@ -1,4 +1,7 @@
 use jiff::Timestamp;
+use okx_api::account::SpotCashAccountConfig;
+use okx_trade_execution::risk::SpotBuyFeeCurrency;
+use rust_decimal::Decimal;
 use okx_api::{
     AccountApi, AccountConfig, AccountHistoryApi, AccountPositionRiskSnapshot, AssetApi, FeeRate,
     InstrumentType, LeverageInfo, MarginMode, OkxError, OkxRestClient,
@@ -32,6 +35,9 @@ pub enum AccountBootstrapError {
 
     #[error("ACCOUNT_SOURCE_DEADLINE_EXCEEDED")]
     SourceDeadline,
+
+    #[error("{0}")]
+    SpotCashSource(&'static str),
 }
 
 #[derive(Debug, Error)]
@@ -168,6 +174,15 @@ impl ObserverConfigCache {
     }
 }
 
+/// Read-only cash balance evidence. It does not reserve funds or authorize an order.
+#[derive(Debug, Clone)]
+pub struct SpotCashFunds {
+    pub quote_currency: String,
+    pub available_quote: Decimal,
+    pub fee_currency: SpotBuyFeeCurrency,
+    pub observed_at_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct AccountBootstrapper {
     api: AccountApi,
@@ -219,6 +234,37 @@ impl AccountBootstrapper {
                     .await
             })
             .await
+    }
+
+    /// One fresh signed config and balance read in the existing observer.
+    /// The initial supported mode is SPOT with borrowing explicitly disabled.
+    pub async fn spot_cash_funds_until(
+        &self,
+        expected_uid: &str,
+        quote_currency: &str,
+        until: Instant,
+    ) -> Result<SpotCashFunds, AccountBootstrapError> {
+        tokio::time::timeout_at(until.into(), async {
+            let config = self
+                .api
+                .spot_cash_config_wait(until.saturating_duration_since(Instant::now()))
+                .await?;
+            let observed_at_ms = Timestamp::now().as_millisecond();
+            let balance = self
+                .api
+                .balance_wait(until.saturating_duration_since(Instant::now()))
+                .await?;
+            if !crate::config::evidence_fresh(
+                observed_at_ms,
+                Timestamp::now().as_millisecond(),
+                crate::config::ACCOUNT_MAX_AGE_MS,
+            ) {
+                return Err(AccountBootstrapError::SpotCashSource("SPOT_CASH_SOURCE_STALE"));
+            }
+            normalize_spot_cash_funds(config, balance, expected_uid, quote_currency, observed_at_ms)
+        })
+        .await
+        .map_err(|_| AccountBootstrapError::SourceDeadline)?
     }
 
     pub async fn fee_schedule(
@@ -659,6 +705,61 @@ fn non_empty_owned(value: String) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
+fn normalize_spot_cash_funds(
+    config: SpotCashAccountConfig,
+    balance: okx_api::BalanceSnapshot,
+    expected_uid: &str,
+    currency: &str,
+    observed_at_ms: i64,
+) -> Result<SpotCashFunds, AccountBootstrapError> {
+    use AccountBootstrapError::SpotCashSource;
+    let account = config.account;
+    strict_read_only_permissions(&account.perm)?;
+    if account.uid.is_empty()
+        || okx_api::account_uid_fingerprint(&account.uid) != expected_uid
+    {
+        return Err(SpotCashSource("SPOT_CASH_ACCOUNT_IDENTITY_MISMATCH"));
+    }
+    if account.account_level != "1"
+        || config.enable_spot_borrow != Some(false)
+        || account.auto_loan == Some(true)
+    {
+        return Err(SpotCashSource("SPOT_CASH_BORROW_OR_MODE_UNVERIFIED"));
+    }
+    let fee_currency = match account.fee_type.as_str() {
+        "0" => SpotBuyFeeCurrency::Base,
+        "1" => SpotBuyFeeCurrency::Quote,
+        _ => return Err(SpotCashSource("SPOT_CASH_FEE_CURRENCY_UNKNOWN")),
+    };
+    let parse = |value: &str| {
+        Decimal::from_str_exact(value).map_err(|_| SpotCashSource("SPOT_CASH_DECIMAL_INVALID"))
+    };
+    let mut currencies = std::collections::BTreeSet::new();
+    let mut available_quote = None;
+    for detail in balance.details {
+        if detail.ccy.is_empty() || !currencies.insert(detail.ccy.clone()) {
+            return Err(SpotCashSource("SPOT_CASH_BALANCE_SCOPE_INVALID"));
+        }
+        if parse(&detail.liabilities)? != Decimal::ZERO {
+            return Err(SpotCashSource("SPOT_CASH_LIABILITIES_PRESENT"));
+        }
+        if detail.ccy == currency {
+            let cash = parse(&detail.cash_balance)?;
+            let available = parse(&detail.available_balance)?;
+            if available < Decimal::ZERO || available > cash {
+                return Err(SpotCashSource("SPOT_CASH_AVAILABLE_INVALID"));
+            }
+            available_quote = Some(available);
+        }
+    }
+    Ok(SpotCashFunds {
+        quote_currency: currency.to_owned(),
+        available_quote: available_quote.ok_or(SpotCashSource("SPOT_CASH_BALANCE_MISSING"))?,
+        fee_currency,
+        observed_at_ms,
+    })
+}
+
 fn normalize_fee_schedule(
     instrument_id: &str,
     reference_generation: &str,
@@ -668,9 +769,7 @@ fn normalize_fee_schedule(
     source_received_at: String,
     rows: Vec<FeeRate>,
 ) -> Result<FeeScheduleSnapshot, FeeScheduleBootstrapError> {
-    if expected_type == "SPOT"
-        && (rows.len() != 1 || rows[0].instrument_type != expected_type)
-    {
+    if expected_type == "SPOT" && (rows.len() != 1 || rows[0].instrument_type != expected_type) {
         return Err(FeeScheduleBootstrapError::ResponseInconsistent(
             "SPOT_FEE_RESPONSE_SCOPE_MISMATCH".to_owned(),
         ));
@@ -779,6 +878,42 @@ fn strict_read_only_permissions(value: &str) -> Result<Vec<String>, AccountBoots
 mod tests {
     use super::*;
     use okx_api::account::FeeGroup;
+
+    #[test]
+    fn cash_spot_balance_rejects_borrowing_debt_and_wrong_account() {
+        let config: SpotCashAccountConfig = serde_json::from_str(
+            r#"{"acctLv":"1","uid":"cash-user","perm":"read_only","autoLoan":false,
+                "enableSpotBorrow":false,"feeType":"0"}"#,
+        )
+        .unwrap();
+        let balance: okx_api::BalanceSnapshot = serde_json::from_str(
+            r#"{"details":[{"ccy":"USDT","cashBal":"100","availBal":"80","liab":"0"}]}"#,
+        )
+        .unwrap();
+        let uid = okx_api::account_uid_fingerprint("cash-user");
+        let read = |config, balance, uid: &str| {
+            normalize_spot_cash_funds(config, balance, uid, "USDT", 1000)
+        };
+        let funds = read(config.clone(), balance.clone(), &uid).unwrap();
+        assert_eq!(funds.available_quote, Decimal::from(80));
+        assert_eq!(funds.fee_currency, SpotBuyFeeCurrency::Base);
+        assert!(read(config.clone(), balance.clone(), "foreign").is_err());
+        let mut borrowing = config.clone();
+        borrowing.enable_spot_borrow = None;
+        assert!(read(borrowing, balance.clone(), &uid).is_err());
+        let mut debt = balance.clone();
+        debt.details[0].liabilities = "1".into();
+        assert!(read(config.clone(), debt, &uid).is_err());
+        let mut inconsistent = balance.clone();
+        inconsistent.details[0].available_balance = "101".into();
+        assert!(read(config.clone(), inconsistent, &uid).is_err());
+        let mut quote_fee = config;
+        quote_fee.account.fee_type = "1".into();
+        assert_eq!(
+            read(quote_fee, balance, &uid).unwrap().fee_currency,
+            SpotBuyFeeCurrency::Quote
+        );
+    }
 
     fn fee_row(groups: Vec<FeeGroup>) -> FeeRate {
         FeeRate {
