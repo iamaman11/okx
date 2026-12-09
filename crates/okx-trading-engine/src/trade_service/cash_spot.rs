@@ -18,12 +18,12 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::time::Instant;
 
-/// Only selects a candidate address; the exact public instrument response
-/// must still prove SPOT, base asset and quote asset.
 // Remove this explicit acceptance fence only when native owned-sale and
 // protection/recovery have passed the original end-to-end contract.
 pub(super) const CASH_EXECUTION_ACCEPTED: bool = false;
 
+/// Only selects a candidate address; the exact public instrument response
+/// must still prove SPOT, base asset and quote asset.
 pub(super) fn cash_pair_address(instrument: &str) -> bool {
     okx_trade_execution::finance::CashSpotPair::parse(instrument).is_some()
 }
@@ -228,12 +228,12 @@ impl CashSpotObservation {
 pub(super) struct CashSpotPreview {
     pub(super) intent_plan: CashSpotIntentPlan,
     calculation_digest: String,
-    pub(super) venue_order_terms: CashPlaceOrderTerms,
+    venue_order_terms: CashPlaceOrderTerms,
     policy_revision: u64,
     requested_budget_usd: String,
     effective_budget_usd: String,
     available_quote: String,
-    pub(super) observed_usd_per_quote: String,
+    observed_usd_per_quote: String,
     fee_rate: String,
     fee_currency: okx_trade_execution::risk::SpotBuyFeeCurrency,
     best_ask: String,
@@ -543,18 +543,7 @@ impl TradeService {
                 effective,
             )
             .map_err(err)?;
-        let venue_order_terms = CashPlaceOrderTerms::new(
-            instrument,
-            ApiOrderSide::Buy,
-            match terms.order_type {
-                CashSpotOrderType::Limit => ApiOrderType::Limit,
-                CashSpotOrderType::Fok => ApiOrderType::Fok,
-                CashSpotOrderType::Ioc => ApiOrderType::Ioc,
-            },
-            plan.estimate().gross_base,
-            plan.limit_price(),
-        )
-        .map_err(err)?;
+        let venue_order_terms = cash_buy_venue_terms(&plan)?;
         let calculation_digest = plan.calculation_digest().map_err(err)?;
         let definition = {
             let (owner, account) = resource.execution.store.scope();
@@ -610,6 +599,23 @@ impl TradeService {
             liquidity_state: "top_of_book_only",
         })
     }
+}
+
+/// The same native body is produced from the validated purchase for preview
+/// and from the immutable SQL purchase for actual execution/replay.
+pub(super) fn cash_buy_venue_terms(plan: &CashSpotBuyPlan) -> Result<CashPlaceOrderTerms, String> {
+    CashPlaceOrderTerms::new(
+        plan.instrument_id(),
+        ApiOrderSide::Buy,
+        match plan.order_type() {
+            CashSpotOrderType::Limit => ApiOrderType::Limit,
+            CashSpotOrderType::Fok => ApiOrderType::Fok,
+            CashSpotOrderType::Ioc => ApiOrderType::Ioc,
+        },
+        plan.estimate().gross_base,
+        plan.limit_price(),
+    )
+    .map_err(err)
 }
 
 /// Cash readback: terminal no-send requires the original financial release proof.
@@ -677,6 +683,41 @@ mod tests {
         ] {
             assert!(!cash_pair_address(id));
         }
+    }
+
+    #[test]
+    fn cash_venue_body_is_derived_from_the_immutable_purchase() {
+        use okx_trade_execution::risk::{CashSpotBuyInput, SpotBuyFeeCurrency};
+        let input = CashSpotBuyInput {
+            quote_budget: Decimal::from(101),
+            available_quote: Decimal::from(100),
+            limit_price: Decimal::from(100),
+            tick_size: Decimal::new(1, 1),
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::from(10),
+            max_notional_usd: Decimal::from(1000),
+            usd_per_quote: Decimal::ONE,
+            fee_rate: Decimal::new(1, 3),
+            fee_currency: SpotBuyFeeCurrency::Base,
+        };
+        let plan =
+            CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
+        let body = serde_json::to_value(
+            cash_buy_venue_terms(&plan)
+                .unwrap()
+                .with_client_order_id("cashintent001")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"fok",
+                "sz":"1","px":"100","tradeQuoteCcy":"USDT","pxAmendType":"0",
+                "clOrdId":"cashintent001"
+            })
+        );
     }
 
     #[test]

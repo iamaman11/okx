@@ -1403,6 +1403,7 @@ impl TradeService {
     /// The cash producer uses the existing preparation, reservation, cohort
     /// and one-shot transport. Public admission stays fenced until the owned
     /// sale and protection lifecycle is accepted; no alternate executor.
+    #[allow(clippy::too_many_arguments)] // The existing command, authority and permits.
     async fn execute_cash_buy(
         &self,
         r: &Arc<AccountResources>,
@@ -1466,10 +1467,6 @@ impl TradeService {
         }
         let client_id = body_hash[..32].to_owned();
         let id = format!("intent_{client_id}");
-        let venue = preview
-            .venue_order_terms
-            .with_client_order_id(&client_id)
-            .map_err(err)?;
         let mut intent = NewIntent {
             intent_id: id.clone(),
             idempotency_key: idempotency_key.clone(),
@@ -1482,7 +1479,9 @@ impl TradeService {
             instrument_id: instrument.clone(),
             plan,
         };
-        intent.plan_hash = intent.cash_plan_hash(owner.installation_id(), account).map_err(err)?;
+        intent.plan_hash = intent
+            .cash_plan_hash(owner.installation_id(), account)
+            .map_err(err)?;
         let decision = Decision {
             decision_id: format!("decision_{client_id}"),
             instance_id: None,
@@ -1500,10 +1499,21 @@ impl TradeService {
             drop(permits);
             return self.status_intent(r, &prepared.intent_id, None).await;
         }
+        let venue = super::cash_spot::cash_buy_venue_terms(&prepared.plan.purchase)?
+            .with_client_order_id(&prepared.client_order_id)
+            .map_err(err)?;
+        let generation = r.private_ws.status().await.connection_generation;
         let before_reserve = async {
             let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
             let census = self.census_until(state, until).await?;
-            Ok::<_, String>((current, sources, crate::native_finance_admission::reported(&census)?))
+            if generation == 0 || r.private_ws.status().await.connection_generation != generation {
+                return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+            }
+            Ok::<_, String>((
+                current,
+                sources,
+                crate::native_finance_admission::reported(&census)?,
+            ))
         }
         .await;
         let (current, sources, census) = match before_reserve {
@@ -1531,16 +1541,26 @@ impl TradeService {
             .reserve_cash_spot_reported(until, campaign.clone(), reserve, census)
             .await
         {
-            Ok(NativeReserveDecision::Held { receipt, book_sequence, .. }) => {
-                (receipt, book_sequence)
-            }
+            Ok(NativeReserveDecision::Held {
+                receipt,
+                book_sequence,
+                ..
+            }) => (receipt, book_sequence),
             Ok(NativeReserveDecision::Denied { reason }) => {
                 if owner
-                    .reject_denied_reserve(deadline(), account.to_owned(), id.clone(), reason.clone())
+                    .reject_denied_reserve(
+                        deadline(),
+                        account.to_owned(),
+                        id.clone(),
+                        reason.clone(),
+                    )
                     .await
                     .is_err()
                 {
-                    return Ok(uncertain(&id, "NATIVE_RESERVE_DENIAL_COMMIT_UNCONFIRMED_NO_RESUBMIT"));
+                    return Ok(uncertain(
+                        &id,
+                        "NATIVE_RESERVE_DENIAL_COMMIT_UNCONFIRMED_NO_RESUBMIT",
+                    ));
                 }
                 return completed_no_send_rejection(
                     Some(&id),
@@ -1567,10 +1587,15 @@ impl TradeService {
                     held_received,
                     until,
                     &key,
-                    (account, &preview.observed_usd_per_quote),
+                    (account, &exact(current.usd_per_quote)),
                     None,
                 )
                 .await?;
+            if r.private_ws.status().await.connection_generation != generation
+                || !r.source_identity_ready().await
+            {
+                return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+            }
             let command = self.risk_command(
                 state,
                 format!("fence_{client_id}"),
@@ -1631,11 +1656,17 @@ impl TradeService {
                     .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
             )
             .map_err(err)?;
+        if r.private_ws.status().await.connection_generation != generation
+            || !r.source_identity_ready().await
+        {
+            return Ok(uncertain(&id, "SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT"));
+        }
         let result = self
             .send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
             .await?;
         drop(permits);
-        self.finish_execute_outcome(r, &id, &client_id, result, None).await
+        self.finish_execute_outcome(r, &id, &client_id, result, None)
+            .await
     }
 
     // A transient source capture may be retried only inside the original
