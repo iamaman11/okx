@@ -102,19 +102,22 @@ impl AccountStore {
         let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let (client_order_id, quantity, cash) = match product {
-            TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, false),
+            TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, None),
             TradeIntentReadback::CashSpot(i) => (
                 i.client_order_id,
                 i.plan.purchase.estimate().gross_base,
-                true,
+                Some((i.state, i.exchange_order_id)),
             ),
         };
         if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
         }
-        if cash {
+        if let Some((original_state, exchange_order_id)) = cash {
             let (installation, account) =
                 scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            if exchange_order_id.as_deref().is_some_and(|id| id != order_id) {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_IDENTITY_CONFLICT"));
+            }
             let valid = match state {
                 IntentState::Acknowledged => cumulative_fill == Decimal::ZERO,
                 IntentState::PartiallyFilled => {
@@ -127,16 +130,33 @@ impl AccountStore {
             if !valid {
                 return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_INVALID"));
             }
-            let prior: Option<String> = tx
+            let prior: Option<(String, String, String, String)> = tx
                 .query_row(
-                    "SELECT filled_qty FROM orders WHERE installation_id=?1
-                     AND account_key=?2 AND order_id=?3",
+                    "SELECT intent_id,client_order_id,filled_qty,state FROM orders
+                     WHERE installation_id=?1 AND account_key=?2 AND order_id=?3",
                     params![installation, account, order_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if let Some(prior) = prior
-                && cumulative_fill < decimal(prior)?
+            if original_state.terminal() {
+                // A terminal replay is evidence verification, never another
+                // lifecycle transition or an opportunity to rewrite fills.
+                let Some((owner, client, filled, saved_state)) = prior else {
+                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
+                };
+                if original_state != state
+                    || exchange_order_id.as_deref() != Some(order_id)
+                    || owner != id
+                    || client != client_order_id
+                    || decimal(filled)? != cumulative_fill
+                    || saved_state != state.as_str()
+                {
+                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
+                }
+                return Ok(());
+            }
+            if let Some((_, _, filled, _)) = prior
+                && cumulative_fill < decimal(filled)?
             {
                 return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
             }

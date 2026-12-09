@@ -1247,6 +1247,59 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
                 .unwrap();
         assert!(replay.lots.is_empty() && replay.finance.is_empty());
+
+        // A canceled partial purchase retains the exact terminal quantity.
+        let terminal = |order, filled, at| {
+            AccountStore::record_order_readback_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                order,
+                IntentState::Cancelled,
+                filled,
+                at,
+            )
+        };
+        terminal("order-1", Decimal::new(1, 1), 46).unwrap();
+        let saved = AccountStore::read_cash_spot_intent_sql(&tx, scope, "cash-request")
+            .unwrap()
+            .unwrap();
+        terminal("order-1", Decimal::new(1, 1), 47).unwrap();
+        for filled in [Decimal::ZERO, Decimal::new(2, 1)] {
+            assert!(matches!(
+                terminal("order-1", filled, 48),
+                Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"))
+            ));
+        }
+        assert!(matches!(
+            terminal("foreign-order", Decimal::new(1, 1), 48),
+            Err(StoreError::Invalid("SPOT_ORDER_READBACK_IDENTITY_CONFLICT"))
+        ));
+        assert!(matches!(
+            AccountStore::bind_terminal_entry_settlement_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                46,
+                Decimal::ZERO,
+                49,
+            ),
+            Err(StoreError::Invalid("SPOT_ZERO_ENTRY_ORDER_UNPROVEN"))
+        ));
+        let replay = AccountStore::read_cash_spot_intent_sql(&tx, scope, "cash-request")
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.revision, saved.revision);
+        assert_eq!(replay.state, IntentState::Cancelled);
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT filled_qty FROM orders WHERE order_id='order-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            "0.1"
+        );
         tx.execute_batch("ROLLBACK TO cash_recorded_fill; RELEASE cash_recorded_fill")
             .unwrap();
 

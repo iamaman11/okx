@@ -547,18 +547,20 @@ impl TradeService {
             {
                 Ok(order) => match super::super::cash_spot::verify_cash_order(&intent, &order) {
                     Ok((state, filled)) => {
+                        // Cash terminal readback goes through the same SQL
+                        // owner: exact replay is read-only, conflicts fail.
+                        r.execution
+                            .store
+                            .record_order_readback(
+                                deadline(),
+                                intent.intent_id.clone(),
+                                order.order_id.clone(),
+                                state,
+                                filled,
+                            )
+                            .await
+                            .map_err(err)?;
                         if !intent.state.terminal() {
-                            r.execution
-                                .store
-                                .record_order_readback(
-                                    deadline(),
-                                    intent.intent_id.clone(),
-                                    order.order_id.clone(),
-                                    state,
-                                    filled,
-                                )
-                                .await
-                                .map_err(err)?;
                             let saved = r
                                 .execution
                                 .store
@@ -579,8 +581,6 @@ impl TradeService {
                                 return Err("SPOT_PREPARED_INTENT_MISSING".into());
                             };
                             intent = saved;
-                        } else if intent.state != state {
-                            return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
                         }
                         (Some(order), None)
                     }
@@ -597,7 +597,8 @@ impl TradeService {
                 if matches!(
                     intent.state,
                     IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
-                ) && dec(&order.accumulated_fill_size)? > Decimal::ZERO =>
+                ) && (intent.state == IntentState::Cancelled
+                    || dec(&order.accumulated_fill_size)? > Decimal::ZERO) =>
             {
                 let capture = crate::source_capture::capture_account_sources(
                     &r.observer,
@@ -660,6 +661,15 @@ impl TradeService {
             "SPOT_ORDER_READBACK_PENDING"
         } else if incremental_entry.is_pending() {
             "SPOT_ENTRY_SETTLEMENT_PENDING"
+        } else if matches!(
+            incremental_entry,
+            IncrementalEntrySettlement::VerifiedOrNoChange
+        ) && intent.state == IntentState::Cancelled
+            && venue_order.as_ref().is_some_and(|order| {
+                dec(&order.accumulated_fill_size).is_ok_and(|filled| filled == Decimal::ZERO)
+            })
+        {
+            "SPOT_ZERO_FILL_RELEASE_PENDING"
         } else {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
         };

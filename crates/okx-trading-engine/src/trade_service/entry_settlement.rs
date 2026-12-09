@@ -22,6 +22,7 @@ pub(super) enum EntrySettlementOutcome {
     AlreadyConfirmed,
     LateRevisionAcknowledged,
     TerminalReplayConfirmed,
+    ZeroFillEvidenceBound,
     RevisionAcknowledged,
 }
 
@@ -129,7 +130,11 @@ pub(super) async fn settle_cash_entry(
         sql_deadline,
         Some("SPOT"),
         |intent, venue| {
-            super::cash_spot::verify_cash_order(intent, venue).map(|(_, filled)| filled)
+            let (state, filled) = super::cash_spot::verify_cash_order(intent, venue)?;
+            if state != intent.state {
+                return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
+            }
+            Ok(filled)
         },
     )
     .await
@@ -199,7 +204,10 @@ async fn settle_inner<P>(
         };
         failure(Stage::Identity, kind, reason)
     })?;
-    if filled <= Decimal::ZERO {
+    let cash_zero_fill = partition == Some("SPOT")
+        && filled == Decimal::ZERO
+        && i.state == okx_trade_execution::IntentState::Cancelled;
+    if filled <= Decimal::ZERO && !cash_zero_fill {
         return Err(failure(
             Stage::VenueVerification,
             Kind::Failed,
@@ -427,6 +435,34 @@ async fn settle_inner<P>(
             Kind::AwaitingEvidence,
             "LATE_ENTRY_SETTLEMENT_CAS_BUSY".into(),
         ));
+    }
+    if cash_zero_fill {
+        // The original SQL owner checks the durable terminal quantity, POST
+        // causality and complete signed fill/bill coverage. Binding this
+        // zero-money proof does not settle RiskBook or release its reserve.
+        let proof = store
+            .bind_terminal_entry_settlement(
+                sql_deadline(),
+                i.intent_id.clone(),
+                venue_at,
+                filled,
+                through,
+            )
+            .await
+            .map_err(store_failure)?;
+        if proof.reservation_key != receipt.reservation_key
+            || proof.plan_hash != i.plan_hash
+            || proof.venue_order_id != venue.order_id
+            || proof.venue_filled_quantity != Decimal::ZERO
+            || proof.cumulative_entry_usd != Decimal::ZERO
+        {
+            return Err(failure(
+                Stage::Identity,
+                Kind::Conflict,
+                "SPOT_ZERO_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+            ));
+        }
+        return Ok(EntrySettlementOutcome::ZeroFillEvidenceBound);
     }
     // A terminal settlement may already have been bound during an earlier
     // Status which could not RELEASE because another terminal reservation

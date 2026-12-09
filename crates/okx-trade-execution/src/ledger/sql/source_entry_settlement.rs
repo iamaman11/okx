@@ -307,6 +307,24 @@ impl AccountStore {
             .as_deref()
             .filter(|id| !id.is_empty())
             .ok_or(StoreError::Invalid("ZERO_ENTRY_ORDER_ID_MISSING"))?;
+        if cash.is_some() {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            // A caller's zero is not a venue observation. Require the exact
+            // terminal quantity already recorded by the original owner.
+            let recorded: Option<String> = db
+                .query_row(
+                    "SELECT filled_qty FROM orders WHERE installation_id=?1
+                     AND account_key=?2 AND order_id=?3 AND intent_id=?4
+                     AND state='CANCELLED'",
+                    params![installation, account, venue_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if recorded.map(decimal).transpose()? != Some(Decimal::ZERO) {
+                return Err(StoreError::Invalid("SPOT_ZERO_ENTRY_ORDER_UNPROVEN"));
+            }
+        }
         let post: Option<i64> = db.query_row(
             match scope {
                 None => "SELECT begin_post_at FROM intents WHERE intent_id=?1",
