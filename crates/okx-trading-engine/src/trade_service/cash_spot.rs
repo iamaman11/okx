@@ -176,6 +176,50 @@ fn source_age(at: i64, now: i64, max_age: i64, reason: &'static str) -> Result<i
     Ok(now - at)
 }
 
+/// The signed venue observations for sizing or rechecking a fixed order.
+struct CashSpotObservation {
+    quote_currency: String,
+    available_quote: Decimal,
+    usd_per_quote: Decimal,
+    fee_rate: Decimal,
+    fee_currency: okx_trade_execution::risk::SpotBuyFeeCurrency,
+    tick: Decimal,
+    lot: Decimal,
+    min_base: Decimal,
+    max_base: Decimal,
+    max_notional_usd: Decimal,
+    best_ask: String,
+    best_ask_size: String,
+    quote_exchange_timestamp_ms: String,
+    sources: CashSpotPlanSources,
+}
+
+impl CashSpotObservation {
+    fn buy_input(
+        &self,
+        budget_usd: Decimal,
+        limit_price: Decimal,
+    ) -> Result<okx_trade_execution::risk::CashSpotBuyInput, String> {
+        let quote_budget = budget_usd
+            .checked_div(self.usd_per_quote)
+            .ok_or("SPOT_BUY_FX_RANGE")?
+            .round_dp_with_strategy(9, RoundingStrategy::ToZero);
+        Ok(okx_trade_execution::risk::CashSpotBuyInput {
+            quote_budget,
+            available_quote: self.available_quote,
+            limit_price,
+            tick_size: self.tick,
+            lot_size: self.lot,
+            min_base: self.min_base,
+            max_base: self.max_base,
+            max_notional_usd: self.max_notional_usd,
+            usd_per_quote: self.usd_per_quote,
+            fee_rate: self.fee_rate,
+            fee_currency: self.fee_currency,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct CashSpotPreview {
     intent_plan: CashSpotIntentPlan,
@@ -235,48 +279,15 @@ impl TradeService {
         result
     }
 
-    #[allow(clippy::too_many_arguments)] // Existing request and source scope; no second owner.
-    async fn preview_cash_spot_buy_inner(
+    /// Observe the actual market, signed own funds and fee schedule once.
+    /// No sizing, SQL reservation, or send authority is produced here.
+    async fn observe_cash_spot(
         &self,
         resource: &AccountResources,
-        control: &AccountControl,
-        policy_revision: u64,
         instrument: &str,
-        sizing: &Sizing,
-        order: &OrderConstraints,
-        protection: Option<&Protection>,
         until: Instant,
         trace: &mut PreviewTrace,
-    ) -> Result<CashSpotPreview, String> {
-        if !control.access_enabled() {
-            return Err("ACCOUNT_NEW_RISK_PAUSED".into());
-        }
-        if !control
-            .limits
-            .allowed_instruments
-            .iter()
-            .any(|id| id == instrument)
-        {
-            return Err("INSTRUMENT_NOT_ALLOWED".into());
-        }
-        trace.advance(PreviewStage::Terms);
-        let terms = CashBuyTerms::parse(sizing, order)?;
-        let requested = terms.budget_usd;
-        if requested <= Decimal::ZERO {
-            return Err("SPOT_BUY_BUDGET_INVALID".into());
-        }
-        let ceiling = enforced_entry_ceiling(
-            true,
-            control.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
-            control
-                .limits
-                .max_entry_usd
-                .as_deref()
-                .map(dec)
-                .transpose()?,
-            terms.max_entry_usd,
-        )?;
-        let effective = ceiling.map_or(requested, |cap| cap.min(requested));
+    ) -> Result<CashSpotObservation, String> {
         trace.advance(PreviewStage::Market);
         let market = self
             .public_ws
@@ -342,7 +353,7 @@ impl TradeService {
         if funds.quote_currency != currency {
             return Err("SPOT_FUNDS_CURRENCY_MISMATCH".into());
         }
-        let mut sources = CashSpotPlanSources {
+        let sources = CashSpotPlanSources {
             reference_generation: rules.reference_generation.clone(),
             fee_generation: fees.fee_generation.clone(),
             reference_received_at_ms: reference_at,
@@ -363,49 +374,14 @@ impl TradeService {
         SourceAges::check(&sources, observed_at)?;
         let fee_rate =
             verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, observed_at)?;
-        trace.advance(PreviewStage::PeerDebits);
-        let peers = resource
-            .execution
-            .store
-            .cash_spot_peer_debits(until, currency.to_owned(), funds.observed_at_ms)
-            .await
-            .map_err(err)?;
-        let checked_at = now();
-        if Instant::now() >= until {
-            return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
-        }
-        if checked_at < observed_at {
-            return Err("SPOT_PREVIEW_CLOCK_REGRESSION".into());
-        }
-        SourceAges::check(&sources, checked_at)?;
-        verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, checked_at)?;
-        // A preview may size down before creating the immutable plan. A
-        // subsequent reserve of that plan may not change its quantity.
-        let available_after_peers = funds
-            .available_quote
-            .checked_sub(peers.pending_quote_debit)
-            .filter(|value| *value > Decimal::ZERO)
-            .ok_or("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT")?;
-        trace.advance(PreviewStage::Sizing);
-        let tick = dec(&spec.tick_size)?;
-        let limit_price = quantize_executable_price(
-            dec(&market.ticker.best_ask)?,
-            terms.limit_price,
-            terms.max_slippage_bps,
-            tick,
-            true,
-            terms.order_type.as_str(),
-        )?;
-        let quote_budget = effective
-            .checked_div(funds.usd_per_quote)
-            .ok_or("SPOT_BUY_FX_RANGE")?
-            .round_dp_with_strategy(9, RoundingStrategy::ToZero);
-        let input = okx_trade_execution::risk::CashSpotBuyInput {
-            quote_budget,
-            available_quote: available_after_peers,
-            limit_price,
-            tick_size: tick,
-            lot_size: dec(&spec.lot_size)?,
+        Ok(CashSpotObservation {
+            quote_currency: currency.to_owned(),
+            available_quote: funds.available_quote,
+            usd_per_quote: funds.usd_per_quote,
+            fee_rate,
+            fee_currency: funds.fee_currency,
+            tick: dec(&spec.tick_size)?,
+            lot: dec(&spec.lot_size)?,
             min_base: dec(&spec.min_size)?,
             max_base: dec(spec
                 .max_limit_size
@@ -415,10 +391,94 @@ impl TradeService {
                 .max_limit_amount
                 .as_deref()
                 .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?)?,
-            usd_per_quote: funds.usd_per_quote,
-            fee_rate,
-            fee_currency: funds.fee_currency,
-        };
+            best_ask: market.ticker.best_ask,
+            best_ask_size: market.ticker.best_ask_size,
+            quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
+            sources,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)] // Existing request and source scope; no second owner.
+    async fn preview_cash_spot_buy_inner(
+        &self,
+        resource: &AccountResources,
+        control: &AccountControl,
+        policy_revision: u64,
+        instrument: &str,
+        sizing: &Sizing,
+        order: &OrderConstraints,
+        protection: Option<&Protection>,
+        until: Instant,
+        trace: &mut PreviewTrace,
+    ) -> Result<CashSpotPreview, String> {
+        if !control.access_enabled() {
+            return Err("ACCOUNT_NEW_RISK_PAUSED".into());
+        }
+        if !control
+            .limits
+            .allowed_instruments
+            .iter()
+            .any(|id| id == instrument)
+        {
+            return Err("INSTRUMENT_NOT_ALLOWED".into());
+        }
+        trace.advance(PreviewStage::Terms);
+        let terms = CashBuyTerms::parse(sizing, order)?;
+        let requested = terms.budget_usd;
+        if requested <= Decimal::ZERO {
+            return Err("SPOT_BUY_BUDGET_INVALID".into());
+        }
+        let ceiling = enforced_entry_ceiling(
+            true,
+            control.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
+            control
+                .limits
+                .max_entry_usd
+                .as_deref()
+                .map(dec)
+                .transpose()?,
+            terms.max_entry_usd,
+        )?;
+        let effective = ceiling.map_or(requested, |cap| cap.min(requested));
+        let observed = self
+            .observe_cash_spot(resource, instrument, until, trace)
+            .await?;
+        let mut sources = observed.sources.clone();
+        let currency = observed.quote_currency.as_str();
+        trace.advance(PreviewStage::PeerDebits);
+        let peers = resource
+            .execution
+            .store
+            .cash_spot_peer_debits(until, currency.to_owned(), sources.funds_received_at_ms)
+            .await
+            .map_err(err)?;
+        let checked_at = now();
+        if Instant::now() >= until {
+            return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
+        }
+        if checked_at < sources.observed_at_ms {
+            return Err("SPOT_PREVIEW_CLOCK_REGRESSION".into());
+        }
+        SourceAges::check(&sources, checked_at)?;
+        // Size against peer obligations, but preserve the actual observed
+        // balance for the independent reservation calculation.
+        trace.advance(PreviewStage::Sizing);
+        let tick = observed.tick;
+        let limit_price = quantize_executable_price(
+            dec(&observed.best_ask)?,
+            terms.limit_price,
+            terms.max_slippage_bps,
+            tick,
+            true,
+            terms.order_type.as_str(),
+        )?;
+        let current = observed.buy_input(effective, limit_price)?;
+        let mut input = current.clone();
+        input.available_quote = current
+            .available_quote
+            .checked_sub(peers.pending_quote_debit)
+            .filter(|value| *value > Decimal::ZERO)
+            .ok_or("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT")?;
         let plan = CashSpotBuyPlan::calculate(instrument, terms.order_type, &input).map_err(err)?;
         if plan.modeled_total_cost_usd() > effective {
             return Err("SPOT_BUY_ROUNDING_EXCEEDS_LIMIT".into());
@@ -438,8 +498,6 @@ impl TradeService {
             .checked_div(tick)
             .and_then(|v| v.floor().checked_mul(tick))
             .ok_or("SPOT_PROTECTION_PRICE_RANGE")?;
-        let mut current = input;
-        current.available_quote = funds.available_quote;
         let reservation_estimate = plan
             .reservation_estimate(
                 &current,
@@ -494,13 +552,13 @@ impl TradeService {
             policy_revision,
             requested_budget_usd: exact(requested),
             effective_budget_usd: exact(effective),
-            available_quote: exact(funds.available_quote),
-            observed_usd_per_quote: exact(funds.usd_per_quote),
-            fee_rate: exact(fee_rate),
-            fee_currency: funds.fee_currency,
-            best_ask: market.ticker.best_ask,
-            best_ask_size: market.ticker.best_ask_size,
-            quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
+            available_quote: exact(observed.available_quote),
+            observed_usd_per_quote: exact(observed.usd_per_quote),
+            fee_rate: exact(observed.fee_rate),
+            fee_currency: observed.fee_currency,
+            best_ask: observed.best_ask,
+            best_ask_size: observed.best_ask_size,
+            quote_exchange_timestamp_ms: observed.quote_exchange_timestamp_ms,
             source_ages,
             reservation_estimate,
             native_risk_currency: if currency == "USDT" {
