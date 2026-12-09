@@ -993,6 +993,17 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
         };
         assert_eq!(settle().unwrap(), settle().unwrap());
+        assert!(
+            !AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "COMMAND_EXPIRED",
+                102,
+                false,
+            )
+            .unwrap()
+        );
         for table in ["risk_entries", "risk_receipts"] {
             assert_eq!(
                 tx.query_row::<String, _, _>(

@@ -265,11 +265,12 @@ pub(in crate::trade_service) struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
-/// Cash readback: only a durable pre-reserve rejection is terminal here.
+/// Cash readback: terminal no-send requires the original financial release proof.
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
     send_state: &'static str,
+    central_release: CentralRelease,
     financial_complete: bool,
     remaining_exposure: &'static str,
     reason_code: &'static str,
@@ -467,7 +468,9 @@ impl TradeService {
         let mut i = match product {
             okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
             okx_trade_execution::TradeIntentReadback::CashSpot(mut intent) => {
-                if intent.state == IntentState::Prepared && now() >= intent.deadline {
+                if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
+                    && now() >= intent.deadline
+                {
                     r.execution
                         .store
                         .reject_unsent(
@@ -497,16 +500,73 @@ impl TradeService {
                     };
                     intent = saved;
                 }
-                let no_send = intent.state == IntentState::Rejected
+                let before_reserve = intent.state == IntentState::Rejected
                     && r.execution
                         .store
                         .unsent_before_reserve(deadline(), intent.intent_id.clone())
                         .await
                         .map_err(err)?;
-                let reason = if no_send {
+                let reserved_no_send = !before_reserve
+                    && intent.state == IntentState::Rejected
+                    && r.execution
+                        .store
+                        .unsent_release_receipt(deadline(), intent.intent_id.clone())
+                        .await
+                        .map_err(err)?
+                        .is_some();
+                let central_release = if before_reserve {
+                    CentralRelease::NotRequired {
+                        proof: "PRE_RESERVE_SQL",
+                    }
+                } else if reserved_no_send {
+                    match self.release_unsent(r, &*intent).await {
+                        Ok(unsent_release::UnsentReleaseOutcome::CentralAcknowledged) => {
+                            CentralRelease::Verified {
+                                proof: Some("SQL_NO_SEND"),
+                                diagnostic_reference: None,
+                            }
+                        }
+                        Ok(_) => CentralRelease::Blocked {
+                            reason_code: "SPOT_NATIVE_RELEASE_UNPROVEN",
+                        },
+                        Err(failure) => CentralRelease::Pending {
+                            reason_code: failure.reason_code.clone(),
+                            failure: Some(failure),
+                            scope: "intent",
+                            next_action: "trade.status",
+                            diagnostic_reference: None,
+                            diagnostic: None,
+                        },
+                    }
+                } else {
+                    CentralRelease::NotEvaluated
+                };
+                let no_send = before_reserve || reserved_no_send;
+                let financial_complete = no_send && central_release.is_settled();
+                let recovery = if no_send {
+                    RecoveryOutcome::from_central_release(&central_release)
+                } else {
+                    RecoveryOutcome::Pending {
+                        reason_code: Some("SPOT_EXECUTION_LIFECYCLE_NOT_READY".into()),
+                    }
+                };
+                let reason = if before_reserve {
                     "SPOT_NO_SEND_BEFORE_RESERVE"
+                } else if financial_complete {
+                    "SPOT_NO_SEND_RESERVE_RELEASED"
+                } else if reserved_no_send {
+                    "SPOT_NO_SEND_RELEASE_PENDING"
                 } else {
                     "SPOT_EXECUTION_LIFECYCLE_NOT_READY"
+                };
+                let financial_quality = if before_reserve {
+                    "not_applicable"
+                } else if financial_complete {
+                    "verified"
+                } else if reserved_no_send {
+                    "pending"
+                } else {
+                    "not_evaluated"
                 };
                 return Ok((
                     TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
@@ -517,7 +577,8 @@ impl TradeService {
                             } else {
                                 "NOT_EVALUATED"
                             },
-                            financial_complete: no_send,
+                            central_release,
+                            financial_complete,
                             remaining_exposure: "not_evaluated",
                             reason_code: reason,
                         },
@@ -527,24 +588,14 @@ impl TradeService {
                             } else {
                                 "not_evaluated"
                             },
-                            financial: if no_send {
-                                "not_applicable"
-                            } else {
-                                "not_evaluated"
-                            },
+                            financial: financial_quality,
                             entry_settlement: "not_evaluated",
                             protection: "not_evaluated",
                         },
-                        (!no_send).then_some(reason),
-                        !no_send,
+                        (!financial_complete).then_some(reason),
+                        !financial_complete,
                     )))),
-                    if no_send {
-                        RecoveryOutcome::Settled
-                    } else {
-                        RecoveryOutcome::Pending {
-                            reason_code: Some(reason.into()),
-                        }
-                    },
+                    recovery,
                 ));
             }
         };
@@ -1393,10 +1444,10 @@ impl TradeService {
         ))
     }
     /// Public Status, Execute rejection and maintenance share this operation.
-    pub(in crate::trade_service) async fn release_unsent(
+    pub(in crate::trade_service) async fn release_unsent<P>(
         &self,
         r: &AccountResources,
-        i: &StoredIntent,
+        i: &StoredIntent<P>,
     ) -> Result<unsent_release::UnsentReleaseOutcome, unsent_release::UnsentReleaseError> {
         unsent_release::release_unsent(
             r.configuration.account_key.environment,

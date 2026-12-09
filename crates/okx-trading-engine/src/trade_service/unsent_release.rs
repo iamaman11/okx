@@ -30,9 +30,9 @@ pub(super) struct UnsentReleaseDependencies<'a> {
     pub governance: &'a RwLock<Option<CentralGovernanceSnapshot>>,
     pub sql_deadline: fn() -> Instant,
 }
-pub(super) async fn release_unsent(
+pub(super) async fn release_unsent<P>(
     environment: Environment,
-    intent: &StoredIntent,
+    intent: &StoredIntent<P>,
     deps: UnsentReleaseDependencies<'_>,
 ) -> Result<UnsentReleaseOutcome, UnsentReleaseError> {
     if environment != Environment::Real {

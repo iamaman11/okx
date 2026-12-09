@@ -168,7 +168,17 @@ impl AccountStore {
                     |r| r.get(0),
                 )?;
                 let admissible = match intent.state {
-                    IntentState::Prepared | IntentState::Rejected => !reserve_evidence,
+                    IntentState::Prepared => !reserve_evidence,
+                    IntentState::Rejected => {
+                        !reserve_evidence
+                            || Self::unsent_release_receipt_sql(
+                                tx,
+                                Some(installation),
+                                account,
+                                id,
+                            )?
+                            .is_some()
+                    }
                     IntentState::Reserved => held,
                     _ => false,
                 };
