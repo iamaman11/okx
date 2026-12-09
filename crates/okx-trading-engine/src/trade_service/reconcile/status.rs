@@ -265,60 +265,13 @@ pub(in crate::trade_service) struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
-/// Cash readback: terminal no-send requires the original financial release proof.
-/// Validate the actual bounded cash order, not a derivative position.
-fn verify_cash_order(
-    intent: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
-    order: &okx_api::TradeOrderDetails,
-) -> Result<(IntentState, Decimal), String> {
-    let plan = &intent.plan.purchase;
-    if order.order_id.is_empty()
-        || order.client_order_id != intent.client_order_id
-        || order.instrument_id != intent.instrument_id
-        || order.side != "buy"
-        || order.trade_mode != "cash"
-        || !matches!(order.position_side.as_str(), "" | "net")
-        || intent
-            .exchange_order_id
-            .as_deref()
-            .is_some_and(|id| id != order.order_id)
-    {
-        return Err("SPOT_ORDER_READBACK_IDENTITY_MISMATCH".into());
-    }
-    let quantity = plan.estimate().gross_base;
-    if dec(&order.size)? != quantity
-        || dec(&order.price)? != plan.limit_price()
-        || order.order_type != plan.order_type().as_str()
-    {
-        return Err("SPOT_ORDER_READBACK_PLAN_MISMATCH".into());
-    }
-    let filled = dec(&order.accumulated_fill_size)?;
-    let state = match order.state.as_str() {
-        "live" if filled == Decimal::ZERO => IntentState::Acknowledged,
-        "partially_filled" if filled > Decimal::ZERO && filled < quantity => {
-            IntentState::PartiallyFilled
-        }
-        "filled" if filled == quantity => IntentState::Filled,
-        "canceled" | "mmp_canceled" if filled >= Decimal::ZERO && filled < quantity => {
-            IntentState::Cancelled
-        }
-        _ => return Err("SPOT_ORDER_READBACK_FILL_INVALID".into()),
-    };
-    if filled > Decimal::ZERO
-        && (dec(&order.average_fill_price)? <= Decimal::ZERO
-            || dec(&order.average_fill_price)? > plan.limit_price())
-    {
-        return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
-    }
-    Ok((state, filled))
-}
-
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
     send_state: &'static str,
     venue_order: Option<okx_api::TradeOrderDetails>,
     venue_readback_reason: Option<String>,
+    incremental_entry_settlement: IncrementalEntrySettlement,
     central_release: CentralRelease,
     financial_complete: bool,
     remaining_exposure: &'static str,
@@ -495,6 +448,273 @@ impl TradeService {
             .map(|(wire, _recovery)| wire)
     }
 
+    async fn status_cash_spot(
+        &self,
+        r: &Arc<AccountResources>,
+        mut intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
+    ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
+        if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
+            && now() >= intent.deadline
+        {
+            r.execution
+                .store
+                .reject_unsent(
+                    deadline(),
+                    intent.intent_id.clone(),
+                    "COMMAND_EXPIRED".into(),
+                )
+                .await
+                .map_err(err)?;
+            let saved = r
+                .execution
+                .store
+                .lookup_product_intent(
+                    deadline(),
+                    crate::execution_store::IntentLookup::new(
+                        okx_trade_execution::TradeIntentLookup::IntentId(
+                            intent.intent_id.clone(),
+                        ),
+                    )
+                    .map_err(err)?,
+                )
+                .await
+                .map_err(err)?;
+            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
+            else {
+                return Err("SPOT_PREPARED_INTENT_MISSING".into());
+            };
+            intent = saved;
+        }
+        let before_reserve = intent.state == IntentState::Rejected
+            && r.execution
+                .store
+                .unsent_before_reserve(deadline(), intent.intent_id.clone())
+                .await
+                .map_err(err)?;
+        let reserved_no_send = !before_reserve
+            && intent.state == IntentState::Rejected
+            && r.execution
+                .store
+                .unsent_release_receipt(deadline(), intent.intent_id.clone())
+                .await
+                .map_err(err)?
+                .is_some();
+        let central_release = if before_reserve {
+            CentralRelease::NotRequired {
+                proof: "PRE_RESERVE_SQL",
+            }
+        } else if reserved_no_send {
+            match self.release_unsent(r, &*intent).await {
+                Ok(unsent_release::UnsentReleaseOutcome::CentralAcknowledged) => {
+                    CentralRelease::Verified {
+                        proof: Some("SQL_NO_SEND"),
+                        diagnostic_reference: None,
+                    }
+                }
+                Ok(_) => CentralRelease::Blocked {
+                    reason_code: "SPOT_NATIVE_RELEASE_UNPROVEN",
+                },
+                Err(failure) => CentralRelease::Pending {
+                    reason_code: failure.reason_code.clone(),
+                    failure: Some(failure),
+                    scope: "intent",
+                    next_action: "trade.status",
+                    diagnostic_reference: None,
+                    diagnostic: None,
+                },
+            }
+        } else {
+            CentralRelease::NotEvaluated
+        };
+        let no_send = before_reserve || reserved_no_send;
+        let financial_complete = no_send && central_release.is_settled();
+        let (venue_order, venue_readback_reason) = if !no_send
+            && matches!(
+                intent.state,
+                IntentState::Posting
+                    | IntentState::Unknown
+                    | IntentState::Acknowledged
+                    | IntentState::PartiallyFilled
+                    | IntentState::Filled
+                    | IntentState::Cancelled
+            ) {
+            match r
+                .execution
+                .trade
+                .order_by_client_id_until(
+                    &intent.instrument_id,
+                    &intent.client_order_id,
+                    deadline(),
+                )
+                .await
+            {
+                Ok(order) => match super::super::cash_spot::verify_cash_order(&intent, &order) {
+                    Ok((state, filled)) => {
+                        if !intent.state.terminal() {
+                            r.execution
+                                .store
+                                .record_order_readback(
+                                    deadline(),
+                                    intent.intent_id.clone(),
+                                    order.order_id.clone(),
+                                    state,
+                                    filled,
+                                )
+                                .await
+                                .map_err(err)?;
+                            let saved = r
+                                .execution
+                                .store
+                                .lookup_product_intent(
+                                    deadline(),
+                                    crate::execution_store::IntentLookup::new(
+                                        okx_trade_execution::TradeIntentLookup::IntentId(
+                                            intent.intent_id.clone(),
+                                        ),
+                                    )
+                                    .map_err(err)?,
+                                )
+                                .await
+                                .map_err(err)?;
+                            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(
+                                saved,
+                            )) = saved
+                            else {
+                                return Err("SPOT_PREPARED_INTENT_MISSING".into());
+                            };
+                            intent = saved;
+                        } else if intent.state != state {
+                            return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
+                        }
+                        (Some(order), None)
+                    }
+                    Err(reason) => (None, Some(reason)),
+                },
+                Err(_) => (None, Some("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into())),
+            }
+        } else {
+            (None, None)
+        };
+        let order_verified = venue_order.is_some();
+        let incremental_entry = match venue_order.as_ref() {
+            Some(order)
+                if matches!(
+                    intent.state,
+                    IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
+                ) && dec(&order.accumulated_fill_size)? > Decimal::ZERO =>
+            {
+                let capture = crate::source_capture::capture_account_sources(
+                    &r.observer,
+                    &r.private_ws,
+                    &r.execution,
+                )
+                .await;
+                match capture {
+                    Ok(_) => match entry_settlement::settle_cash_entry(
+                        &r.configuration.account_key,
+                        &intent,
+                        order,
+                        &r.execution.store,
+                        &self.risk,
+                        &self.governance,
+                        deadline,
+                    )
+                    .await
+                    {
+                        Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
+                        Err(reason) => IncrementalEntrySettlement::Pending {
+                            reason_code: reason.reason_code,
+                            stage: reason.stage,
+                            kind: reason.kind,
+                            intent_id: reason.intent_id,
+                            intent_revision: reason.intent_revision,
+                        },
+                    },
+                    Err(reason) => IncrementalEntrySettlement::Pending {
+                        reason_code: crate::diagnostics::safe_code(
+                            &reason.to_string(),
+                            "SPOT_FINANCIAL_CAPTURE_UNAVAILABLE",
+                        ),
+                        stage: entry_settlement::EntrySettlementStage::SourceCoverage,
+                        kind: entry_settlement::SettlementFailureKind::Unavailable,
+                        intent_id: intent.intent_id.clone(),
+                        intent_revision: intent.revision,
+                    },
+                }
+            }
+            _ => IncrementalEntrySettlement::NotEvaluated,
+        };
+        let entry_quality = match &incremental_entry {
+            IncrementalEntrySettlement::VerifiedOrNoChange => "verified",
+            IncrementalEntrySettlement::Pending { .. } => "pending",
+            _ => "not_evaluated",
+        };
+        let recovery = if no_send {
+            RecoveryOutcome::from_central_release(&central_release)
+        } else {
+            RecoveryOutcome::Pending {
+                reason_code: Some(match &incremental_entry {
+                    IncrementalEntrySettlement::Pending { reason_code, .. } => reason_code.clone(),
+                    _ => "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN".into(),
+                }),
+            }
+        };
+        let reason = if before_reserve {
+            "SPOT_NO_SEND_BEFORE_RESERVE"
+        } else if financial_complete {
+            "SPOT_NO_SEND_RESERVE_RELEASED"
+        } else if reserved_no_send {
+            "SPOT_NO_SEND_RELEASE_PENDING"
+        } else {
+            "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
+        };
+        let financial_quality = if before_reserve {
+            "not_applicable"
+        } else if financial_complete {
+            "verified"
+        } else if reserved_no_send {
+            "pending"
+        } else {
+            "not_evaluated"
+        };
+        Ok((
+            TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
+                CashSpotStatus {
+                    intent,
+                    send_state: if no_send {
+                        "NOT_STARTED"
+                    } else if order_verified {
+                        "VENUE_ORDER_VERIFIED"
+                    } else {
+                        "NOT_EVALUATED"
+                    },
+                    venue_order,
+                    venue_readback_reason,
+                    incremental_entry_settlement: incremental_entry,
+                    central_release,
+                    financial_complete,
+                    remaining_exposure: "not_evaluated",
+                    reason_code: reason,
+                },
+                StatusQuality {
+                    execution: if no_send {
+                        "not_started"
+                    } else if order_verified {
+                        "verified"
+                    } else {
+                        "not_evaluated"
+                    },
+                    financial: financial_quality,
+                    entry_settlement: entry_quality,
+                    protection: "not_evaluated",
+                },
+                (!financial_complete).then_some(reason),
+                !financial_complete,
+            )))),
+            recovery,
+        ))
+    }
+
     pub(in crate::trade_service) async fn status_intent_with_recovery(
         &self,
         r: &Arc<AccountResources>,
@@ -516,210 +736,8 @@ impl TradeService {
             .ok_or("INTENT_NOT_FOUND")?;
         let mut i = match product {
             okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
-            okx_trade_execution::TradeIntentReadback::CashSpot(mut intent) => {
-                if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
-                    && now() >= intent.deadline
-                {
-                    r.execution
-                        .store
-                        .reject_unsent(
-                            deadline(),
-                            intent.intent_id.clone(),
-                            "COMMAND_EXPIRED".into(),
-                        )
-                        .await
-                        .map_err(err)?;
-                    let saved = r
-                        .execution
-                        .store
-                        .lookup_product_intent(
-                            deadline(),
-                            crate::execution_store::IntentLookup::new(
-                                okx_trade_execution::TradeIntentLookup::IntentId(
-                                    intent.intent_id.clone(),
-                                ),
-                            )
-                            .map_err(err)?,
-                        )
-                        .await
-                        .map_err(err)?;
-                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
-                    else {
-                        return Err("SPOT_PREPARED_INTENT_MISSING".into());
-                    };
-                    intent = saved;
-                }
-                let before_reserve = intent.state == IntentState::Rejected
-                    && r.execution
-                        .store
-                        .unsent_before_reserve(deadline(), intent.intent_id.clone())
-                        .await
-                        .map_err(err)?;
-                let reserved_no_send = !before_reserve
-                    && intent.state == IntentState::Rejected
-                    && r.execution
-                        .store
-                        .unsent_release_receipt(deadline(), intent.intent_id.clone())
-                        .await
-                        .map_err(err)?
-                        .is_some();
-                let central_release = if before_reserve {
-                    CentralRelease::NotRequired {
-                        proof: "PRE_RESERVE_SQL",
-                    }
-                } else if reserved_no_send {
-                    match self.release_unsent(r, &*intent).await {
-                        Ok(unsent_release::UnsentReleaseOutcome::CentralAcknowledged) => {
-                            CentralRelease::Verified {
-                                proof: Some("SQL_NO_SEND"),
-                                diagnostic_reference: None,
-                            }
-                        }
-                        Ok(_) => CentralRelease::Blocked {
-                            reason_code: "SPOT_NATIVE_RELEASE_UNPROVEN",
-                        },
-                        Err(failure) => CentralRelease::Pending {
-                            reason_code: failure.reason_code.clone(),
-                            failure: Some(failure),
-                            scope: "intent",
-                            next_action: "trade.status",
-                            diagnostic_reference: None,
-                            diagnostic: None,
-                        },
-                    }
-                } else {
-                    CentralRelease::NotEvaluated
-                };
-                let no_send = before_reserve || reserved_no_send;
-                let financial_complete = no_send && central_release.is_settled();
-                let (venue_order, venue_readback_reason) = if !no_send
-                    && matches!(
-                        intent.state,
-                        IntentState::Posting
-                            | IntentState::Unknown
-                            | IntentState::Acknowledged
-                            | IntentState::PartiallyFilled
-                            | IntentState::Filled
-                            | IntentState::Cancelled
-                    ) {
-                    match r
-                        .execution
-                        .trade
-                        .order_by_client_id_until(
-                            &intent.instrument_id,
-                            &intent.client_order_id,
-                            deadline(),
-                        )
-                        .await
-                    {
-                        Ok(order) => match verify_cash_order(&intent, &order) {
-                            Ok((state, filled)) => {
-                                if !intent.state.terminal() {
-                                    r.execution
-                                        .store
-                                        .record_order_readback(
-                                            deadline(),
-                                            intent.intent_id.clone(),
-                                            order.order_id.clone(),
-                                            state,
-                                            filled,
-                                        )
-                                        .await
-                                        .map_err(err)?;
-                                    let saved = r
-                                        .execution
-                                        .store
-                                        .lookup_product_intent(
-                                            deadline(),
-                                            crate::execution_store::IntentLookup::new(
-                                                okx_trade_execution::TradeIntentLookup::IntentId(
-                                                    intent.intent_id.clone(),
-                                                ),
-                                            )
-                                            .map_err(err)?,
-                                        )
-                                        .await
-                                        .map_err(err)?;
-                                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(
-                                        saved,
-                                    )) = saved
-                                    else {
-                                        return Err("SPOT_PREPARED_INTENT_MISSING".into());
-                                    };
-                                    intent = saved;
-                                } else if intent.state != state {
-                                    return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
-                                }
-                                (Some(order), None)
-                            }
-                            Err(reason) => (None, Some(reason)),
-                        },
-                        Err(_) => (None, Some("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into())),
-                    }
-                } else {
-                    (None, None)
-                };
-                let order_verified = venue_order.is_some();
-                let recovery = if no_send {
-                    RecoveryOutcome::from_central_release(&central_release)
-                } else {
-                    RecoveryOutcome::Pending {
-                        reason_code: Some("SPOT_EXECUTION_LIFECYCLE_NOT_READY".into()),
-                    }
-                };
-                let reason = if before_reserve {
-                    "SPOT_NO_SEND_BEFORE_RESERVE"
-                } else if financial_complete {
-                    "SPOT_NO_SEND_RESERVE_RELEASED"
-                } else if reserved_no_send {
-                    "SPOT_NO_SEND_RELEASE_PENDING"
-                } else {
-                    "SPOT_EXECUTION_LIFECYCLE_NOT_READY"
-                };
-                let financial_quality = if before_reserve {
-                    "not_applicable"
-                } else if financial_complete {
-                    "verified"
-                } else if reserved_no_send {
-                    "pending"
-                } else {
-                    "not_evaluated"
-                };
-                return Ok((
-                    TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
-                        CashSpotStatus {
-                            intent,
-                            send_state: if no_send {
-                                "NOT_STARTED"
-                            } else if order_verified {
-                                "VENUE_ORDER_VERIFIED"
-                            } else {
-                                "NOT_EVALUATED"
-                            },
-                            venue_order,
-                            venue_readback_reason,
-                            central_release,
-                            financial_complete,
-                            remaining_exposure: "not_evaluated",
-                            reason_code: reason,
-                        },
-                        StatusQuality {
-                            execution: if no_send {
-                                "not_started"
-                            } else if order_verified {
-                                "verified"
-                            } else {
-                                "not_evaluated"
-                            },
-                            financial: financial_quality,
-                            entry_settlement: "not_evaluated",
-                            protection: "not_evaluated",
-                        },
-                        (!financial_complete).then_some(reason),
-                        !financial_complete,
-                    )))),
-                    recovery,
-                ));
+            okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                return self.status_cash_spot(r, intent).await;
             }
         };
         // Historical fee/notional is a recorded fact, not an authorized entry.

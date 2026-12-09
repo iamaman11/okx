@@ -94,17 +94,58 @@ pub(super) async fn settle_incremental_entry(
     governance: &RwLock<Option<CentralGovernanceSnapshot>>,
     sql_deadline: fn() -> Instant,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
-    settle_inner(account, i, order, store, risk, governance, sql_deadline).await
+    let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+        .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition);
+    settle_inner(
+        account,
+        i,
+        order,
+        store,
+        risk,
+        governance,
+        sql_deadline,
+        partition,
+        verified_order_readback,
+    )
+    .await
 }
 
-async fn settle_inner(
+pub(super) async fn settle_cash_entry(
     account: &AccountKey,
-    i: &StoredIntent,
+    i: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+    order: &TradeOrderDetails,
+    store: &ExecutionStore,
+    risk: &NativeRiskClient,
+    governance: &RwLock<Option<CentralGovernanceSnapshot>>,
+    sql_deadline: fn() -> Instant,
+) -> Result<EntrySettlementOutcome, EntrySettlementError> {
+    settle_inner(
+        account,
+        i,
+        Some(order),
+        store,
+        risk,
+        governance,
+        sql_deadline,
+        Some("SPOT"),
+        |intent, venue| super::cash_spot::verify_cash_order(intent, venue).map(|(_, filled)| filled),
+    )
+    .await
+}
+
+// Only the order verifier and source partition differ by product. The
+// original source receipts, money CAS and acknowledgement remain common.
+#[allow(clippy::too_many_arguments)]
+async fn settle_inner<P>(
+    account: &AccountKey,
+    i: &StoredIntent<P>,
     order: Option<&TradeOrderDetails>,
     store: &ExecutionStore,
     risk: &NativeRiskClient,
     governance: &RwLock<Option<CentralGovernanceSnapshot>>,
     sql_deadline: fn() -> Instant,
+    partition: Option<&str>,
+    verify_order: impl FnOnce(&StoredIntent<P>, &TradeOrderDetails) -> Result<Decimal, String>,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
     use EntrySettlementStage as Stage;
     use SettlementFailureKind as Kind;
@@ -145,8 +186,11 @@ async fn settle_inner(
             "PARTIAL_ENTRY_ORDER_STATE_UNVERIFIED".into(),
         ));
     }
-    let filled = verified_order_readback(i, venue).map_err(|reason| {
-        let kind = if reason == "ORDER_READBACK_IDENTITY_MISMATCH" {
+    let filled = verify_order(i, venue).map_err(|reason| {
+        let kind = if matches!(
+            reason.as_str(),
+            "ORDER_READBACK_IDENTITY_MISMATCH" | "SPOT_ORDER_READBACK_IDENTITY_MISMATCH"
+        ) {
             Kind::Conflict
         } else {
             Kind::Failed
@@ -172,15 +216,13 @@ async fn settle_inner(
         .central_receipt(sql_deadline(), id)
         .await
         .map_err(store_failure)?;
-    let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-        .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition)
-        .ok_or_else(|| {
-            failure(
-                Stage::SourceCoverage,
-                Kind::Failed,
-                "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
-            )
-        })?;
+    let partition = partition.ok_or_else(|| {
+        failure(
+            Stage::SourceCoverage,
+            Kind::Failed,
+            "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
+        )
+    })?;
     let fill_cursor = store
         .cursor(sql_deadline(), "fills".into(), partition.into())
         .await

@@ -11,7 +11,7 @@ use okx_ipc_contracts::{
     trading::{OrderConstraints, Protection, Sizing},
 };
 use okx_trade_execution::{
-    CashSpotIntentPlan, CashSpotPlanSources,
+    CashSpotIntentPlan, CashSpotPlanSources, IntentState,
     risk::{CashSpotBuyPlan, CashSpotOrderType},
 };
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -574,6 +574,54 @@ impl TradeService {
             liquidity_state: "top_of_book_only",
         })
     }
+}
+
+/// Cash readback: terminal no-send requires the original financial release proof.
+/// Validate the actual bounded cash order, not a derivative position.
+pub(super) fn verify_cash_order(
+    intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(IntentState, Decimal), String> {
+    let plan = &intent.plan.purchase;
+    if order.order_id.is_empty()
+        || order.client_order_id != intent.client_order_id
+        || order.instrument_id != intent.instrument_id
+        || order.side != "buy"
+        || order.trade_mode != "cash"
+        || !matches!(order.position_side.as_str(), "" | "net")
+        || intent
+            .exchange_order_id
+            .as_deref()
+            .is_some_and(|id| id != order.order_id)
+    {
+        return Err("SPOT_ORDER_READBACK_IDENTITY_MISMATCH".into());
+    }
+    let quantity = plan.estimate().gross_base;
+    if dec(&order.size)? != quantity
+        || dec(&order.price)? != plan.limit_price()
+        || order.order_type != plan.order_type().as_str()
+    {
+        return Err("SPOT_ORDER_READBACK_PLAN_MISMATCH".into());
+    }
+    let filled = dec(&order.accumulated_fill_size)?;
+    let state = match order.state.as_str() {
+        "live" if filled == Decimal::ZERO => IntentState::Acknowledged,
+        "partially_filled" if filled > Decimal::ZERO && filled < quantity => {
+            IntentState::PartiallyFilled
+        }
+        "filled" if filled == quantity => IntentState::Filled,
+        "canceled" | "mmp_canceled" if filled >= Decimal::ZERO && filled < quantity => {
+            IntentState::Cancelled
+        }
+        _ => return Err("SPOT_ORDER_READBACK_FILL_INVALID".into()),
+    };
+    if filled > Decimal::ZERO
+        && (dec(&order.average_fill_price)? <= Decimal::ZERO
+            || dec(&order.average_fill_price)? > plan.limit_price())
+    {
+        return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
+    }
+    Ok((state, filled))
 }
 
 #[cfg(test)]
