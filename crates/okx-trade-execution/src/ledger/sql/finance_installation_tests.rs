@@ -1516,7 +1516,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("SPOT_SALE_POST_HELD_SOURCE_UNPROVEN"))
         ));
         let mut insufficient = input.clone();
-        insufficient.available_base = Decimal::new(1, 2);
+        insufficient.available_base = Decimal::new(2, 2);
         assert!(matches!(
             claim(&observed(52), &insufficient),
             Err(StoreError::Invalid("SPOT_SALE_FIXED_DEBIT_UNPROVEN"))
@@ -1528,6 +1528,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         sale_capture.cursor.watermark = 60;
         sale_capture.rows[0].client_order_id = sale.client_order_id.clone();
         sale_capture.rows[0].bill_id = "cash-sale-bill".into();
+        sale_capture.rows[0].sub_type = "2".into();
         sale_capture.rows[0].fill = crate::Fill {
             fill_id: "BTC-USDT:trade-2:order-2".into(),
             trade_id: "trade-2".into(),

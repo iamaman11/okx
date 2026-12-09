@@ -306,7 +306,10 @@ impl UnifiedFinanceHandle {
                 return Ok(saved);
             }
             let now = super::opening_ingress::owner_now_ms()?;
-            if intent.deadline <= now || decision.decision_at > now
+            if intent.deadline <= now
+                || decision.decision_at > now
+                || intent.plan.sources.observed_at_ms <= 0
+                || intent.plan.sources.observed_at_ms > now
                 || now - intent.plan.sources.observed_at_ms > 2_000
             {
                 return Err(StoreError::Invalid("COMMAND_EXPIRED"));

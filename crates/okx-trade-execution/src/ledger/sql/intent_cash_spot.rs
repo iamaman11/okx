@@ -468,7 +468,7 @@ impl AccountStore {
         scope: (&str, &str),
         header: &StoredIntent<()>,
     ) -> StoreResult<Option<CashSpotSaleIntentPlan>> {
-        let row: Option<(String, String, String, String, String, String, String, String)> = db
+        let row = db
             .query_row(
                 "SELECT cash_plan,side,quantity,limit_price,strategy_instance,
                         strategy_definition_id,strategy_definition_version,strategy_parameters_digest
@@ -478,8 +478,14 @@ impl AccountStore {
                 params![scope.0, scope.1, header.intent_id],
                 |r| {
                     Ok((
-                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
-                        r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
                     ))
                 },
             )

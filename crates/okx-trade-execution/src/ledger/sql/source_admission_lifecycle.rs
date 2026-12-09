@@ -142,7 +142,9 @@ impl AccountStore {
                     params![installation, account, id],
                     |r| r.get(0),
                 )?;
-                if has_receipt || proven_not_reserved || intent.exchange_order_id.is_some()
+                if has_receipt
+                    || proven_not_reserved
+                    || intent.exchange_order_id.is_some()
                     || !matches!(intent.state, IntentState::Prepared | IntentState::Rejected)
                 {
                     return Err(StoreError::Invalid("SPOT_SALE_UNSENT_RESERVE_UNRESOLVED"));
