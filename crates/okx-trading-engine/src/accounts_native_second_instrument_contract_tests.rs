@@ -299,7 +299,7 @@ async fn verify_contract(spec: ContractFixture) {
         .await
         .expect("Status must observe the original recovered order");
     assert_eq!(status["data"]["intent"]["intent_id"], intent.intent_id);
-    assert_eq!(status["data"]["intent"]["state"], "OPEN");
+    assert_eq!(status["data"]["intent"]["state"], "ACKNOWLEDGED");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     let recovered = fixture
         .owner
