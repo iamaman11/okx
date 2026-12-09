@@ -1104,7 +1104,7 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
 }
 
 #[tokio::test]
-async fn native_futures_sequence_replays_daily_resets_then_delivery_without_money_writes() {
+async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once() {
     use crate::finance::FuturesPositionSide;
     use crate::{
         AccountStore, Decision, FuturesBillSource, FuturesEventPriceKind, FuturesEventPriceSource,
@@ -1287,15 +1287,15 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         (
             "daily-one",
             160,
-            110,
-            10,
+            90,
+            -10,
             FuturesEventPriceKind::DailySettlement,
         ),
         (
             "daily-two",
             170,
             120,
-            10,
+            30,
             FuturesEventPriceKind::DailySettlement,
         ),
         ("delivery", 180, 125, 5, FuturesEventPriceKind::Delivery),
@@ -1400,12 +1400,10 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         .collect::<Vec<_>>();
     posting_times.sort_unstable();
     assert_eq!(posting_times, vec![157, 161, 171, 181]);
-    assert!(
-        results
-            .strategy_loss_candidates(&conversion())
-            .unwrap()
-            .is_empty()
-    );
+    let loss_candidates = results.strategy_loss_candidates(&conversion()).unwrap();
+    assert_eq!(loss_candidates.len(), 1);
+    assert_eq!(loss_candidates[0].amount, Decimal::from(10));
+    assert_eq!(loss_candidates[0].economic_event_key, "bill:daily-one");
     let mut negative = results.strategy_entries[0].clone();
     negative.amount = Decimal::new(-12345678901, 10);
     let loss = crate::finance::futures_strategy_loss_candidate(&negative, &conversion())
@@ -1462,14 +1460,14 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
             .sum::<Decimal>(),
         Decimal::from(30)
     );
-    for (index, expected) in [10, 10, 5].into_iter().enumerate() {
+    for (index, expected) in [-10, 30, 5].into_iter().enumerate() {
         let result = &results.events[index];
         assert_eq!(result.projection.venue_pnl, Decimal::from(expected));
         assert_eq!(result.projection.strategy_pnl, Decimal::from(expected));
         let allocated: Decimal = result.strategy_attribution.iter().map(|row| row.pnl).sum();
         assert_eq!(
             allocated,
-            Decimal::from(if index == 0 { 15 } else { expected })
+            Decimal::from(if index == 0 { -5 } else { expected })
         );
         assert!(
             result
@@ -1492,7 +1490,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         assert_eq!(lot.instance_id.as_deref(), Some("manual"));
         assert_eq!(lot.intent_id.as_deref(), Some("sequence-intent"));
         assert_eq!(lot.opened_at, 150);
-        assert_eq!(lot.cost, Decimal::from([110, 120, 120][index]));
+        assert_eq!(lot.cost, Decimal::from([90, 120, 120][index]));
         assert_eq!(
             lot.remaining_qty,
             if index == 2 {
@@ -1670,11 +1668,38 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
                     [],
                     |row| row.get(0),
                 )?,
+                db.query_row::<String, _, _>(
+                    "SELECT loss_usd FROM daily_losses WHERE scope_id='account'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT loss_usd FROM daily_losses WHERE scope_id='strategy:manual'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT campaign_loss FROM account_policy WHERE account_key=?1",
+                    [key('a')],
+                    |row| row.get(0),
+                )?,
             ))
         })
         .await
         .unwrap();
-    assert_eq!(committed, (1, 0, "30".into(), "30".into(), 0));
+    assert_eq!(
+        committed,
+        (
+            1,
+            0,
+            "30".into(),
+            "30".into(),
+            0,
+            "10".into(),
+            "10".into(),
+            "10".into(),
+        )
+    );
 
     // A genuine journal reversal is not another futures lifecycle bill.
     // The original immutable cash row remains present, but may no longer
@@ -1699,7 +1724,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
                     bill_id: "daily-one-correction".into(),
                     kind: "99:999".into(),
                     time: 190,
-                    amount: Decimal::from(-10),
+                    amount: Decimal::from(10),
                     currency: "USDT".into(),
                     economic_event_key: correction_key.clone(),
                 }],
@@ -1708,7 +1733,7 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
                     economic_event_key: correction_key.clone(),
                     component: "REALIZED_PNL".into(),
                     allocation_leg: "account".into(),
-                    amount: Decimal::from(-10),
+                    amount: Decimal::from(10),
                     currency: "USDT".into(),
                     instance_id: None,
                     source_ref: correction_key,
