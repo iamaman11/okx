@@ -4,6 +4,43 @@ use super::super::*;
 use sha2::{Digest, Sha256};
 
 impl CashSpotIntentPlan {
+    /// Construct the same immutable plan used for SQL PREPARE. The
+    /// strategy version comes from the existing account definition owner.
+    /// No reservation or venue permission is created by this calculation.
+    pub fn manual_buy(
+        purchase: crate::risk::CashSpotBuyPlan,
+        definition: StrategyDefinitionVersion,
+        stop_price: Decimal,
+        max_slippage_bps: u32,
+        effective_entry_cap_usd: Decimal,
+        sources: CashSpotPlanSources,
+    ) -> StoreResult<Self> {
+        if definition.definition_id != "manual" {
+            return Err(StoreError::Invalid("SPOT_MANUAL_DEFINITION_REQUIRED"));
+        }
+        let planned_loss_usd = purchase
+            .initial_reservation_estimate(
+                stop_price,
+                max_slippage_bps,
+                effective_entry_cap_usd,
+            )?
+            .planned_loss_usd;
+        let result = Self {
+            purchase,
+            strategy_instance: "manual".into(),
+            strategy_definition_id: definition.definition_id,
+            strategy_definition_version: definition.version,
+            strategy_parameters_digest: definition.parameters_digest,
+            planned_loss_usd,
+            stop_price,
+            max_slippage_bps,
+            effective_entry_cap_usd,
+            sources,
+        };
+        result.validate(result.purchase.instrument_id())?;
+        Ok(result)
+    }
+
     fn validate(&self, instrument: &str) -> StoreResult<()> {
         if self.purchase.instrument_id() != instrument
             || self.strategy_instance.is_empty()

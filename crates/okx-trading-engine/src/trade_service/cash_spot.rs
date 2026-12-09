@@ -11,7 +11,7 @@ use okx_ipc_contracts::{
     trading::{OrderConstraints, Protection, Sizing},
 };
 use okx_trade_execution::{
-    CashSpotPlanSources,
+    CashSpotIntentPlan, CashSpotPlanSources,
     risk::{CashSpotBuyPlan, CashSpotOrderType},
 };
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -178,8 +178,7 @@ fn source_age(at: i64, now: i64, max_age: i64, reason: &'static str) -> Result<i
 
 #[derive(Serialize)]
 pub(super) struct CashSpotPreview {
-    #[serde(flatten)]
-    plan: CashSpotBuyPlan,
+    intent_plan: CashSpotIntentPlan,
     calculation_digest: String,
     venue_order_terms: CashPlaceOrderTerms,
     policy_revision: u64,
@@ -192,8 +191,6 @@ pub(super) struct CashSpotPreview {
     best_ask: String,
     best_ask_size: String,
     quote_exchange_timestamp_ms: String,
-    #[serde(flatten)]
-    sources: CashSpotPlanSources,
     source_ages: SourceAges,
     reservation_estimate: okx_trade_execution::risk::CashSpotReservationEstimate,
     native_risk_currency: &'static str,
@@ -465,6 +462,13 @@ impl TradeService {
         )
         .map_err(err)?;
         let calculation_digest = plan.calculation_digest().map_err(err)?;
+        let definition = {
+            let (owner, account) = resource.execution.store.scope();
+            owner
+                .plan_definition(until, account.to_owned(), "manual".into(), false)
+                .await
+                .map_err(err)?
+        };
         let completed_at = now();
         if Instant::now() >= until {
             return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
@@ -474,10 +478,19 @@ impl TradeService {
         }
         sources.observed_at_ms = completed_at;
         let source_ages = SourceAges::check(&sources, completed_at)?;
+        let intent_plan = CashSpotIntentPlan::manual_buy(
+            plan,
+            definition,
+            stop,
+            terms.max_slippage_bps,
+            effective,
+            sources,
+        )
+        .map_err(err)?;
         Ok(CashSpotPreview {
             calculation_digest,
             venue_order_terms,
-            plan,
+            intent_plan,
             policy_revision,
             requested_budget_usd: exact(requested),
             effective_budget_usd: exact(effective),
@@ -488,7 +501,6 @@ impl TradeService {
             best_ask: market.ticker.best_ask,
             best_ask_size: market.ticker.best_ask_size,
             quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
-            sources,
             source_ages,
             reservation_estimate,
             native_risk_currency: if currency == "USDT" {
