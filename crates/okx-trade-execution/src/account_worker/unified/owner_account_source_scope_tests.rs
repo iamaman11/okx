@@ -1250,6 +1250,8 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         reported_fill_time_ms: "150".into(),
         reported_timestamp_ms: "151".into(),
     });
+    let mut opening_fill = page.clone();
+    opening_fill.cursor.watermark = 152;
     let mut close_fill = page.rows[0].clone();
     close_fill.fill.fill_id = format!("{INSTRUMENT}:close-trade:close-order");
     close_fill.fill.trade_id = "close-trade".into();
@@ -1267,8 +1269,9 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         reported_timestamp_ms: "157".into(),
     });
     page.rows.push(close_fill);
+    let complete_fills = page;
     owner
-        .ingest_captured_fills(key('a'), page, conversion())
+        .ingest_captured_fills(key('a'), opening_fill, conversion())
         .await
         .unwrap();
 
@@ -1288,6 +1291,88 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         reported_position_balance: String::new(),
         reported_balance: String::new(),
     });
+
+    let mut opening_bill = page.clone();
+    opening_bill.cursor.watermark = 152;
+    owner
+        .ingest_captured_bills(key('a'), opening_bill, conversion())
+        .await
+        .unwrap();
+    for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
+        let mut complete = cursor("fills", partition);
+        complete.cursor.clear();
+        complete.watermark = 152;
+        owner
+            .ingest_source_page(
+                key('a'),
+                crate::IngestPage {
+                    cursor: Some(complete),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    owner
+        .project_account_nav(
+            key('a'),
+            crate::AccountNavSnapshot {
+                as_of: 152,
+                generation: 1,
+                source_version: "1:sequence-active".into(),
+                source_ref: "sequence-active-snapshot".into(),
+                equity_usd: Decimal::from(100),
+                balances: vec![("USDT".into(), Decimal::from(100))],
+                complete: true,
+            },
+        )
+        .await
+        .unwrap();
+    let mut fx = conversion();
+    fx.observed_at = 152;
+    let mut active = crate::StrategyValuationEvidence {
+        account_key: key('a'),
+        account_nav_source: "sequence-active-snapshot".into(),
+        as_of: 152,
+        conversion: fx,
+        venue_positions: vec![crate::ValuationPosition {
+            instrument_id: INSTRUMENT.into(),
+            signed_contracts: Decimal::ONE,
+            mark_price: Decimal::from(100),
+        }],
+    };
+    assert!(matches!(
+        owner
+            .reconcile_futures_openings(key('a'), active.clone())
+            .await,
+        Err(StoreError::Invalid("FUTURES_ACTIVE_POSITION_UNPROVEN"))
+    ));
+    active.venue_positions[0].signed_contracts = Decimal::from(2);
+    assert_eq!(
+        owner
+            .reconcile_futures_openings(key('a'), active.clone())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        owner
+            .reconcile_futures_openings(key('a'), active)
+            .await
+            .unwrap(),
+        0
+    );
+    let lots = owner
+        .active_lots(key('a'), INSTRUMENT.into(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].remaining_qty, Decimal::from(2));
+    assert_eq!(lots[0].cost, Decimal::from(100));
+    owner
+        .ingest_captured_fills(key('a'), complete_fills, conversion())
+        .await
+        .unwrap();
 
     let mut close_bill = page.rows[0].clone();
     close_bill.bill_id = "close-bill".into();
@@ -1648,7 +1733,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         })
         .await
         .unwrap();
-    assert_eq!(counts, (0, 2, 4, "30".into()));
+    assert_eq!(counts, (1, 1, 4, "30".into()));
     let attributed = owner
         .submit(|db| {
             Ok(db.query_row::<i64, _, _>(
@@ -1749,7 +1834,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         apply(nonflat).await,
         Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
     ));
-    assert_eq!(apply(evidence.clone()).await.unwrap(), 2);
+    assert_eq!(apply(evidence.clone()).await.unwrap(), 1);
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
     owner
         .submit(|db| {

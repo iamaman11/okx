@@ -640,9 +640,8 @@ impl AccountStore {
             .cloned()
             .chain(batch.strategy_loss_candidates(&evidence.conversion)?)
             .collect::<Vec<_>>();
-        let replay = !existing_lots.is_empty()
-            && existing_lots == batch.projected_lots
-            && pending == 0;
+        let replay =
+            !existing_lots.is_empty() && existing_lots == batch.projected_lots && pending == 0;
         if !replay {
             // Active openings may already have been projected. Prove the
             // complete acknowledged prefix from original native receipts.
@@ -721,8 +720,7 @@ impl AccountStore {
         (installation, account): (&str, &str),
         instrument: &str,
     ) -> StoreResult<Vec<StoredLot>> {
-        db
-            .prepare(
+        db.prepare(
                 "SELECT lot_id,instance_id,intent_id,fill_id,instrument_id,side,
                         remaining_qty,cost,opened_at
                  FROM position_lots WHERE installation_id=?1 AND account_key=?2
@@ -893,7 +891,13 @@ impl AccountStore {
             )?
             .query_map(params![installation, account], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        if instruments.is_empty() || instruments.len() > 256 {
+        if instruments.is_empty() {
+            if Self::pending_futures_projection_sql(tx, installation, account)? {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+            }
+            return Ok(0);
+        }
+        if instruments.len() > 256 {
             return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
         }
         let mut count = 0;
@@ -914,6 +918,17 @@ impl AccountStore {
             } else {
                 FuturesPositionSide::Short
             };
+            let later: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM futures_bill_sources s JOIN bills b
+                 USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
+                 AND (b.kind IN ('34:355','3:112','3:113') OR b.time>=?4))",
+                params![installation, account, instrument, evidence.as_of],
+                |r| r.get(0),
+            )?;
+            if later {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+            }
             let history = Self::futures_basis_history_window_sql(
                 tx,
                 scope,
