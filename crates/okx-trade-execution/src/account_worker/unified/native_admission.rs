@@ -344,7 +344,10 @@ fn reserve_cash_spot_reported_sql(
         || u64::try_from(intent.policy_revision).ok() != Some(request.policy_revision)
         || intent.plan.strategy_instance != "manual"
         || !intent.risk_increase
-        || !matches!(intent.state, crate::IntentState::Prepared | crate::IntentState::Reserved)
+        || !matches!(
+            intent.state,
+            crate::IntentState::Prepared | crate::IntentState::Reserved
+        )
         || intent.deadline <= now
     {
         return Err(StoreError::Invalid("SPOT_RESERVE_INTENT_SOURCE_MISMATCH"));
