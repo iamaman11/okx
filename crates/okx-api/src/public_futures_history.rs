@@ -233,8 +233,12 @@ mod tests {
         PublicDataApi::new(
             OkxRestClient::with_http_transport(
                 OkxEnvironment::new(Region::Global, false),
-                Credentials::new("test-key".into(), "test-secret".into(), "test-passphrase".into())
-                    .unwrap(),
+                Credentials::new(
+                    "test-key".into(),
+                    "test-secret".into(),
+                    "test-passphrase".into(),
+                )
+                .unwrap(),
                 RateBudget::new(),
                 Arc::new(RecordedPrice {
                     kind,
