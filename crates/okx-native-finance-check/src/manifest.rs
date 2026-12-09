@@ -5,8 +5,9 @@
 //! a row with `missing` remain partial evidence, never completion of that row.
 //!
 //! Scope: fresh isolated CODE installations, OKX linear USDT-SWAP, census32,
-//! writer queue128. New venues/products/unbounded workload are NOT_PROVEN and
-//! outside this supported slice. No installed data, deployment or REAL trading
+//! writer queue128, and bounded ordinary dated BTC/ETH linear USDT FUTURES
+//! witnesses for entry and lifecycle accounting. Uncovered product operations,
+//! venues and workloads remain NOT_PROVEN. No installed data, deployment or REAL trading
 //! is authorized. Physical process tests retain their actual boundary; capital
 //! transfer kills cannot stand in for Reserve/BeginPost or power-loss proof.
 //!

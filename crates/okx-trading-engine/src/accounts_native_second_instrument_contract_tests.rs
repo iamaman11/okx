@@ -370,6 +370,11 @@ async fn verify_contract(spec: ContractFixture) {
             .expect("dated fill and independently observed protection");
         assert_eq!(filled["data"]["intent"]["state"], "FILLED", "{filled}");
         assert_eq!(
+            filled["data"]["protection"]["algo_id"],
+            super::filled_fixture::STOP,
+            "{filled}"
+        );
+        assert_eq!(
             filled["data"]["entry_fill_evidence"]["state"],
             "verified_native_fill_and_bill_fee_sources",
             "{filled}"
