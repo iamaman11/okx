@@ -79,7 +79,7 @@ fn financial_admission_error(error: okx_trade_execution::StoreError) -> Planning
 /// price outside that bound.  We instead select the best tick that remains
 /// inside the bound and require it to still cross the current quote for orders
 /// which must be immediately executable.
-fn quantize_executable_price(
+pub(super) fn quantize_executable_price(
     quote: Decimal,
     explicit_limit: Option<Decimal>,
     max_slippage_bps: u32,

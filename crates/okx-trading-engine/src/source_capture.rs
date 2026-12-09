@@ -38,6 +38,7 @@ pub(crate) fn snapshot_failure_code(error: &AccountBootstrapError) -> &'static s
         AccountBootstrapError::Api(_) => "ACCOUNT_API_UNAVAILABLE",
         AccountBootstrapError::Normalize(_) => "ACCOUNT_SNAPSHOT_NORMALIZATION_FAILED",
         AccountBootstrapError::SourceDeadline => "ACCOUNT_SOURCE_DEADLINE_EXCEEDED",
+        AccountBootstrapError::SpotCashSource(reason) => reason,
     }
 }
 fn d(s: &str) -> StoreResult<Decimal> {

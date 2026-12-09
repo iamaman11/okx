@@ -179,6 +179,7 @@ impl ObserverConfigCache {
 pub struct SpotCashFunds {
     pub quote_currency: String,
     pub available_quote: Decimal,
+    pub usd_per_quote: Decimal,
     pub fee_currency: SpotBuyFeeCurrency,
     pub observed_at_ms: i64,
 }
@@ -252,7 +253,7 @@ impl AccountBootstrapper {
             let observed_at_ms = Timestamp::now().as_millisecond();
             let balance = self
                 .api
-                .balance_wait(until.saturating_duration_since(Instant::now()))
+                .spot_cash_balance_wait(until.saturating_duration_since(Instant::now()))
                 .await?;
             if !crate::config::evidence_fresh(
                 observed_at_ms,
@@ -755,12 +756,27 @@ fn normalize_spot_cash_funds(
             if available < Decimal::ZERO || available > cash {
                 return Err(SpotCashSource("SPOT_CASH_AVAILABLE_INVALID"));
             }
-            available_quote = Some(available);
+            let equity = parse(&detail.equity)?;
+            let equity_usd = parse(&detail.equity_usd)?;
+            if equity <= Decimal::ZERO || equity_usd <= Decimal::ZERO || equity != cash {
+                return Err(SpotCashSource("SPOT_CASH_FX_SOURCE_INVALID"));
+            }
+            let rate = equity_usd
+                .checked_div(equity)
+                .ok_or(SpotCashSource("SPOT_CASH_FX_SOURCE_INVALID"))?
+                .round_dp_with_strategy(9, rust_decimal::RoundingStrategy::ToPositiveInfinity);
+            if rate <= Decimal::ZERO {
+                return Err(SpotCashSource("SPOT_CASH_FX_SOURCE_INVALID"));
+            }
+            available_quote = Some((available, rate));
         }
     }
+    let (available_quote, usd_per_quote) =
+        available_quote.ok_or(SpotCashSource("SPOT_CASH_BALANCE_MISSING"))?;
     Ok(SpotCashFunds {
         quote_currency: currency.to_owned(),
-        available_quote: available_quote.ok_or(SpotCashSource("SPOT_CASH_BALANCE_MISSING"))?,
+        available_quote,
+        usd_per_quote,
         fee_currency,
         observed_at_ms,
     })
@@ -893,7 +909,8 @@ mod tests {
         )
         .unwrap();
         let balance: okx_api::BalanceSnapshot = serde_json::from_str(
-            r#"{"details":[{"ccy":"USDT","cashBal":"100","availBal":"80","liab":"0"}]}"#,
+            r#"{"details":[{"ccy":"USDT","cashBal":"100","availBal":"80","liab":"0",
+                "eq":"100","eqUsd":"101"}]}"#,
         )
         .unwrap();
         let uid = okx_api::account_uid_fingerprint("cash-user");
@@ -902,6 +919,7 @@ mod tests {
         };
         let funds = read(config.clone(), balance.clone(), &uid).unwrap();
         assert_eq!(funds.available_quote, Decimal::from(80));
+        assert_eq!(funds.usd_per_quote, Decimal::new(101, 2));
         assert_eq!(funds.fee_currency, SpotBuyFeeCurrency::Base);
         assert!(read(config.clone(), balance.clone(), "foreign").is_err());
         let mut borrowing = config.clone();
@@ -913,6 +931,9 @@ mod tests {
         let mut inconsistent = balance.clone();
         inconsistent.details[0].available_balance = "101".into();
         assert!(read(config.clone(), inconsistent, &uid).is_err());
+        let mut bad_fx = balance.clone();
+        bad_fx.details[0].equity_usd.clear();
+        assert!(read(config.clone(), bad_fx, &uid).is_err());
         let mut quote_fee = config;
         quote_fee.account.fee_type = "1".into();
         assert_eq!(

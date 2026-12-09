@@ -176,6 +176,7 @@ pub struct CashSpotBuyQuote {
     pub modeled_fee_quote: Decimal,
     pub modeled_quote_debit: Decimal,
     pub modeled_total_cost_quote: Decimal,
+    pub modeled_total_cost_usd: Decimal,
 }
 
 /// Estimate a cash limit buy using explicit budget and available balance.
@@ -275,6 +276,7 @@ pub fn cash_spot_buy_estimate(input: &CashSpotBuyInput) -> StoreResult<CashSpotB
         modeled_fee_quote: fee_quote,
         modeled_quote_debit: debit,
         modeled_total_cost_quote: cost,
+        modeled_total_cost_usd: product(cost, input.usd_per_quote)?,
     })
 }
 

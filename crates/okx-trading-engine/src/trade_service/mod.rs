@@ -738,6 +738,7 @@ enum TradeResultBody {
     Capabilities(Box<CapabilitiesReadback>),
     Preflight(Box<PreflightReadback>),
     Preview(Box<CompletedTradeReadback<PreviewOperationReadback>>),
+    CashSpotPreview(Box<CompletedTradeReadback<entry_budget::CashSpotPreview>>),
     Outcome(Box<TradeOutcome>),
 }
 
@@ -755,7 +756,9 @@ impl TradeResult {
                     || !value.executor.verified()
                     || matches!(&value.governance, DiagnosticAccess::Busy { .. })
             }
-            TradeResultBody::Preflight(_) | TradeResultBody::Preview(_) => true,
+            TradeResultBody::Preflight(_)
+            | TradeResultBody::Preview(_)
+            | TradeResultBody::CashSpotPreview(_) => true,
             TradeResultBody::Outcome(value) => value.is_partial(),
         };
         if partial {
@@ -1384,6 +1387,27 @@ impl TradeService {
                 } => {
                     let (a, c) = self.preview_authority(&r, governance).await?;
                     let preview_until = Instant::now() + Duration::from_secs(10);
+                    if entry_budget::cash_pair_address(instrument) {
+                        if *operation != TradeOperation::Open
+                            || *side != PositionSide::Long
+                            || strategy_instance != "manual"
+                        {
+                            return Err("SPOT_PREVIEW_ONLY_MANUAL_BUY_SUPPORTED".into());
+                        }
+                        let report = Box::pin(self.preview_cash_spot_buy(
+                            &r,
+                            &c,
+                            a.state.revision,
+                            instrument,
+                            sizing,
+                            order,
+                            preview_until,
+                        ))
+                        .await?;
+                        return Ok(TradeResult(TradeResultBody::CashSpotPreview(Box::new(
+                            completed_readback(report),
+                        ))));
+                    }
                     let plan = self
                         .plan(
                             &r,

@@ -732,6 +732,21 @@ impl AccountApi {
             .ok_or_else(|| OkxError::Config("OKX returned no account balance snapshot".to_owned()))
     }
 
+    /// Cash preview must not silently select one row from an ambiguous response.
+    pub async fn spot_cash_balance_wait(
+        &self,
+        max_wait: Duration,
+    ) -> Result<BalanceSnapshot, OkxError> {
+        let rows = self
+            .client
+            .private_get_wait::<BalanceSnapshot>("/api/v5/account/balance", &[], max_wait)
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Err(OkxError::Response("SPOT_BALANCE_CARDINALITY".into()));
+        };
+        Ok(row.clone())
+    }
+
     pub async fn positions(&self) -> Result<Vec<Position>, OkxError> {
         self.client
             .private_get("/api/v5/account/positions", &[])
