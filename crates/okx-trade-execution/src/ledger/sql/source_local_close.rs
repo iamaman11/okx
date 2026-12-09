@@ -155,10 +155,24 @@ impl AccountStore {
         }
         let dated_frontier = if dated {
             let state = Self::source_capture_state_sql(db, scope)?;
-            Some(super::super::captured_fills::futures_history_frontier(
-                &state,
-                venue_updated_at,
-            )?)
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+            let posted: Option<i64> = db.query_row(
+                "SELECT begin_post_at FROM intents WHERE installation_id=?1
+                 AND account_key=?2 AND intent_id=?3",
+                params![installation, account, id],
+                |r| r.get(0),
+            )?;
+            let posted = posted
+                .filter(|at| *at > 0 && *at <= venue_updated_at)
+                .ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+            Some((
+                super::super::captured_fills::futures_history_frontier(
+                    &state,
+                    venue_updated_at,
+                )?,
+                posted,
+            ))
         } else {
             None
         };
@@ -200,7 +214,7 @@ impl AccountStore {
                 if qty <= Decimal::ZERO || trade.is_empty() {
                     return Err(StoreError::Invalid("LOCAL_CLOSE_FILL_OR_BILL_UNVERIFIED"));
                 }
-                let bill = if let Some(frontier) = dated_frontier {
+                let bill = if let Some((frontier, began_post)) = dated_frontier {
                     let (installation, account) =
                         scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
                     let bound =
@@ -209,6 +223,7 @@ impl AccountStore {
                         bound.effect,
                         crate::finance::FuturesHistoricalEffect::Reduce { .. }
                     ) || bound.contracts != qty
+                        || bound.at_ms < began_post
                         || bound.at_ms > venue_updated_at
                         || currency != "USDT"
                     {

@@ -1226,7 +1226,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             )?;
             assert_eq!(changed, 1);
             let changed = tx.execute(
-                "UPDATE intents SET state='FILLED',exchange_order_id='close-order'
+                "UPDATE intents SET state='FILLED',exchange_order_id='close-order',begin_post_at=153
                  WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-close-intent'",
                 rusqlite::params![INSTALLATION, account],
             )?;
@@ -1444,7 +1444,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                 ))
             ));
             // Keep the original terminal-delivery witness's independent
-            // admission fixture unchanged: this read-only test transaction
+            // admission fixture unchanged: this rolled-back test transaction
             // is not a real local release.
             tx.rollback()?;
             Ok(proof.4)
