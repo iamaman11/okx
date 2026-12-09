@@ -37,15 +37,12 @@ impl AccountStore {
             return Err(StoreError::Invalid("ENTRY_FILL_WINDOW_INVALID"));
         }
         let cash = match scope {
-            Some(scope) => match Self::find_product_intent_sql(
-                db,
-                Some(scope),
-                "intent_id",
-                intent_id,
-            )? {
-                Some(TradeIntentReadback::CashSpot(intent)) => Some(intent),
-                _ => None,
-            },
+            Some(scope) => {
+                match Self::find_product_intent_sql(db, Some(scope), "intent_id", intent_id)? {
+                    Some(TradeIntentReadback::CashSpot(intent)) => Some(intent),
+                    _ => None,
+                }
+            }
             None => None,
         };
         let (
@@ -77,7 +74,13 @@ impl AccountStore {
                 intent.plan.purchase.quote_currency().into(),
                 intent.risk_increase,
                 "buy".into(),
-                intent.plan.purchase.estimate().gross_base.normalize().to_string(),
+                intent
+                    .plan
+                    .purchase
+                    .estimate()
+                    .gross_base
+                    .normalize()
+                    .to_string(),
                 intent.plan.purchase.limit_price().normalize().to_string(),
             )
         } else {

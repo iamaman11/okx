@@ -1057,9 +1057,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             41,
         )
         .unwrap();
-        let cost =
-            AccountStore::intent_fill_cost_evidence_sql(&tx, Some(scope), "cash-intent", 45)
-                .unwrap();
+        let cost = AccountStore::intent_fill_cost_evidence_sql(&tx, Some(scope), "cash-intent", 45)
+            .unwrap();
         assert_eq!(cost.filled_quantity, Decimal::new(1, 1));
         assert_eq!(cost.gross_notional_usdt, Decimal::from(10));
         assert_eq!(cost.conservative_fee_usdt, Decimal::new(1, 2));
