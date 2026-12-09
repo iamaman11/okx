@@ -154,6 +154,43 @@ pub(crate) fn reserve_unified_native(
     }
 }
 
+/// Real joint SQL reservation witness, with fixture-only cash observations.
+/// No production ingress or venue send authority is provided by this test API.
+#[cfg(test)]
+pub(crate) fn trial_cash_spot_reserve(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    campaign: &str,
+    input: &ReserveInput,
+    census: &VerifiedCensus,
+    receipt: &crate::CentralReceipt,
+    observation: (&crate::risk::CashSpotBuyInput, i64),
+) -> Result<bool, &'static str> {
+    use store::{ReserveDecision, RiskBookStore};
+    let decision = RiskBookStore::reserve_unified_account_transaction_with_owner(
+        tx,
+        installation,
+        campaign,
+        input,
+        census,
+        receipt,
+        || {
+            crate::AccountStore::reserve_cash_spot_sql_trial(
+                tx,
+                (installation, &receipt.account_key),
+                receipt,
+                input,
+                observation,
+            )
+        },
+    )
+    .map_err(|e| original_finance_error(&e))?;
+    match decision {
+        ReserveDecision::Held(receipt) => Ok(receipt.replayed),
+        ReserveDecision::Rejected(error) => Err(original_finance_error(&error)),
+    }
+}
+
 pub(crate) fn begin_post_unified_native(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,

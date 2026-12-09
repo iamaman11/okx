@@ -541,34 +541,33 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
 
     let (path, mut db) = database();
     AccountStore::initialize_finance_installation(&mut db, &request()).unwrap();
-    let scope = ("installation_test", "okx:real:test");
+    let account = format!("okx:real:{}", "a".repeat(64));
+    let scope = ("installation_test", account.as_str());
     db.execute_batch(
-        "INSERT INTO account_meta VALUES
+        &"INSERT INTO account_meta VALUES
          (1,'okx:real:test','installation_test',2,1,'verified-source','connect_0001','release');
          INSERT INTO strategy_definition_versions VALUES
          ('installation_test','okx:real:test','manual','1','{}','params',2);
          INSERT INTO strategy_instances VALUES
-         ('installation_test','okx:real:test','manual','manual','1','{}',1,1,'100',NULL,'params');",
+         ('installation_test','okx:real:test','manual','manual','1','{}',1,1,'100',NULL,'params');"
+            .replace("okx:real:test", &account),
     )
     .unwrap();
-    let purchase = CashSpotBuyPlan::calculate(
-        "BTC-USDT",
-        CashSpotOrderType::Fok,
-        &CashSpotBuyInput {
-            quote_budget: Decimal::from(101),
-            available_quote: Decimal::from(100),
-            limit_price: Decimal::from(100),
-            tick_size: Decimal::new(1, 1),
-            lot_size: Decimal::new(1, 2),
-            min_base: Decimal::new(1, 2),
-            max_base: Decimal::from(10),
-            max_notional_usd: Decimal::from(1000),
-            usd_per_quote: Decimal::ONE,
-            fee_rate: Decimal::new(1, 3),
-            fee_currency: SpotBuyFeeCurrency::Base,
-        },
-    )
-    .unwrap();
+    let current = CashSpotBuyInput {
+        quote_budget: Decimal::from(101),
+        available_quote: Decimal::from(100),
+        limit_price: Decimal::from(100),
+        tick_size: Decimal::new(1, 1),
+        lot_size: Decimal::new(1, 2),
+        min_base: Decimal::new(1, 2),
+        max_base: Decimal::from(10),
+        max_notional_usd: Decimal::from(1000),
+        usd_per_quote: Decimal::ONE,
+        fee_rate: Decimal::new(1, 3),
+        fee_currency: SpotBuyFeeCurrency::Base,
+    };
+    let purchase =
+        CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &current).unwrap();
     let decision = Decision {
         decision_id: "cash-decision".into(),
         instance_id: None,
@@ -710,6 +709,154 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("SPOT_RESERVE_BALANCE_SOURCE_STALE"))
         ));
         tx.execute_batch("ROLLBACK TO peer_fixture; RELEASE peer_fixture")
+            .unwrap();
+
+        // A genuine joint RiskBook + AccountStore reserve in the same
+        // SQLite writer. Both order budgets fit the campaign, but the
+        // original signed-balance fixture cannot finance both purchases.
+        tx.execute_batch("SAVEPOINT joint_cash_fixture").unwrap();
+        tx.execute_batch(
+            &"INSERT INTO account_policy(
+              installation_id,account_key,singleton,revision,paused,campaign_id,campaign_limit,campaign_loss)
+              VALUES('installation_test','okx:real:test',1,1,0,'cash-campaign','1000','0');
+              INSERT INTO risk_meta(
+              singleton,campaign_id,installation_id,policy_revision,generation,book_sequence,
+              legacy_fenced,global_limit_usdt,global_reserved_usdt,loss_limit_usd,loss_consumed_usd,
+              loss_reserved_usd,entry_limit_usd,entry_consumed_usd,entry_opening_consumed_usd,
+              entry_reserved_usd,entry_bound_breach_usd)
+              VALUES(1,'cash-campaign','installation_test',1,7,0,1,'1000','0','1000','0','0',
+              '1000','0','0','0','0');
+              INSERT INTO risk_policy_account(installation_id,campaign_id,account_key,limit_usdt,order_limit_usdt,entry_limit_usd) VALUES
+              ('installation_test','cash-campaign','okx:real:test','1000','1000','1000');
+              INSERT INTO risk_account_occupied(installation_id,campaign_id,account_key,reserved_usdt) VALUES
+              ('installation_test','cash-campaign','okx:real:test','0');
+              INSERT INTO risk_policy_strategy(installation_id,campaign_id,account_key,strategy_id,limit_usdt) VALUES
+              ('installation_test','cash-campaign','okx:real:test','manual','1000');
+              INSERT INTO risk_strategy_occupied(installation_id,campaign_id,account_key,strategy_id,reserved_usdt) VALUES
+              ('installation_test','cash-campaign','okx:real:test','manual','0');"
+                .replace("okx:real:test", &account),
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO risk_loss_source(
+             installation_id,campaign_id,account_key,cumulative_loss_usd,source_digest)
+             VALUES(?1,'cash-campaign',?2,'0',?3)",
+            params![scope.0, scope.1, "d".repeat(64)],
+        )
+        .unwrap();
+        let mut peer = intent.clone();
+        peer.intent_id = "cash-peer".into();
+        peer.idempotency_key = "cash-peer-request".into();
+        peer.request_hash = "peer-body".into();
+        peer.client_order_id = "cashpeer".into();
+        peer.plan_hash = peer.cash_plan_hash(scope.0, scope.1).unwrap();
+        let mut peer_decision = decision.clone();
+        peer_decision.decision_id = "peer-decision".into();
+        assert!(
+            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &peer_decision, &peer)
+                .unwrap()
+        );
+        use crate::risk::money::RiskAmount;
+        let amt = |raw: &str| RiskAmount::parse(raw).unwrap();
+        let census = crate::risk::VerifiedCensus {
+            complete: true,
+            generation: 7,
+            source_digest: "d".repeat(64),
+            generated_at_ms: 30,
+            read_floor_ms: 14,
+            occupied: std::collections::BTreeMap::from([(account.clone(), amt("0"))]),
+            cumulative_loss_usd: std::collections::BTreeMap::from([(account.clone(), amt("0"))]),
+        };
+        let reserve = |order: &NewIntent<CashSpotIntentPlan>| {
+            let p = &order.plan;
+            let (entry, loss) = p
+                .purchase
+                .native_usdt_reservation_amounts(
+                    p.stop_price,
+                    p.max_slippage_bps,
+                    p.effective_entry_cap_usd,
+                )
+                .unwrap();
+            let input = crate::risk::ReserveInput {
+                venue: "okx".into(),
+                uid: "a".repeat(64),
+                run_id: "cash_run_01".into(),
+                intent_id: order.intent_id.clone(),
+                strategy_id: "manual".into(),
+                instrument_id: order.instrument_id.clone(),
+                plan_sha256: order.plan_hash.clone(),
+                entry_proof_digest: "b".repeat(64),
+                conversion_digest: "c".repeat(64),
+                conversion_observed_at_ms: 14,
+                conversion_rate: amt("1"),
+                native_incarnation: "f".repeat(32),
+                proposal: crate::risk::model::RiskProposal {
+                    loss_usdt: loss.usdt.amount().clone(),
+                    loss_usd: loss.usd.amount().clone(),
+                    entry_upper_usd: entry.amount().clone(),
+                },
+                policy_revision: 1,
+                now_ms: 30,
+            };
+            let receipt = crate::CentralReceipt {
+                reservation_key: input.reservation_key(),
+                account_key: account.clone(),
+                installation_id: scope.0.into(),
+                instance_id: None,
+                intent_id: order.intent_id.clone(),
+                plan_hash: order.plan_hash.clone(),
+                policy_revision: 1,
+                receipt_hash: "e".repeat(64),
+                requested_loss_usd: loss.usd.checked_canonical().unwrap().parse().unwrap(),
+                conversion_digest: input.conversion_digest.clone(),
+            };
+            crate::risk::trial_cash_spot_reserve(
+                &tx,
+                scope.0,
+                "cash-campaign",
+                &input,
+                &census,
+                &receipt,
+                (&current, 14),
+            )
+        };
+        assert_eq!(reserve(&intent), Ok(false));
+        assert_eq!(reserve(&intent), Ok(true));
+        assert_eq!(reserve(&peer), Err("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"));
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_entries", [], |r| r.get(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT state FROM intents WHERE intent_id='cash-peer'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "PREPARED"
+        );
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT entry_reserved_usd FROM risk_meta WHERE campaign_id='cash-campaign'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            intent
+                .plan
+                .purchase
+                .modeled_total_cost_usd()
+                .normalize()
+                .to_string()
+        );
+        tx.execute_batch("ROLLBACK TO joint_cash_fixture; RELEASE joint_cash_fixture")
             .unwrap();
         tx.commit().unwrap();
     }

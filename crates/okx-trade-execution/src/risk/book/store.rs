@@ -797,6 +797,33 @@ impl RiskBookStore {
         census: &VerifiedCensus,
         receipt: &crate::CentralReceipt,
     ) -> Result<ReserveDecision> {
+        Self::reserve_unified_account_transaction_with_owner(
+            tx,
+            installation,
+            campaign,
+            input,
+            census,
+            receipt,
+            || {
+                crate::AccountStore::reserve_sql_transaction(
+                    tx,
+                    Some((installation, &receipt.account_key)),
+                    receipt,
+                    input.now_ms,
+                )
+            },
+        )
+    }
+
+    pub(super) fn reserve_unified_account_transaction_with_owner(
+        tx: &rusqlite::Transaction<'_>,
+        installation: &str,
+        campaign: &str,
+        input: &ReserveInput,
+        census: &VerifiedCensus,
+        receipt: &crate::CentralReceipt,
+        reserve_account: impl FnOnce() -> crate::StoreResult<()>,
+    ) -> Result<ReserveDecision> {
         if installation.is_empty() || campaign.is_empty() {
             return Err(RiskStoreError::Invalid("UNIFIED_RESERVE_SCOPE_INVALID"));
         }
@@ -868,13 +895,7 @@ impl RiskBookStore {
                 Self::reserve_sql_transaction(tx, Some((installation, campaign)), input, census)?;
             if let ReserveDecision::Held(_) = &decision {
                 // The SAME original AccountStore reserve state/plan/receipt rules.
-                crate::account_store::AccountStore::reserve_sql_transaction(
-                    tx,
-                    Some((installation, &receipt.account_key)),
-                    receipt,
-                    input.now_ms,
-                )
-                .map_err(|error| match error {
+                reserve_account().map_err(|error| match error {
                     crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
                     crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
                     crate::StoreError::Io(error) => RiskStoreError::Io(error),

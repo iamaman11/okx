@@ -160,9 +160,8 @@ impl AccountStore {
             total = total.checked_add(&debit).map_err(|_| range())?;
             count += 1;
         }
-        let pending_quote_debit =
-            Decimal::from_str_exact(&total.canonical().map_err(|_| range())?)
-                .map_err(|_| range())?;
+        let pending_quote_debit = Decimal::from_str_exact(&total.canonical().map_err(|_| range())?)
+            .map_err(|_| range())?;
         Ok(CashSpotPeerDebits {
             quote_currency: quote_currency.to_owned(),
             pending_quote_debit,
@@ -329,6 +328,78 @@ impl AccountStore {
         Self::cash_spot_plan_sql(tx, scope, &saved)?
             .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
         Ok(inserted)
+    }
+
+    /// Exercise the actual product-specific account check inside the
+    /// original joint reserve savepoint. Fixture inputs cannot reach the
+    /// shipping dispatcher: authenticated ingress is not complete.
+    #[cfg(test)]
+    pub(crate) fn reserve_cash_spot_sql_trial(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        receipt: &CentralReceipt,
+        input: &crate::risk::ReserveInput,
+        observation: (&crate::risk::CashSpotBuyInput, i64),
+    ) -> StoreResult<()> {
+        use crate::risk::money::RiskAmount;
+        let (current, balance_at) = observation;
+        Self::reserve_sql_transaction_with_owner(tx, Some(scope), receipt, input.now_ms, || {
+            let header =
+                Self::find_intent_header_sql(tx, Some(scope), "intent_id", &input.intent_id)?
+                    .ok_or(StoreError::Invalid("SPOT_RESERVE_INTENT_MISSING"))?;
+            let plan = Self::cash_spot_plan_sql(tx, scope, &header)?
+                .ok_or(StoreError::Invalid("SPOT_RESERVE_PLAN_REQUIRED"))?;
+            if !matches!(header.state, IntentState::Prepared | IntentState::Reserved)
+                || header.deadline <= input.now_ms
+                || header.plan_hash != input.plan_sha256
+                || header.instrument_id != input.instrument_id
+                || plan.strategy_instance != input.strategy_id
+                || input.conversion_observed_at_ms != balance_at
+                || balance_at < plan.sources.funds_received_at_ms
+            {
+                return Err(StoreError::Invalid("SPOT_RESERVE_INTENT_SOURCE_MISMATCH"));
+            }
+            if input.now_ms < plan.sources.observed_at_ms
+                || input.now_ms - plan.sources.reference_received_at_ms > 5_000
+                || input.now_ms - plan.sources.fee_received_at_ms > 5_000
+                || input.now_ms - plan.sources.fee_exchange_at_ms > 5_000
+                || input.now_ms - plan.sources.quote_received_at_ms > 2_000
+                || input.now_ms - plan.sources.quote_exchange_at_ms > 2_000
+            {
+                return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
+            }
+            let peers = Self::cash_spot_peer_debits_sql(
+                tx,
+                scope,
+                plan.purchase.quote_currency(),
+                balance_at,
+                input.now_ms,
+                Some(&header.intent_id),
+            )?;
+            let estimate = plan.purchase.reservation_estimate(
+                current,
+                peers.pending_quote_debit,
+                plan.stop_price,
+                plan.max_slippage_bps,
+                plan.effective_entry_cap_usd,
+            )?;
+            let (entry, loss) = plan.purchase.native_usdt_reservation_amounts(
+                plan.stop_price,
+                plan.max_slippage_bps,
+                plan.effective_entry_cap_usd,
+            )?;
+            let rate = RiskAmount::parse(&current.usd_per_quote.normalize().to_string())
+                .map_err(|_| StoreError::Invalid("SPOT_RESERVE_VALUATION_CHANGED"))?;
+            if estimate.planned_loss_usd != plan.planned_loss_usd
+                || input.conversion_rate != rate
+                || &input.proposal.entry_upper_usd != entry.amount()
+                || &input.proposal.loss_usd != loss.usd.amount()
+                || &input.proposal.loss_usdt != loss.usdt.amount()
+            {
+                return Err(StoreError::Invalid("SPOT_RESERVE_PROPOSAL_MISMATCH"));
+            }
+            Ok(plan.strategy_instance)
+        })
     }
 
     #[cfg(test)]

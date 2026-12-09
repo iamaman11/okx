@@ -36,4 +36,4 @@ pub(crate) use book::{
 pub use book::{NativeOpeningAccount, NativeOpeningSource};
 
 #[cfg(test)]
-pub(crate) use book::test_stage_scoped_begin_post;
+pub(crate) use book::{test_stage_scoped_begin_post, trial_cash_spot_reserve};

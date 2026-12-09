@@ -1715,6 +1715,20 @@ impl AccountStore {
         receipt: &CentralReceipt,
         now: i64,
     ) -> StoreResult<()> {
+        Self::reserve_sql_transaction_with_owner(tx, scope, receipt, now, || {
+            Ok(Self::plan_sql(tx, scope, &receipt.intent_id)?.strategy_instance)
+        })
+    }
+
+    /// The one original receipt/state transition; the product-specific
+    /// checker supplies the verified owner inside the caller's transaction.
+    pub(super) fn reserve_sql_transaction_with_owner(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        receipt: &CentralReceipt,
+        now: i64,
+        verify_plan_owner: impl FnOnce() -> StoreResult<String>,
+    ) -> StoreResult<()> {
         use rusqlite::{params_from_iter, types::Value};
         if let Some((installation, account)) = scope
             && (installation.is_empty()
@@ -1746,7 +1760,7 @@ impl AccountStore {
         let (state, plan_hash, policy_revision) =
             original.ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let state = IntentState::parse(&state)?;
-        let plan = Self::plan_sql(tx, scope, &receipt.intent_id)?;
+        let strategy_instance = verify_plan_owner()?;
         if receipt.plan_hash != plan_hash
             || receipt.policy_revision != policy_revision
             || receipt.receipt_hash.is_empty()
@@ -1791,7 +1805,7 @@ impl AccountStore {
             .optional()?
             .flatten();
         if owner != receipt.instance_id
-            || !strategy_owner_matches_plan(owner.as_deref(), &plan.strategy_instance)
+            || !strategy_owner_matches_plan(owner.as_deref(), &strategy_instance)
         {
             return Err(StoreError::Invalid("CENTRAL_INSTANCE_MISMATCH"));
         }
