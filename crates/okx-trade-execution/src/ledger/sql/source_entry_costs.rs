@@ -848,7 +848,10 @@ impl AccountStore {
                     || proof.bill_order_id.as_deref() != Some(fill.exchange_order_id.as_str())
                     || proof.bill_instrument_id.as_deref() != Some(intent_instrument.as_str())
                     || bill_trade.as_deref() != Some(trade_id.as_str())
-                    || !proof.bill_kind.as_deref().is_some_and(|kind| kind.starts_with("2:"))
+                    || !proof
+                        .bill_kind
+                        .as_deref()
+                        .is_some_and(|kind| kind.starts_with("2:"))
                 {
                     return Err(StoreError::Invalid("SPOT_ENTRY_BILL_SOURCE_MISMATCH"));
                 }
