@@ -310,6 +310,88 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(recovered.reserved_loss_usd, spec.risk);
     assert_eq!(recovered.consumed_entry_usd, "0");
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 5);
+    if spec.expiry.is_some() {
+        // Only the new product needs this additional source-bound witness.
+        use super::filled_fixture::{
+            capture, history_for_instrument, order_for_instrument, protection_for_instrument,
+            snapshot_for_instrument,
+        };
+        let account = fixture._account.clone();
+        let _capture = account.recorded_capture_gate.write().await;
+        *fixture.market_boundary.market.lock().unwrap() = None;
+        let opened_at = jiff::Timestamp::now().as_millisecond();
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        history_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            Some((
+                "native-second-spec-open-001",
+                "native-dated-open-fill",
+                "buy",
+                opened_at,
+            )),
+        );
+        capture(&fixture).await;
+        let lots = fixture
+            .owner
+            .active_lots(
+                fixture.config.account_key.wire(),
+                spec.instrument.into(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lots.len(), 1);
+        assert_eq!(lots[0].intent_id.as_deref(), Some(intent.intent_id.as_str()));
+        assert_eq!(lots[0].remaining_qty, Decimal::new(1, 1));
+        assert_eq!(lots[0].cost, decimal(spec.ask));
+        let stop_client = format!("s{}", &intent.client_order_id[..31]);
+        order_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            "native-second-spec-open-001",
+            "buy",
+            opened_at,
+        );
+        protection_for_instrument(&fixture.feed, spec.instrument, &stop_client);
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        history_for_instrument(&fixture.feed, spec.instrument, None);
+        let filled = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: intent.intent_id.clone(),
+                },
+                None,
+            )
+            .await
+            .expect("dated fill and independently observed protection");
+        assert_eq!(filled["data"]["intent"]["state"], "FILLED", "{filled}");
+        assert_eq!(
+            filled["data"]["entry_fill_evidence"]["state"],
+            "verified_native_fill_and_bill_fee_sources",
+            "{filled}"
+        );
+        assert_eq!(
+            filled["data"]["incremental_entry_settlement"]["state"],
+            "verified_or_no_change",
+            "{filled}"
+        );
+        assert_eq!(
+            filled["data"]["central_release"]["reason_code"],
+            "INTENT_EXPOSURE_REMAINS",
+            "{filled}"
+        );
+        let spent = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(spent.consumed_entry_usd, spec.total);
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    }
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_public_clock(), 0);

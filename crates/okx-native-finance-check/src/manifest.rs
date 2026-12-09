@@ -110,6 +110,18 @@ const SECOND_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_second_instrument_spec_precision_and_permission",
 };
+const DATED_SPEC_PUBLIC: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+};
+const DATED_CLOSE_AFTER_RESET: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_owned_entry_fee_uses_existing_financial_receipt",
+};
+const DATED_DELIVERY: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_sequence_commits_daily_resets_then_delivery_exactly_once",
+};
 const ACCOUNT_SOURCE_SCOPE: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_account_source_scope_tests::risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_and_deduplicated",
@@ -516,12 +528,17 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB02.independent_cumulative_settlement_goldens",
-        witnesses: &[SETTLEMENT_GOLDEN, SETTLEMENT_INVALID],
+        witnesses: &[
+            SETTLEMENT_GOLDEN,
+            SETTLEMENT_INVALID,
+            DATED_CLOSE_AFTER_RESET,
+            DATED_DELIVERY,
+        ],
         missing: None,
     },
     Contract {
         id: "RB02.second_instrument_public_spec_permission_and_precision",
-        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC],
+        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC, DATED_SPEC_PUBLIC],
         missing: None,
     },
     Contract {

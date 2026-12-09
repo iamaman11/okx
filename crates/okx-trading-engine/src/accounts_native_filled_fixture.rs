@@ -448,6 +448,18 @@ pub(super) fn get(
 /// One independently timestamped balance and position snapshot. Repetition is
 /// explicit at the caller: each item names a real production assessment.
 pub(crate) fn snapshot(feed: &RecordedAccountHttp, equity: &str, quantity: &str) {
+    snapshot_for_instrument(feed, INSTRUMENT, equity, quantity);
+}
+
+pub(super) fn snapshot_for_instrument(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    equity: &str,
+    quantity: &str,
+) {
+    let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .fill_partition();
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     get(
         feed,
@@ -462,7 +474,7 @@ pub(crate) fn snapshot(feed: &RecordedAccountHttp, equity: &str, quantity: &str)
         json!([])
     } else {
         json!([{
-        "instType":"SWAP","instId":INSTRUMENT,"posSide":"long","pos":quantity,
+        "instType":product,"instId":instrument,"posSide":"long","pos":quantity,
         "mgnMode":"cross","avgPx":"1000","markPx":"1000","uTime":at}])
     };
     get(
@@ -478,7 +490,23 @@ pub(crate) fn snapshot(feed: &RecordedAccountHttp, equity: &str, quantity: &str)
 /// one independently signed bill page. Later turns may be empty incremental
 /// windows; immutable prior fills and bills remain in the original SQL owner.
 pub(crate) fn history(feed: &RecordedAccountHttp, execution: Option<(&str, &str, &str, i64)>) {
-    history_amount(feed, execution, "0.1", "-0.0005");
+    history_for_instrument(feed, INSTRUMENT, execution);
+}
+
+pub(super) fn history_for_instrument(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+) {
+    history_amount_sources(
+        feed,
+        execution,
+        "0.1",
+        "-0.0005",
+        true,
+        "__REQUEST_CL_ORD_ID__",
+        instrument,
+    );
 }
 
 pub(super) fn history_amount(
@@ -487,7 +515,15 @@ pub(super) fn history_amount(
     size: &str,
     fee: &str,
 ) {
-    history_amount_sources(feed, execution, size, fee, true, "__REQUEST_CL_ORD_ID__");
+    history_amount_sources(
+        feed,
+        execution,
+        size,
+        fee,
+        true,
+        "__REQUEST_CL_ORD_ID__",
+        INSTRUMENT,
+    );
 }
 
 /// A real fill page whose independent fee bill has not arrived yet.
@@ -504,6 +540,7 @@ pub(super) fn history_unbilled_amount(
         fee,
         false,
         "__REQUEST_CL_ORD_ID__",
+        INSTRUMENT,
     );
 }
 
@@ -516,7 +553,7 @@ pub(super) fn history_amount_for_client(
     fee: &str,
     client: &str,
 ) {
-    history_amount_sources(feed, Some(execution), size, fee, true, client);
+    history_amount_sources(feed, Some(execution), size, fee, true, client, INSTRUMENT);
 }
 
 fn history_amount_sources(
@@ -526,18 +563,22 @@ fn history_amount_sources(
     fee: &str,
     bill_available: bool,
     client: &str,
+    instrument: &str,
 ) {
-    let (fills, bills) = match execution {
+    let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .fill_partition();
+    let (fills, mut bills) = match execution {
         Some((order, event, side, at)) => {
             let subtype = if side == "buy" { "3" } else { "5" };
             (
-                json!([{"instType":"SWAP","instId":INSTRUMENT,
+                json!([{"instType":product,"instId":instrument,
                 "tradeId":format!("{event}-trade"),"ordId":order,"clOrdId":client,
                 "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":"long",
                 "fillPx":"1000","fillSz":size,"fillPnl":"0","fee":fee,"feeCcy":"USDT",
                 "ts":at.to_string(),"fillTime":at.to_string()}]),
                 if bill_available {
-                    json!([{"billId":format!("{event}-bill"),"instType":"SWAP","instId":INSTRUMENT,
+                    json!([{"billId":format!("{event}-bill"),"instType":product,"instId":instrument,
                 "ordId":order,"tradeId":format!("{event}-trade"),"clOrdId":client,
                 "ccy":"USDT","type":"2","subType":subtype,"balChg":fee,
                 "fee":fee,"pnl":"0","ts":at.to_string()}])
@@ -548,13 +589,18 @@ fn history_amount_sources(
         }
         None => (json!([]), json!([])),
     };
+    if product == "FUTURES" && let Some(row) = bills.get_mut(0) {
+        row["mgnMode"] = json!("cross");
+        row["sz"] = json!(size);
+        row["px"] = json!("1000");
+    }
     for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
         get(
             feed,
             "fixture-executor-a",
             "/api/v5/trade/fills-history",
             vec![("instType", partition)],
-            if partition == "SWAP" {
+            if partition == product {
                 fills.clone()
             } else {
                 json!([])
@@ -571,7 +617,17 @@ fn history_amount_sources(
 }
 
 pub(crate) fn order(feed: &RecordedAccountHttp, id: &str, side: &str, at: i64) {
-    order_cumulative(feed, id, side, at, "filled", "0.1");
+    order_for_instrument(feed, INSTRUMENT, id, side, at);
+}
+
+pub(super) fn order_for_instrument(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    id: &str,
+    side: &str,
+    at: i64,
+) {
+    order_cumulative_for_instrument(feed, instrument, id, side, at, "filled", "0.1");
 }
 
 pub(super) fn order_cumulative(
@@ -582,13 +638,25 @@ pub(super) fn order_cumulative(
     state: &str,
     cumulative_size: &str,
 ) {
+    order_cumulative_for_instrument(feed, INSTRUMENT, id, side, at, state, cumulative_size);
+}
+
+fn order_cumulative_for_instrument(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    id: &str,
+    side: &str,
+    at: i64,
+    state: &str,
+    cumulative_size: &str,
+) {
     get(
         feed,
         "fixture-executor-a",
         "/api/v5/trade/order",
-        vec![("instId", INSTRUMENT)],
+        vec![("instId", instrument)],
         json!([{
-        "instId":INSTRUMENT,"ordId":id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":side,
+        "instId":instrument,"ordId":id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":side,
         "posSide":"long","tdMode":"cross","ordType":if side == "buy" {"limit"} else {"ioc"},
         "px":if side == "buy" {"1000"} else {"999"},"sz":"0.1","accFillSz":cumulative_size,
         "avgPx":"1000","state":state,"cTime":at.to_string(),"uTime":at.to_string()}]),
@@ -596,13 +664,17 @@ pub(super) fn order_cumulative(
 }
 
 pub(crate) fn protection(feed: &RecordedAccountHttp, client: &str) {
+    protection_for_instrument(feed, INSTRUMENT, client);
+}
+
+pub(super) fn protection_for_instrument(feed: &RecordedAccountHttp, instrument: &str, client: &str) {
     get(
         feed,
         "fixture-executor-a",
         "/api/v5/trade/order-algo",
         vec![("algoClOrdId", client)],
         json!([{
-        "instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":client,"state":"live","sz":"0.1",
+        "instId":instrument,"algoId":STOP,"algoClOrdId":client,"state":"live","sz":"0.1",
         "side":"sell","posSide":"long","tdMode":"cross","ordType":"conditional",
         "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]),
     );
