@@ -1002,8 +1002,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
              UPDATE risk_receipts SET state='POSTED' WHERE intent_id='cash-intent';",
         )
         .unwrap();
-        let page =
-            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture).unwrap();
+        let page = AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture).unwrap();
         assert_eq!(page.fills[0].intent_id.as_deref(), Some("cash-intent"));
         AccountStore::record_source_fills_sql(&tx, Some(scope), &page.fills).unwrap();
         AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &capture, 45).unwrap();

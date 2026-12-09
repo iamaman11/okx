@@ -99,7 +99,10 @@ impl AccountStore {
             || fill.qty > plan.estimate().gross_base
             || fill.price <= Decimal::ZERO
             || fill.price > plan.limit_price()
-            || fill.intent_id.as_ref().is_some_and(|id| id != &intent.intent_id)
+            || fill
+                .intent_id
+                .as_ref()
+                .is_some_and(|id| id != &intent.intent_id)
             || intent
                 .exchange_order_id
                 .as_ref()
