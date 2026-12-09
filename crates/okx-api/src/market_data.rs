@@ -367,6 +367,26 @@ impl MarketDataApi {
         )
     }
 
+    /// Capture the exact single-instrument public ticker with its original receipt.
+    pub async fn ticker_captured(
+        &self,
+        instrument_type: InstrumentType,
+        instrument_id: &str,
+    ) -> Result<CapturedPublicRows<PublicTicker>, OkxError> {
+        if instrument_id.trim().is_empty() {
+            return Err(OkxError::Response("PUBLIC_TICKER_ADDRESS_MISMATCH".into()));
+        }
+        let captured = self
+            .client
+            .public_get_captured(
+                "/api/v5/market/ticker",
+                &[("instId", instrument_id.to_owned())],
+            )
+            .await?;
+        verify_ticker_address(&captured.rows, instrument_type, instrument_id)?;
+        Ok(captured)
+    }
+
     pub async fn tickers(
         &self,
         instrument_type: InstrumentType,
@@ -656,8 +676,41 @@ fn one<T>(mut rows: Vec<T>, label: &'static str) -> Result<T, OkxError> {
     Ok(rows.remove(0))
 }
 
+fn verify_ticker_address(
+    rows: &[PublicTicker],
+    instrument_type: InstrumentType,
+    instrument_id: &str,
+) -> Result<(), OkxError> {
+    let [row] = rows else {
+        return Err(OkxError::Response("PUBLIC_TICKER_CARDINALITY".into()));
+    };
+    if row.instrument_type != instrument_type.to_string()
+        || row.instrument_id != instrument_id
+        || instrument_id.trim().is_empty()
+    {
+        return Err(OkxError::Response("PUBLIC_TICKER_ADDRESS_MISMATCH".into()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn captured_spot_ticker_requires_exact_single_pair_and_partition() {
+        let row: super::PublicTicker =
+            serde_json::from_str(r#"{"instType":"SPOT","instId":"BTC-USDT"}"#).unwrap();
+        let verify = |rows: &[super::PublicTicker], pair: &str| {
+            super::verify_ticker_address(rows, super::InstrumentType::Spot, pair)
+        };
+        assert!(verify(std::slice::from_ref(&row), "BTC-USDT").is_ok());
+        assert!(verify(std::slice::from_ref(&row), "ETH-USDT").is_err());
+        assert!(verify(&[], "BTC-USDT").is_err());
+        assert!(verify(&[row.clone(), row.clone()], "BTC-USDT").is_err());
+        let mut wrong = row;
+        wrong.instrument_type = "SWAP".into();
+        assert!(verify(&[wrong], "BTC-USDT").is_err());
+    }
+
     use super::*;
 
     #[test]

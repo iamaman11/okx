@@ -628,7 +628,10 @@ mod tests {
         missing.base_currency.clear();
         assert!(matches!(
             instrument_spec_from_public(missing),
-            Err(ReferenceError::MissingRequiredField { field: "baseCcy", .. })
+            Err(ReferenceError::MissingRequiredField {
+                field: "baseCcy",
+                ..
+            })
         ));
         let mut derivative = row;
         derivative.contract_value = "1".into();
