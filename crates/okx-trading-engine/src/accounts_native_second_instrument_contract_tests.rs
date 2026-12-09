@@ -265,6 +265,50 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(reserved.reserved_loss_usd, spec.risk);
     assert_eq!(reserved.consumed_entry_usd, "0");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    // The original Create reached the venue, but its response was lost.
+    // Retry the same public request, then read the same intent by reference.
+    // Neither operation may create a second order or reserve new money.
+    for _ in 0..2 {
+        let at = jiff::Timestamp::now().as_millisecond().to_string();
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![("instId".into(), spec.instrument.into())],
+            raw_response: envelope(json!([{"instId":spec.instrument,
+                "ordId":"native-second-spec-open-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
+                "tdMode":"cross","ordType":"limit","px":spec.ask,"sz":"0.1",
+                "accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at}])),
+        });
+    }
+    let replay = fixture
+        .trade
+        .trade(&fixture.config.alias, &positive, Some(&fixture.authority))
+        .await
+        .expect("same-key Execute must recover the original order");
+    assert_eq!(replay["data"]["intent"]["intent_id"], intent.intent_id);
+    let status = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: intent.intent_id.clone(),
+            },
+            None,
+        )
+        .await
+        .expect("Status must observe the original recovered order");
+    assert_eq!(status["data"]["intent"]["intent_id"], intent.intent_id);
+    assert_eq!(status["data"]["intent"]["state"], "OPEN");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    let recovered = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(recovered.reserved_entry_usd, spec.total);
+    assert_eq!(recovered.reserved_loss_usd, spec.risk);
+    assert_eq!(recovered.consumed_entry_usd, "0");
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 5);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
