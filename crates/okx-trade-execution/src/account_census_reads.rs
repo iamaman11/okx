@@ -1,6 +1,6 @@
 //! One coherent account census snapshot. Observations do not grant a send or release.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub struct AccountCensusRequest {
