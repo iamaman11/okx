@@ -62,16 +62,17 @@ pub(super) fn require_command_permission(
         | RecoverPosting { account, .. }
         | RecordOutcome { account, .. } => require_source_account(tx, installation, Some(account)),
         RecoverInstallation { .. } => require_source_account(tx, installation, None),
+        PrepareCashSpot { .. } | ReserveCashSpot { .. } => {
+            Err(StoreError::Invalid("SPOT_TYPED_ADMISSION_REQUIRED"))
+        }
         InstallReportedOpening { .. }
         | Prepare { .. }
-        | PrepareCashSpot { .. }
         | AssignBoundCapital { .. }
         | AssignCapital { .. }
         | CommitStrategyNav { .. } => {
             super::finance_authority::require_preparation_authority(tx, installation)
         }
         ReserveNative { .. }
-        | ReserveCashSpot { .. }
         | ApplyPolicy { .. }
         | BeginPost { .. }
         | SettleBoundEntry { .. }

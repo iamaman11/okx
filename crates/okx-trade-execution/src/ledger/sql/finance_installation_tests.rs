@@ -957,6 +957,72 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .normalize()
                 .to_string()
         );
+        // Recorded zero-fill cancellation: the same reserved plan and
+        // original terminal settlement, with no economic event to charge.
+        tx.execute_batch(
+            "SAVEPOINT cash_zero_fill;
+             UPDATE intents SET state='POSTING',begin_post_at=35
+             WHERE intent_id='cash-intent';
+             UPDATE risk_receipts SET state='POSTED' WHERE intent_id='cash-intent';",
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE risk_entries SET state='POSTED',post_authorized_at_ms=35,
+             post_sequence=book_sequence+1,post_proof_digest=?1,post_source_digest=?2
+             WHERE intent_id='cash-intent'",
+            params!["a".repeat(64), "b".repeat(64)],
+        )
+        .unwrap();
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            IntentState::Cancelled,
+            Some("zero-cash-order"),
+            "recorded-zero-cash-cancel",
+            42,
+        )
+        .unwrap();
+        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
+            AccountStore::upsert_source_cursor_sql(
+                &tx,
+                Some(scope),
+                &crate::SourceCursor {
+                    source: source.into(),
+                    stream_partition: partition.into(),
+                    cursor: String::new(),
+                    watermark: 45,
+                    generation: 1,
+                    coverage_gaps: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        let zero = AccountStore::bind_terminal_entry_settlement_sql(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            42,
+            Decimal::ZERO,
+            45,
+        )
+        .unwrap();
+        assert_eq!(zero.cumulative_entry_usd, Decimal::ZERO);
+        assert_eq!(
+            zero,
+            AccountStore::bind_terminal_entry_settlement_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                42,
+                Decimal::ZERO,
+                45,
+            )
+            .unwrap()
+        );
+        tx.execute_batch("ROLLBACK TO cash_zero_fill; RELEASE cash_zero_fill")
+            .unwrap();
+
         // Isolated recorded-source fixture: no actual send capability.
         // Before POST the same signed execution must not attach to this plan.
         tx.execute_batch("SAVEPOINT cash_recorded_fill").unwrap();

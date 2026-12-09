@@ -209,6 +209,50 @@ impl AccountStore {
         }
         Ok(db.query_row("SELECT cursor,watermark,generation,coverage_gaps FROM source_cursors WHERE source=?1 AND stream_partition=?2",params![source,partition],|r|Ok(SourceCursor{source:source.into(),stream_partition:partition.into(),cursor:r.get(0)?,watermark:r.get(1)?,generation:r.get(2)?,coverage_gaps:r.get(3)?})).optional()?)
     }
+    // One durable native reservation witness for both zero-fill and
+    // cumulative cash settlement. No synthetic contract admission.
+    fn cash_entry_settlement_source_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        id: &str,
+        plan: &CashSpotIntentPlan,
+    ) -> StoreResult<(i64, String, Decimal)> {
+        let (installation, account) =
+            scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+        let (held_at, proof, upper, loss): (i64, String, String, String) = db
+            .query_row(
+                "SELECT e.held_at_ms,e.entry_proof_digest,e.entry_upper_usd,e.loss_usd
+                         FROM risk_entries e JOIN risk_receipts r
+                          ON r.installation_id=e.installation_id AND r.account_key=e.account_key
+                          AND r.intent_id=e.intent_id AND r.reservation_key=e.reservation_key
+                         JOIN intents i ON i.installation_id=e.installation_id
+                          AND i.account_key=e.account_key AND i.intent_id=e.intent_id
+                         WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
+                          AND e.plan_sha256=i.plan_hash AND r.plan_hash=i.plan_hash
+                          AND e.policy_revision=i.policy_revision
+                          AND r.policy_revision=i.policy_revision
+                          AND e.state IN ('POSTED','UNKNOWN','OPEN','RELEASED')
+                          AND e.post_authorized_at_ms=i.begin_post_at
+                          AND e.post_authorized_at_ms>=e.held_at_ms
+                          AND e.post_sequence>e.book_sequence
+                          AND length(e.post_proof_digest)=64",
+                params![installation, account, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"))?;
+        if held_at < plan.sources.observed_at_ms
+            || plan.purchase.quote_currency() != "USDT"
+            || decimal(upper)? != plan.purchase.modeled_total_cost_usd()
+            || decimal(loss)? != plan.planned_loss_usd
+            || proof.len() != 64
+            || !proof.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"));
+        }
+        Ok((held_at, proof, plan.purchase.usd_per_quote()))
+    }
+
     pub(crate) fn bind_zero_fill_terminal_entry_settlement_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
@@ -218,26 +262,50 @@ impl AccountStore {
     ) -> StoreResult<EntrySettlementEvidence> {
         let db: &Connection = tx;
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
-        let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
+        let intent = Self::find_product_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("ZERO_ENTRY_INTENT_MISSING"))?;
-        let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
-            .ok_or(StoreError::Invalid("ZERO_ENTRY_VENUE_TERMINAL_UNVERIFIED"))?;
-        let partition = contract.fill_partition();
-        if intent.state != IntentState::Cancelled
-            || !intent.risk_increase
-            || (contract.is_dated() && scope.is_none())
-            || intent.plan.inverse
-            || intent.plan.settlement_currency != "USDT"
-            || intent.plan.contract_value <= Decimal::ZERO
-            || intent.plan.operation != "open"
+        let (state, risk_increase, plan_hash, venue_id, partition, dated, cash) = match intent {
+            TradeIntentReadback::Contract(intent) => {
+                let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+                    .ok_or(StoreError::Invalid("ZERO_ENTRY_VENUE_TERMINAL_UNVERIFIED"))?;
+                if (contract.is_dated() && scope.is_none())
+                    || intent.plan.inverse
+                    || intent.plan.settlement_currency != "USDT"
+                    || intent.plan.contract_value <= Decimal::ZERO
+                    || intent.plan.operation != "open"
+                {
+                    return Err(StoreError::Invalid("ZERO_ENTRY_VENUE_TERMINAL_UNVERIFIED"));
+                }
+                (
+                    intent.state,
+                    intent.risk_increase,
+                    intent.plan_hash,
+                    intent.exchange_order_id,
+                    contract.fill_partition(),
+                    contract.is_dated(),
+                    None,
+                )
+            }
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.risk_increase,
+                intent.plan_hash,
+                intent.exchange_order_id,
+                "SPOT",
+                false,
+                Some(intent.plan),
+            ),
+        };
+        if state != IntentState::Cancelled
+            || !risk_increase
             || venue_updated_at <= 0
             || covered_through < venue_updated_at
         {
             return Err(StoreError::Invalid("ZERO_ENTRY_VENUE_TERMINAL_UNVERIFIED"));
         }
-        let venue_id = intent
-            .exchange_order_id
+        let venue_id = venue_id
             .as_deref()
+            .filter(|id| !id.is_empty())
             .ok_or(StoreError::Invalid("ZERO_ENTRY_ORDER_ID_MISSING"))?;
         let post: Option<i64> = db.query_row(
             match scope {
@@ -247,15 +315,26 @@ impl AccountStore {
             rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
             |r| r.get(0),
         )?;
-        let admission = Self::entry_admission_sql(db, scope, id)?
-            .ok_or(StoreError::Invalid("ZERO_ENTRY_ADMISSION_MISSING"))?;
+        let (observed_at, entry_proof_digest, other_costs) = if let Some(plan) = &cash {
+            let (at, proof, _) = Self::cash_entry_settlement_source_sql(db, scope, id, plan)?;
+            (at, proof, Decimal::ZERO)
+        } else {
+            let admission = Self::entry_admission_sql(db, scope, id)?
+                .ok_or(StoreError::Invalid("ZERO_ENTRY_ADMISSION_MISSING"))?;
+            if admission.plan_hash != plan_hash || admission.account_key != meta.account_key {
+                return Err(StoreError::Invalid("ZERO_ENTRY_CAUSAL_PROOF_INVALID"));
+            }
+            (
+                admission.observed_at,
+                admission.entry_proof_digest,
+                admission.other_entry_costs_upper_usd,
+            )
+        };
         let central = Self::reservation_receipt_sql(db, scope, id, CentralReceiptView::Retained)?
             .ok_or(StoreError::Invalid("ZERO_ENTRY_RESERVATION_MISSING"))?;
-        if post.is_none_or(|t| t <= 0 || t < admission.observed_at || venue_updated_at < t)
-            || admission.other_entry_costs_upper_usd != Decimal::ZERO
-            || admission.plan_hash != intent.plan_hash
-            || admission.account_key != meta.account_key
-            || central.plan_hash != intent.plan_hash
+        if post.is_none_or(|t| t <= 0 || t < observed_at || venue_updated_at < t)
+            || other_costs != Decimal::ZERO
+            || central.plan_hash != plan_hash
             || central.account_key != meta.account_key
         {
             return Err(StoreError::Invalid("ZERO_ENTRY_CAUSAL_PROOF_INVALID"));
@@ -286,7 +365,7 @@ impl AccountStore {
                 return Err(StoreError::Invalid("ZERO_ENTRY_COVERAGE_UNPROVEN"));
             }
         }
-        if contract.is_dated() {
+        if dated {
             let state = Self::source_capture_state_sql(db, scope)?;
             super::super::captured_fills::futures_history_frontier(&state, proof_through)?;
         }
@@ -347,8 +426,8 @@ impl AccountStore {
                     meta.account_key.as_str(),
                     meta.installation_id.as_str(),
                     id,
-                    intent.plan_hash.as_str(),
-                    admission.entry_proof_digest.as_str(),
+                    plan_hash.as_str(),
+                    entry_proof_digest.as_str(),
                     central.reservation_key.as_str(),
                     venue_id,
                     venue_updated_at,
@@ -361,7 +440,7 @@ impl AccountStore {
             schema: "okx.entry-terminal-settlement/v1".into(),
             account_key: meta.account_key.clone(),
             intent_id: id.into(),
-            plan_hash: intent.plan_hash,
+            plan_hash,
             reservation_key: central.reservation_key,
             venue_order_id: venue_id.into(),
             venue_update_ms: venue_updated_at,
@@ -490,58 +569,22 @@ impl AccountStore {
                 "ENTRY_SETTLEMENT_TERMINAL_SOURCE_UNVERIFIED",
             ));
         }
-        // The cash reserve already binds a revalidated native asset plan,
-        // its FX rate and exact RiskBook proposal. Do not invent a
-        // derivative quote/admission receipt for it.
-        let (observed_at, entry_proof_digest, usd_rate, other_costs) =
-            if let Some(plan) = &cash {
-                let (installation, account) =
-                    scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                let (held_at, proof, upper, loss): (i64, String, String, String) = db
-                    .query_row(
-                        "SELECT e.held_at_ms,e.entry_proof_digest,e.entry_upper_usd,e.loss_usd
-                         FROM risk_entries e JOIN risk_receipts r
-                          ON r.installation_id=e.installation_id AND r.account_key=e.account_key
-                          AND r.intent_id=e.intent_id AND r.reservation_key=e.reservation_key
-                         JOIN intents i ON i.installation_id=e.installation_id
-                          AND i.account_key=e.account_key AND i.intent_id=e.intent_id
-                         WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
-                          AND e.plan_sha256=i.plan_hash AND r.plan_hash=i.plan_hash
-                          AND e.policy_revision=i.policy_revision
-                          AND r.policy_revision=i.policy_revision
-                          AND e.state IN ('POSTED','UNKNOWN','OPEN','RELEASED')
-                          AND e.post_authorized_at_ms=i.begin_post_at
-                          AND e.post_authorized_at_ms>=e.held_at_ms
-                          AND e.post_sequence>e.book_sequence
-                          AND length(e.post_proof_digest)=64",
-                        params![installation, account, id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?
-                    .ok_or(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"))?;
-                if held_at < plan.sources.observed_at_ms
-                    || plan.purchase.quote_currency() != "USDT"
-                    || decimal(upper)? != plan.purchase.modeled_total_cost_usd()
-                    || decimal(loss)? != plan.planned_loss_usd
-                    || proof.len() != 64
-                    || !proof.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return Err(StoreError::Invalid("SPOT_SETTLEMENT_RESERVATION_UNPROVEN"));
-                }
-                (held_at, proof, plan.purchase.usd_per_quote(), Decimal::ZERO)
-            } else {
-                let admission = Self::entry_admission_sql(db, scope, id)?
-                    .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_ADMISSION_MISSING"))?;
-                if admission.plan_hash != plan_hash || admission.account_key != meta.account_key {
-                    return Err(StoreError::Invalid("ENTRY_SETTLEMENT_RESERVATION_MISMATCH"));
-                }
-                (
-                    admission.observed_at,
-                    admission.entry_proof_digest,
-                    admission.admission_usd_per_usdt,
-                    admission.other_entry_costs_upper_usd,
-                )
-            };
+        let (observed_at, entry_proof_digest, usd_rate, other_costs) = if let Some(plan) = &cash {
+            let (at, proof, rate) = Self::cash_entry_settlement_source_sql(db, scope, id, plan)?;
+            (at, proof, rate, Decimal::ZERO)
+        } else {
+            let admission = Self::entry_admission_sql(db, scope, id)?
+                .ok_or(StoreError::Invalid("ENTRY_SETTLEMENT_ADMISSION_MISSING"))?;
+            if admission.plan_hash != plan_hash || admission.account_key != meta.account_key {
+                return Err(StoreError::Invalid("ENTRY_SETTLEMENT_RESERVATION_MISMATCH"));
+            }
+            (
+                admission.observed_at,
+                admission.entry_proof_digest,
+                admission.admission_usd_per_usdt,
+                admission.other_entry_costs_upper_usd,
+            )
+        };
         let began_post: Option<i64> = db.query_row(
             match scope {
                 None => "SELECT begin_post_at FROM intents WHERE intent_id=?1",
@@ -550,9 +593,7 @@ impl AccountStore {
             rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
             |row| row.get(0),
         )?;
-        if began_post
-            .is_none_or(|at| at <= 0 || at < observed_at || venue_updated_at < at)
-        {
+        if began_post.is_none_or(|at| at <= 0 || at < observed_at || venue_updated_at < at) {
             return Err(StoreError::Invalid(
                 "ENTRY_SETTLEMENT_POST_CAUSALITY_UNVERIFIED",
             ));

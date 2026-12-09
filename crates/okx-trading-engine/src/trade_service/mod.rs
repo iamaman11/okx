@@ -1670,24 +1670,11 @@ impl TradeService {
                         completed_readback(report),
                     ))))
                 }
-                TradeRequest::Execute { instrument, .. }
-                    if cash_spot::cash_pair_address(instrument) =>
-                {
-                    self.execute(
-                        &r,
-                        request,
-                        governance,
-                        invocation
-                            .filter(|v| v.origin == "agent_request.trade")
-                            .map(|v| v.request_id),
-                    )
-                    .await
-                    .map(TradeResult::from_outcome)
-                }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
+                    instrument,
                     ..
-                } => self
+                } if !cash_spot::cash_pair_address(instrument) => self
                     .replace(&r, request, governance)
                     .await
                     .map(TradeResult::from_outcome),
