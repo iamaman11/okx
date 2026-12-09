@@ -342,7 +342,10 @@ async fn verify_contract(spec: ContractFixture) {
             .await
             .unwrap();
         assert_eq!(lots.len(), 1);
-        assert_eq!(lots[0].intent_id.as_deref(), Some(intent.intent_id.as_str()));
+        assert_eq!(
+            lots[0].intent_id.as_deref(),
+            Some(intent.intent_id.as_str())
+        );
         assert_eq!(lots[0].remaining_qty, Decimal::new(1, 1));
         assert_eq!(lots[0].cost, decimal(spec.ask));
         let stop_client = format!("s{}", &intent.client_order_id[..31]);
@@ -380,13 +383,11 @@ async fn verify_contract(spec: ContractFixture) {
             "{filled}"
         );
         assert_eq!(
-            filled["data"]["incremental_entry_settlement"]["state"],
-            "verified_or_no_change",
+            filled["data"]["incremental_entry_settlement"]["state"], "verified_or_no_change",
             "{filled}"
         );
         assert_eq!(
-            filled["data"]["central_release"]["reason_code"],
-            "INTENT_EXPOSURE_REMAINS",
+            filled["data"]["central_release"]["reason_code"], "INTENT_EXPOSURE_REMAINS",
             "{filled}"
         );
         let spent = fixture

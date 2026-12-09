@@ -589,7 +589,9 @@ fn history_amount_sources(
         }
         None => (json!([]), json!([])),
     };
-    if product == "FUTURES" && let Some(row) = bills.get_mut(0) {
+    if product == "FUTURES"
+        && let Some(row) = bills.get_mut(0)
+    {
         row["mgnMode"] = json!("cross");
         row["sz"] = json!(size);
         row["px"] = json!("1000");
@@ -667,7 +669,11 @@ pub(crate) fn protection(feed: &RecordedAccountHttp, client: &str) {
     protection_for_instrument(feed, INSTRUMENT, client);
 }
 
-pub(super) fn protection_for_instrument(feed: &RecordedAccountHttp, instrument: &str, client: &str) {
+pub(super) fn protection_for_instrument(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    client: &str,
+) {
     get(
         feed,
         "fixture-executor-a",
