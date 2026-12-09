@@ -36,6 +36,8 @@ pub struct AccountCensusSnapshot {
     pub positions: Vec<AccountPositionCensus>,
     pub pending_orders: Vec<Option<StoredIntent>>,
     pub intents: Vec<(StoredIntent, Option<CentralReceipt>)>,
+    /// Cash pre-POST obligations are validated under this same SQL snapshot.
+    pub cash_prepost: Vec<CashSpotCensusEntry>,
     pub pending_central: Vec<String>,
     pub terminal_peer_sources: Vec<TerminalPeerSources>,
     /// Original immutable fill/bill/fee sources replayed in this very snapshot.
@@ -43,6 +45,12 @@ pub struct AccountCensusSnapshot {
     pub verified_terminal_peers: BTreeSet<String>,
     pub financial_risk: FinancialRisk,
     pub policy: AccountPolicySnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CashSpotCensusEntry {
+    pub intent: StoredIntent<CashSpotIntentPlan>,
+    pub reservation: Option<CentralReceipt>,
 }
 
 /// Scheduling address only, derived from the validated immutable plan.
@@ -58,6 +66,15 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         limit: usize,
     ) -> StoreResult<Vec<StoredIntent>> {
+        let ids = Self::active_intent_ids_sql(db, scope, limit)?;
+        Self::census_load_intents(db, scope, ids)
+    }
+
+    fn active_intent_ids_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        limit: usize,
+    ) -> StoreResult<Vec<String>> {
         if let Some((i, a)) = scope {
             Self::verify_source_account_sql(db, i, a)?;
         }
@@ -79,7 +96,7 @@ impl AccountStore {
         let ids = q
             .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        Self::census_load_intents(db, scope, ids)
+        Ok(ids)
     }
 
     pub(crate) fn reconcilable_intents_page_sql(
@@ -192,27 +209,118 @@ impl AccountStore {
         limit: usize,
         now: i64,
     ) -> StoreResult<(Vec<StoredIntent>, Vec<String>)> {
+        let (ids, pending) = Self::risk_census_ids_sql(db, scope, limit, now)?;
+        Ok((Self::census_load_intents(db, scope, ids)?, pending))
+    }
+
+    fn risk_census_ids_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        limit: usize,
+        now: i64,
+    ) -> StoreResult<(Vec<String>, Vec<String>)> {
         if limit == 0 || limit > 100 {
             return Err(StoreError::Invalid("COHORT_CENSUS_LIMIT_INVALID"));
         }
-        let live = Self::active_intents_sql(db, scope, limit)?;
-        let pending = Self::reconcilable_intents_page_sql(db, scope, limit, 0, now)?;
-        let mut all = BTreeMap::new();
-        for intent in &live {
-            all.insert(intent.intent_id.clone(), intent.clone());
-        }
-        let mut unresolved = std::collections::BTreeSet::new();
-        for intent in pending {
-            unresolved.insert(intent.intent_id.clone());
-            all.insert(intent.intent_id.clone(), intent);
-        }
-        if live.len() >= limit || unresolved.len() >= limit || all.len() >= limit {
+        let live = Self::active_intent_ids_sql(db, scope, limit)?;
+        let pending = Self::reconcilable_intent_ids_sql(db, scope, limit, 0, now)?;
+        let all: BTreeSet<_> = live.iter().chain(&pending).cloned().collect();
+        if live.len() >= limit || pending.len() >= limit || all.len() >= limit {
             return Err(StoreError::Invalid("COHORT_LOCAL_INTENTS_TRUNCATED"));
         }
-        Ok((
-            all.into_values().collect(),
-            unresolved.into_iter().collect(),
-        ))
+        let pending: BTreeSet<_> = pending.into_iter().collect();
+        Ok((all.into_iter().collect(), pending.into_iter().collect()))
+    }
+
+    /// The common bounded selection must count every product before splitting.
+    pub(crate) fn prepost_census_intents_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        limit: usize,
+        now: i64,
+    ) -> StoreResult<(Vec<StoredIntent>, Vec<CashSpotCensusEntry>, Vec<String>)> {
+        let (ids, pending) = Self::risk_census_ids_sql(db, Some(scope), limit, now)?;
+        let mut contracts = Vec::new();
+        let mut cash = Vec::new();
+        let mut contract_pending = Vec::new();
+        for id in ids {
+            let product = Self::lookup_product_intent_sql(
+                db,
+                scope,
+                &TradeIntentLookup::IntentId(id.clone()),
+            )?
+            .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+            let unresolved = pending.binary_search(&id).is_ok();
+            match product {
+                TradeIntentReadback::Contract(intent) => {
+                    contracts.push(*intent);
+                    if unresolved {
+                        contract_pending.push(id);
+                    }
+                }
+                TradeIntentReadback::CashSpot(intent) => {
+                    let reservation = Self::reservation_receipt_sql(
+                        db,
+                        Some(scope),
+                        &id,
+                        CentralReceiptView::ActiveExposure,
+                    )?;
+                    let no_post: bool = db.query_row(
+                        "SELECT begin_post_at IS NULL AND exchange_order_id IS NULL
+                         FROM intents WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+                        params![scope.0, scope.1, id],
+                        |r| r.get(0),
+                    )?;
+                    let valid = match intent.state {
+                        IntentState::Prepared if !unresolved && reservation.is_none() => {
+                            db.query_row(
+                                "SELECT NOT EXISTS(SELECT 1 FROM risk_entries
+                                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                                 AND NOT EXISTS(SELECT 1 FROM risk_receipts
+                                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                                 AND NOT EXISTS(SELECT 1 FROM operation_receipts
+                                 WHERE installation_id=?1 AND account_key=?2
+                                   AND operation_id='risk-reserve:'||?3)",
+                                params![scope.0, scope.1, id],
+                                |r| r.get::<_, bool>(0),
+                            )?
+                        }
+                        IntentState::Reserved if unresolved && reservation.is_some() => {
+                            db.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM risk_receipts r JOIN risk_entries e
+                                   ON e.installation_id=r.installation_id
+                                   AND e.account_key=r.account_key AND e.intent_id=r.intent_id
+                                   AND e.reservation_key=r.reservation_key
+                                   AND e.plan_sha256=r.plan_hash AND e.policy_revision=r.policy_revision
+                                 JOIN account_policy p
+                                   ON p.installation_id=e.installation_id AND p.account_key=e.account_key
+                                   AND p.campaign_id=e.campaign_id AND p.singleton=1
+                                 WHERE r.installation_id=?1 AND r.account_key=?2 AND r.intent_id=?3
+                                   AND r.plan_hash=?4 AND r.policy_revision=?5
+                                   AND r.state='HELD' AND e.state='HELD')",
+                                params![
+                                    scope.0,
+                                    scope.1,
+                                    id,
+                                    intent.plan_hash,
+                                    intent.policy_revision
+                                ],
+                                |r| r.get::<_, bool>(0),
+                            )?
+                        }
+                        _ => false,
+                    };
+                    if !intent.risk_increase || !no_post || !valid {
+                        return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
+                    }
+                    cash.push(CashSpotCensusEntry {
+                        intent: *intent,
+                        reservation,
+                    });
+                }
+            }
+        }
+        Ok((contracts, cash, contract_pending))
     }
 
     pub(crate) fn census_snapshot_sql(
@@ -267,8 +375,8 @@ impl AccountStore {
                 Self::lookup_trade_intent_sql(db, scope, &TradeIntentLookup::ClientOrderId(key))
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        let (intents, pending_central) =
-            Self::risk_census_intents_sql(db, scope, request.limit, now)?;
+        let (intents, cash_prepost, pending_central) =
+            Self::prepost_census_intents_sql(db, (installation, account), request.limit, now)?;
         let mut terminal_peer_sources = Vec::new();
         let mut verified_terminal_peers = BTreeSet::new();
         if let Some(releasing) = request.terminal_peer_release_intent {
@@ -329,6 +437,7 @@ impl AccountStore {
             positions,
             pending_orders,
             intents,
+            cash_prepost,
             pending_central,
             terminal_peer_sources,
             verified_terminal_peers,

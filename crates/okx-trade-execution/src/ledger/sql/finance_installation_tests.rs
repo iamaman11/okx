@@ -904,8 +904,22 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .unwrap(),
             0
         );
+        let (contracts, cash, pending) =
+            AccountStore::prepost_census_intents_sql(&tx, scope, 16, 30).unwrap();
+        assert!(contracts.is_empty() && pending.is_empty());
+        assert_eq!(cash.len(), 2);
+        assert!(cash.iter().all(|entry| entry.reservation.is_none()));
         assert_eq!(reserve(&intent, &sources), Ok(false));
         assert_eq!(reserve(&intent, &sources), Ok(true));
+        let (contracts, cash, pending) =
+            AccountStore::prepost_census_intents_sql(&tx, scope, 16, 30).unwrap();
+        assert!(contracts.is_empty() && pending.is_empty());
+        assert_eq!(cash.len(), 2);
+        assert_eq!(cash[0].intent.intent_id, "cash-intent");
+        assert_eq!(cash[0].intent.state, IntentState::Reserved);
+        assert!(cash[0].reservation.is_some());
+        assert_eq!(cash[1].intent.state, IntentState::Prepared);
+        assert!(cash[1].reservation.is_none());
         assert_eq!(
             reserve(&peer, &sources),
             Err("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT")

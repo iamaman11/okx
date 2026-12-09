@@ -482,6 +482,7 @@ impl TradeService {
                     &snapshot,
                     &algos,
                     &local_intent_digest,
+                    &native_census.cash_prepost,
                     financial.0.source_as_of,
                     &financial.0.daily_loss_usd,
                     &financial.0.drawdown_ratio,
