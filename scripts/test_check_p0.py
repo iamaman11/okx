@@ -366,6 +366,8 @@ class FeedbackTests(unittest.TestCase):
                             for name in api.kwargs["required"]))
         self.assertTrue(any("exact_scheduled_address" in name
                             for name in engine.kwargs["required"]))
+        self.assertTrue(any("automatic_delivery_fetches_exact_price" in name
+                            for name in engine.kwargs["required"]))
         self.assertTrue(any("futures_strategy_attribution_does_not_inflate_account_cash" in name
                             for name in engine.kwargs["required"]))
         pages = [[{"filename": name, "status": "modified"} for name in (

@@ -68,6 +68,7 @@ ENGINE_FEEDBACK = (
     "trade_service::strategies::budget_contract_tests::strategy_risk_budget_not_notional",
     "source_capture::native_nav::futures_capture_tests::exact_scheduled_address_is_not_a_nearest_price",
     "portfolio::tests::futures_strategy_attribution_does_not_inflate_account_cash",
+    "source_capture::native_nav::futures_capture_tests::automatic_delivery_fetches_exact_price_but_refuses_unowned_history",
 )
 FUTURES_HTTP_FEEDBACK = (
     "public_data::futures_history::tests::exact_daily_and_delivery_sources_preserve_original_bytes_and_precision",

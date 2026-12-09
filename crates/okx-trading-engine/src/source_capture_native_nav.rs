@@ -356,4 +356,292 @@ mod futures_capture_tests {
         assert!(lifecycle_event_at("BTC-USDT-261225", Delivery, at + 86_400_000).is_err());
         assert!(lifecycle_event_at("XRP-USDT-261225", Delivery, at).is_err());
     }
+
+    // The existing recorded account fixture owns a real SQL worker and a
+    // logged-in private WS. Only the public price transport is substituted.
+    // These are synthetic history timestamps, not a live venue observation.
+    struct DeliveryPrice {
+        instrument: String,
+        at: i64,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl okx_api::HttpTransport for DeliveryPrice {
+        fn send(&self, request: okx_api::HttpRequest, _until: Instant) -> okx_api::HttpSend<'_> {
+            Box::pin(async move {
+                assert_eq!(request.method(), "GET");
+                assert_eq!(
+                    request.url().path(),
+                    "/api/v5/public/delivery-exercise-history"
+                );
+                assert!(!request.headers().contains_key("ok-access-key"));
+                let query: std::collections::BTreeMap<_, _> =
+                    request.url().query_pairs().into_owned().collect();
+                assert_eq!(query["instFamily"], "BTC-USDT");
+                assert_eq!(query["instType"], "FUTURES");
+                assert_eq!(query["after"], (self.at + 1).to_string());
+                self.reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(okx_api::RawHttpResponse {
+                    status: okx_api::HttpStatusCode::OK,
+                    headers: Default::default(),
+                    body: serde_json::to_vec(&serde_json::json!({
+                        "code":"0",
+                        "data":[{"ts":self.at.to_string(),"details":[{
+                            "insId":self.instrument,"px":"110","type":"delivery"
+                        }]}]
+                    }))
+                    .unwrap(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_delivery_fetches_exact_price_but_refuses_unowned_history() {
+        use crate::accounts::native_trade_contracts::fixture::fixture;
+        use okx_trade_execution::{
+            CapturedBill, CapturedBillPage, CapturedFill, CapturedFillPage, FuturesBillSource,
+            FuturesFillSource, FuturesSourceRegion,
+        };
+        use std::sync::atomic::Ordering;
+
+        let fixture = Box::pin(fixture()).await;
+        let gate = fixture._account.recorded_capture_gate.write().await;
+        let owner = &fixture.owner;
+        let account = fixture.config.account_key.wire();
+        let state = fixture
+            ._account
+            .execution
+            .store
+            .source_capture_state(deadline())
+            .await
+            .unwrap();
+        let generation = i64::try_from(
+            fixture._account.private_ws.status().await.connection_generation,
+        )
+        .unwrap();
+        // An event strictly after the fixture's original flat opening.
+        let at = (state.initialized_at.div_euclid(86_400_000) + 1) * 86_400_000
+            + 28_800_000;
+        let date = Timestamp::from_millisecond(at)
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC);
+        let instrument = format!(
+            "BTC-USDT-{:02}{:02}{:02}",
+            date.year() % 100,
+            date.month(),
+            date.day()
+        );
+        let as_of = at + 2;
+        let cursor = |source: &str, partition: &str| SourceCursor {
+            source: source.into(),
+            stream_partition: partition.into(),
+            cursor: String::new(),
+            watermark: as_of,
+            generation,
+            coverage_gaps: String::new(),
+        };
+        let fx = UsdConversionEvidence {
+            observed_at: as_of,
+            source_digest: "f".repeat(64),
+            usd_per_currency: std::collections::BTreeMap::from([
+                ("USD".into(), Decimal::ONE),
+                ("USDT".into(), Decimal::ONE),
+            ]),
+        };
+        owner
+            .ingest_captured_fills(
+                account.clone(),
+                CapturedFillPage {
+                    partition: "FUTURES".into(),
+                    cursor: cursor("fills", "FUTURES"),
+                    rows: vec![CapturedFill {
+                        fill: Fill {
+                            fill_id: format!("{instrument}:external-trade:external-order"),
+                            instrument_id: instrument.clone(),
+                            trade_id: "external-trade".into(),
+                            exchange_order_id: "external-order".into(),
+                            intent_id: None,
+                            time: at - 2,
+                            qty: Decimal::ONE,
+                            price: Decimal::from(100),
+                            fee: Decimal::ZERO,
+                            currency: "USDT".into(),
+                            side: "buy".into(),
+                        },
+                        client_order_id: "external-client".into(),
+                        bill_id: "external-open-bill".into(),
+                        instrument_type: "FUTURES".into(),
+                        sub_type: "3".into(),
+                        position_side: "long".into(),
+                        futures_source: Some(FuturesFillSource {
+                            reported_fill_pnl: "0".into(),
+                            reported_fill_time_ms: (at - 2).to_string(),
+                            reported_timestamp_ms: (at - 1).to_string(),
+                        }),
+                    }],
+                },
+                fx.clone(),
+            )
+            .await
+            .unwrap();
+        let opening = CapturedBill {
+            bill_id: "external-open-bill".into(),
+            client_order_id: "external-client".into(),
+            order_id: "external-order".into(),
+            instrument_id: instrument.clone(),
+            trade_id: "external-trade".into(),
+            bill_type: "2".into(),
+            bill_sub_type: "3".into(),
+            currency: "USDT".into(),
+            time: at - 1,
+            fee: Some(Decimal::ZERO),
+            pnl: Some(Decimal::ZERO),
+            balance_change: Some(Decimal::ZERO),
+            futures_source: Some(FuturesBillSource {
+                instrument_type: "FUTURES".into(),
+                margin_mode: "cross".into(),
+                reported_size: "1".into(),
+                reported_price: "100".into(),
+                reported_pnl: "0".into(),
+                reported_fee: "0".into(),
+                reported_balance_change: "0".into(),
+                reported_position_balance_change: String::new(),
+                reported_position_balance: String::new(),
+                reported_balance: String::new(),
+            }),
+        };
+        let mut delivery = opening.clone();
+        delivery.bill_id = "external-delivery-bill".into();
+        delivery.client_order_id.clear();
+        delivery.order_id.clear();
+        delivery.trade_id.clear();
+        delivery.bill_type = "3".into();
+        delivery.bill_sub_type = "112".into();
+        delivery.time = at + 1;
+        delivery.pnl = Some(Decimal::from(10));
+        delivery.balance_change = Some(Decimal::from(10));
+        let source = delivery.futures_source.as_mut().unwrap();
+        source.reported_price = "110".into();
+        source.reported_pnl = "10".into();
+        source.reported_balance_change = "10".into();
+        owner
+            .ingest_captured_bills(
+                account.clone(),
+                CapturedBillPage {
+                    cursor: cursor("bills", "account"),
+                    rows: vec![opening, delivery],
+                },
+                fx.clone(),
+            )
+            .await
+            .unwrap();
+        for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
+            owner
+                .ingest_source_page(
+                    account.clone(),
+                    IngestPage {
+                        cursor: Some(cursor("fills", partition)),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let transport = Arc::new(DeliveryPrice {
+            instrument: instrument.clone(),
+            at,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let environment = fixture._account.execution.environment;
+        let rest = okx_api::OkxRestClient::with_http_transport(
+            environment,
+            okx_api::Credentials::new("test-key".into(), "test-secret".into(), "pass".into())
+                .unwrap(),
+            okx_api::RateBudget::new(),
+            transport.clone(),
+        )
+        .unwrap();
+        let runtime = ExecutionRuntime::from_client(
+            fixture._account.execution.store.clone(),
+            rest,
+            environment,
+            fixture._account.execution.uid().into(),
+        );
+        let nav = AccountNavSnapshot {
+            as_of,
+            generation,
+            source_version: format!("{generation}:recorded-terminal"),
+            source_ref: "recorded-terminal-snapshot".into(),
+            equity_usd: Decimal::from(110),
+            balances: vec![("USDT".into(), Decimal::from(110))],
+            complete: true,
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        let result = Box::pin(reconcile(
+            &runtime,
+            &fixture._account.private_ws,
+            until,
+            nav.clone(),
+            Ok(Vec::new()),
+            fx.clone(),
+            &None,
+        ))
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
+            ),
+            "unexpected automatic reconciliation outcome: {result:?}"
+        );
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
+        let receipt = owner
+            .futures_event_price(
+                account.clone(),
+                FuturesSourceRegion::Global,
+                instrument.clone(),
+                Delivery,
+                at,
+                deadline(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.price, Decimal::from(110));
+        let retry = reconcile_pending_delivery(
+            &runtime,
+            &fixture._account.private_ws,
+            generation,
+            Instant::now() + Duration::from_secs(10),
+            StrategyValuationEvidence {
+                account_key: account.clone(),
+                account_nav_source: nav.source_ref,
+                as_of,
+                conversion: fx,
+                venue_positions: Vec::new(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            retry,
+            Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
+        ));
+        assert_eq!(transport.reads.load(Ordering::SeqCst), 1);
+        assert!(owner
+            .pending_futures_delivery(account.clone(), deadline())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(owner
+            .active_lots(account, instrument, deadline())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+        drop(runtime);
+        drop(gate);
+        fixture.finish().await;
+    }
+
 }
