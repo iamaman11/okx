@@ -604,7 +604,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         .unwrap(),
         intent_id: "cash-intent".into(),
         idempotency_key: "cash-request".into(),
-        request_hash: "request".into(),
+        request_hash: "1".repeat(64),
         client_order_id: "cashclient".into(),
         deadline: 100,
         plan_hash: String::new(),
@@ -655,7 +655,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 intent_id: intent.intent_id.clone(),
             }
         );
-        replay.request_hash = "different-request".into();
+        replay.request_hash = "2".repeat(64);
         replay.plan_hash = replay.cash_plan_hash(scope.0, scope.1).unwrap();
         assert!(matches!(
             prepare(&decision, &replay),
@@ -790,7 +790,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         let mut peer = intent.clone();
         peer.intent_id = "cash-peer".into();
         peer.idempotency_key = "cash-peer-request".into();
-        peer.request_hash = "peer-body".into();
+        peer.request_hash = "3".repeat(64);
         peer.client_order_id = "cashpeer".into();
         peer.plan_hash = peer.cash_plan_hash(scope.0, scope.1).unwrap();
         let mut peer_decision = decision.clone();
@@ -1017,7 +1017,9 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap(),
             "0"
         );
-        assert!(!AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap());
+        assert!(
+            !AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap()
+        );
         tx.execute_batch("ROLLBACK TO joint_cash_fixture; RELEASE joint_cash_fixture")
             .unwrap();
         tx.commit().unwrap();
@@ -1069,8 +1071,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute(
             "INSERT INTO operation_receipts(
              installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
-             VALUES(?1,?2,'risk-reserve:cash-intent','RISK_RESERVE_ATTEMPT','request','key',30)",
-            params![scope.0, scope.1],
+             VALUES(?1,?2,'risk-reserve:cash-intent','RISK_RESERVE_ATTEMPT',?3,'key',30)",
+            params![scope.0, scope.1, intent.request_hash],
         )
         .unwrap();
         assert!(matches!(
