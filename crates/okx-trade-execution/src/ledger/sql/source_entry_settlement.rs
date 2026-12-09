@@ -220,9 +220,15 @@ impl AccountStore {
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("ZERO_ENTRY_INTENT_MISSING"))?;
+        let partition = crate::finance::linear_usdt_contract_fill_partition(&intent.instrument_id)
+            .ok_or(StoreError::Invalid("ZERO_ENTRY_VENUE_TERMINAL_UNVERIFIED"))?;
         if intent.state != IntentState::Cancelled
             || !intent.risk_increase
-            || !intent.instrument_id.ends_with("-USDT-SWAP")
+            || (partition == "FUTURES" && scope.is_none())
+            || intent.plan.inverse
+            || intent.plan.settlement_currency != "USDT"
+            || intent.plan.contract_value <= Decimal::ZERO
+            || intent.plan.operation != "open"
             || venue_updated_at <= 0
             || covered_through < venue_updated_at
         {
@@ -268,7 +274,7 @@ impl AccountStore {
             covered_through
         };
         // Independently completed stream frontiers, NOT a missing page.
-        for (source, partition) in [("fills", "SWAP"), ("bills", "account")] {
+        for (source, partition) in [("fills", partition), ("bills", "account")] {
             let cursor = Self::entry_settlement_cursor_sql(db, scope, source, partition)?
                 .ok_or(StoreError::Invalid("ZERO_ENTRY_COVERAGE_UNPROVEN"))?;
             if cursor.generation <= 0
@@ -278,6 +284,10 @@ impl AccountStore {
             {
                 return Err(StoreError::Invalid("ZERO_ENTRY_COVERAGE_UNPROVEN"));
             }
+        }
+        if partition == "FUTURES" {
+            let state = Self::source_capture_state_sql(db, scope)?;
+            super::super::captured_fills::futures_history_frontier(&state, proof_through)?;
         }
         let unexplained: i64 = db.query_row(
             match scope {
