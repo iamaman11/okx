@@ -99,17 +99,49 @@ impl AccountStore {
         cumulative_fill: Decimal,
         now: i64,
     ) -> StoreResult<()> {
-        let i = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        if cumulative_fill < Decimal::ZERO
-            || cumulative_fill > i.plan.quantity
-            || order_id.is_empty()
-        {
+        let (client_order_id, quantity, cash) = match product {
+            TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, false),
+            TradeIntentReadback::CashSpot(i) => {
+                (i.client_order_id, i.plan.purchase.estimate().gross_base, true)
+            }
+        };
+        if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
         }
+        if cash {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            let valid = match state {
+                IntentState::Acknowledged => cumulative_fill == Decimal::ZERO,
+                IntentState::PartiallyFilled => {
+                    cumulative_fill > Decimal::ZERO && cumulative_fill < quantity
+                }
+                IntentState::Filled => cumulative_fill == quantity,
+                IntentState::Cancelled => cumulative_fill < quantity,
+                _ => false,
+            };
+            if !valid {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_INVALID"));
+            }
+            let prior: Option<String> = tx
+                .query_row(
+                    "SELECT filled_qty FROM orders WHERE installation_id=?1
+                     AND account_key=?2 AND order_id=?3",
+                    params![installation, account, order_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(prior) = prior
+                && cumulative_fill < decimal(prior)?
+            {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
+            }
+        }
         let changed=match scope {
-            Some((installation,account))=>tx.execute("INSERT INTO orders VALUES(?1,?2,?3,?3,?4,?5,NULL,?6,?7) ON CONFLICT(installation_id,account_key,order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![installation,account,order_id,id,i.client_order_id,exact(cumulative_fill),state.as_str()])?,
-            None=>tx.execute("INSERT INTO orders VALUES(?1,?1,?2,?3,NULL,?4,?5) ON CONFLICT(order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![order_id,id,i.client_order_id,exact(cumulative_fill),state.as_str()])?,
+            Some((installation,account))=>tx.execute("INSERT INTO orders VALUES(?1,?2,?3,?3,?4,?5,NULL,?6,?7) ON CONFLICT(installation_id,account_key,order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![installation,account,order_id,id,client_order_id,exact(cumulative_fill),state.as_str()])?,
+            None=>tx.execute("INSERT INTO orders VALUES(?1,?1,?2,?3,NULL,?4,?5) ON CONFLICT(order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![order_id,id,client_order_id,exact(cumulative_fill),state.as_str()])?,
         };
         if changed != 1 {
             return Err(StoreError::Invalid("ORDER_READBACK_IDENTITY_CONFLICT"));

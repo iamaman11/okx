@@ -270,7 +270,7 @@ pub(in crate::trade_service) struct ReconciledStatus {
 fn verify_cash_order(
     intent: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
     order: &okx_api::TradeOrderDetails,
-) -> Result<(), String> {
+) -> Result<(IntentState, Decimal), String> {
     let plan = &intent.plan.purchase;
     if order.order_id.is_empty()
         || order.client_order_id != intent.client_order_id
@@ -293,21 +293,24 @@ fn verify_cash_order(
         return Err("SPOT_ORDER_READBACK_PLAN_MISMATCH".into());
     }
     let filled = dec(&order.accumulated_fill_size)?;
-    let state_valid = match order.state.as_str() {
-        "live" => filled == Decimal::ZERO,
-        "partially_filled" => filled > Decimal::ZERO && filled < quantity,
-        "filled" => filled == quantity,
-        "canceled" | "mmp_canceled" => filled >= Decimal::ZERO && filled < quantity,
-        _ => false,
+    let state = match order.state.as_str() {
+        "live" if filled == Decimal::ZERO => IntentState::Acknowledged,
+        "partially_filled" if filled > Decimal::ZERO && filled < quantity => {
+            IntentState::PartiallyFilled
+        }
+        "filled" if filled == quantity => IntentState::Filled,
+        "canceled" | "mmp_canceled" if filled >= Decimal::ZERO && filled < quantity => {
+            IntentState::Cancelled
+        }
+        _ => return Err("SPOT_ORDER_READBACK_FILL_INVALID".into()),
     };
-    if !state_valid
-        || (filled > Decimal::ZERO
-            && (dec(&order.average_fill_price)? <= Decimal::ZERO
-                || dec(&order.average_fill_price)? > plan.limit_price()))
+    if filled > Decimal::ZERO
+        && (dec(&order.average_fill_price)? <= Decimal::ZERO
+            || dec(&order.average_fill_price)? > plan.limit_price())
     {
         return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
     }
-    Ok(())
+    Ok((state, filled))
 }
 
 #[derive(serde::Serialize)]
@@ -610,7 +613,44 @@ impl TradeService {
                         .await
                     {
                         Ok(order) => match verify_cash_order(&intent, &order) {
-                            Ok(()) => (Some(order), None),
+                            Ok((state, filled)) => {
+                                if !intent.state.terminal() {
+                                    r.execution
+                                        .store
+                                        .record_order_readback(
+                                            deadline(),
+                                            intent.intent_id.clone(),
+                                            order.order_id.clone(),
+                                            state,
+                                            filled,
+                                        )
+                                        .await
+                                        .map_err(err)?;
+                                    let saved = r
+                                        .execution
+                                        .store
+                                        .lookup_product_intent(
+                                            deadline(),
+                                            crate::execution_store::IntentLookup::new(
+                                                okx_trade_execution::TradeIntentLookup::IntentId(
+                                                    intent.intent_id.clone(),
+                                                ),
+                                            )
+                                            .map_err(err)?,
+                                        )
+                                        .await
+                                        .map_err(err)?;
+                                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) =
+                                        saved
+                                    else {
+                                        return Err("SPOT_PREPARED_INTENT_MISSING".into());
+                                    };
+                                    intent = saved;
+                                } else if intent.state != state {
+                                    return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
+                                }
+                                (Some(order), None)
+                            }
                             Err(reason) => (None, Some(reason)),
                         },
                         Err(_) => (None, Some("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into())),

@@ -973,13 +973,13 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             params!["a".repeat(64), "b".repeat(64)],
         )
         .unwrap();
-        AccountStore::record_outcome_sql_transaction(
+        AccountStore::record_order_readback_sql(
             &tx,
             Some(scope),
             "cash-intent",
+            "zero-cash-order",
             IntentState::Cancelled,
-            Some("zero-cash-order"),
-            "recorded-zero-cash-cancel",
+            Decimal::ZERO,
             42,
         )
         .unwrap();
@@ -1153,16 +1153,28 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         );
         // Recorded fixture, not a production POST claim. Settlement must
         // reject a locally ACKed order whose central POST is not proven.
-        AccountStore::record_outcome_sql_transaction(
+        AccountStore::record_order_readback_sql(
             &tx,
             Some(scope),
             "cash-intent",
+            "order-1",
             IntentState::PartiallyFilled,
-            Some("order-1"),
-            "recorded-cash-partial",
+            Decimal::new(1, 1),
             42,
         )
         .unwrap();
+        assert!(matches!(
+            AccountStore::record_order_readback_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "order-1",
+                IntentState::PartiallyFilled,
+                Decimal::new(5, 2),
+                43,
+            ),
+            Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"))
+        ));
         assert!(matches!(
             AccountStore::bind_partial_entry_settlement_sql(
                 &tx,
