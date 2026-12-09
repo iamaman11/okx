@@ -1,5 +1,5 @@
 //! Cash SPOT uses asset units and signed fees, not contract mechanics.
-use super::futures_basis::{exact_add, exact_mul};
+use super::exact_decimal;
 use crate::{Fill, StoreError, StoreResult};
 use rust_decimal::Decimal;
 
@@ -48,12 +48,9 @@ pub fn cash_spot_fill_effect(fill: &Fill) -> StoreResult<CashSpotFillEffect> {
     {
         return Err(StoreError::Invalid("SPOT_FILL_INVALID"));
     }
-    let add = |a, b| {
-        exact_add(a, b).map_err(|_| StoreError::Invalid("SPOT_FILL_PRECISION_UNPROVEN"))
-    };
-    let mul = |a, b| {
-        exact_mul(a, b).map_err(|_| StoreError::Invalid("SPOT_FILL_PRECISION_UNPROVEN"))
-    };
+    let precision = || StoreError::Invalid("SPOT_FILL_PRECISION_UNPROVEN");
+    let add = |a, b| exact_decimal::add(a, b).ok_or_else(precision);
+    let mul = |a, b| exact_decimal::mul(a, b).ok_or_else(precision);
     let notional = mul(fill.qty, fill.price)?;
     let buy = fill.side == "buy";
     let base_delta = if buy { fill.qty } else { -fill.qty };

@@ -1542,7 +1542,7 @@ impl TradeService {
             },
         )?;
         let quote = entry_cost_proof.quote.clone();
-        let ceiling = entry_budget::enforced_entry_ceiling(
+        let ceiling = order_terms::enforced_entry_ceiling(
             true,
             true,
             control

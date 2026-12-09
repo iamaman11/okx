@@ -243,7 +243,7 @@ fn report(
         stage, reason, scope, blockers, retryable, next,
     ))
 }
-fn safe_code(message: &str, fallback: &str) -> String {
+pub(crate) fn safe_code(message: &str, fallback: &str) -> String {
     let code = message.split(':').next().unwrap_or("");
     if !code.is_empty()
         && code.len() <= 96

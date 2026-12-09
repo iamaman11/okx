@@ -273,10 +273,19 @@ fn native_external_spot_sale_is_cash_not_a_short_and_replay_preserves_source() {
         ("SELECT COUNT(*) FROM position_lots", 0),
         ("SELECT COUNT(*) FROM fill_projection_pending", 0),
         ("SELECT COUNT(*) FROM fills", 1),
-        ("SELECT COUNT(*) FROM operation_receipts WHERE kind='SPOT_FILL_SOURCE'", 1),
-        ("SELECT COUNT(*) FROM finance_entries WHERE component='FEE'", 1),
+        (
+            "SELECT COUNT(*) FROM operation_receipts WHERE kind='SPOT_FILL_SOURCE'",
+            1,
+        ),
+        (
+            "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+            1,
+        ),
     ] {
-        assert_eq!(tx.query_row::<i64, _, _>(query, [], |r| r.get(0)).unwrap(), expected);
+        assert_eq!(
+            tx.query_row::<i64, _, _>(query, [], |r| r.get(0)).unwrap(),
+            expected
+        );
     }
     tx.commit().unwrap();
 }

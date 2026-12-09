@@ -1,4 +1,4 @@
-use super::*;
+use super::{order_terms::quantize_executable_price, *};
 use okx_api::MarginMode;
 #[cfg(test)]
 use okx_trade_execution::instance_nav_gate;
@@ -70,72 +70,6 @@ fn financial_admission_error(error: okx_trade_execution::StoreError) -> Planning
         }
         other => PlanningError::Other(err(other)),
     }
-}
-
-/// Select the actual venue price before calculating stop, size or reserving risk.
-///
-/// A limit is a hard adverse-price bound.  Rounding it in the adverse direction
-/// (the old behaviour) can silently turn an otherwise valid command into a
-/// price outside that bound.  We instead select the best tick that remains
-/// inside the bound and require it to still cross the current quote for orders
-/// which must be immediately executable.
-pub(super) fn quantize_executable_price(
-    quote: Decimal,
-    explicit_limit: Option<Decimal>,
-    max_slippage_bps: u32,
-    tick: Decimal,
-    buy: bool,
-    order_type: &str,
-) -> Result<Decimal, String> {
-    if quote <= Decimal::ZERO || tick <= Decimal::ZERO {
-        return Err("INVALID_INSTRUMENT_RULES".into());
-    }
-    let slip = Decimal::from(max_slippage_bps) / Decimal::from(10_000_u32);
-    let market_bound = quote
-        * if buy {
-            Decimal::ONE + slip
-        } else {
-            Decimal::ONE - slip
-        };
-    let bound = match (buy, explicit_limit) {
-        (true, Some(limit)) if limit > market_bound => return Err("ORDER_SLIPPAGE_LIMIT".into()),
-        (false, Some(limit)) if limit < market_bound => {
-            return Err("ORDER_SLIPPAGE_LIMIT".into());
-        }
-        (true, Some(limit)) => limit.min(market_bound),
-        (false, Some(limit)) => limit.max(market_bound),
-        (_, None) => market_bound,
-    };
-
-    // Post-only is deliberately not made marketable: it must keep the user's
-    // price constraint and must not cross the current book after quantization.
-    if order_type == "post_only" {
-        let limit = explicit_limit.ok_or("POST_ONLY_LIMIT_REQUIRED")?;
-        let price = if buy {
-            (limit / tick).floor() * tick
-        } else {
-            (limit / tick).ceil() * tick
-        };
-        if (buy && price >= quote) || (!buy && price <= quote) {
-            return Err("POST_ONLY_WOULD_CROSS".into());
-        }
-        return Ok(price);
-    }
-
-    // For a buy, floor the upper bound; for a sell, ceil the lower bound.  Both
-    // choices preserve the requested slippage and any explicit limit.
-    let price = if buy {
-        (bound / tick).floor() * tick
-    } else {
-        (bound / tick).ceil() * tick
-    };
-    if price <= Decimal::ZERO
-        || (buy && (price > bound || price < quote))
-        || (!buy && (price < bound || price > quote))
-    {
-        return Err("NO_EXECUTABLE_PRICE_WITHIN_SLIPPAGE".into());
-    }
-    Ok(price)
 }
 
 /// Verify the dimensional unit of contract value before using qty*ct*price.
@@ -456,7 +390,7 @@ impl TradeService {
                 .fee_schedule_until(&rules, until)
                 .await
                 .map_err(err)?;
-            entry_budget::verified_entry_fee_rate(
+            order_terms::verified_entry_fee_rate(
                 &fee,
                 instrument,
                 &rules.reference_generation,
@@ -475,7 +409,7 @@ impl TradeService {
         } else {
             Decimal::ONE
         };
-        let entry_ceiling = entry_budget::enforced_entry_ceiling(
+        let entry_ceiling = order_terms::enforced_entry_ceiling(
             increase,
             c.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
             c.limits.max_entry_usd.as_deref().map(dec).transpose()?,

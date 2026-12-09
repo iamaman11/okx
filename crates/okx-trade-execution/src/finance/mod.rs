@@ -2,6 +2,7 @@
 pub mod attribution;
 mod cash_spot;
 pub mod coverage;
+mod exact_decimal;
 pub mod futures_basis;
 pub mod nav;
 pub use attribution::*;

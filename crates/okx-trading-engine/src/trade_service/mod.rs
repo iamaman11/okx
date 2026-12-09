@@ -25,6 +25,7 @@ use std::{
 };
 use tokio::sync::{Mutex, RwLock};
 mod admission_source;
+mod cash_spot;
 mod census;
 mod entry_budget;
 pub(crate) use admission_source::{ProducedPost, ProducedReserve};
@@ -66,6 +67,7 @@ tokio::task_local! {
 
 mod opening_source;
 pub(crate) use opening_source::ProducedOpening;
+mod order_terms;
 mod plan;
 mod protection_cleanup;
 mod protection_resize;
@@ -738,7 +740,7 @@ enum TradeResultBody {
     Capabilities(Box<CapabilitiesReadback>),
     Preflight(Box<PreflightReadback>),
     Preview(Box<CompletedTradeReadback<PreviewOperationReadback>>),
-    CashSpotPreview(Box<CompletedTradeReadback<entry_budget::CashSpotPreview>>),
+    CashSpotPreview(Box<CompletedTradeReadback<cash_spot::CashSpotPreview>>),
     Outcome(Box<TradeOutcome>),
 }
 
@@ -1387,7 +1389,7 @@ impl TradeService {
                 } => {
                     let (a, c) = self.preview_authority(&r, governance).await?;
                     let preview_until = Instant::now() + Duration::from_secs(10);
-                    if entry_budget::cash_pair_address(instrument) {
+                    if cash_spot::cash_pair_address(instrument) {
                         if *operation != TradeOperation::Open
                             || *side != PositionSide::Long
                             || strategy_instance != "manual"
@@ -1523,7 +1525,7 @@ impl TradeService {
                         )?;
                         let entry = proof.quote.clone();
                         let fx = dec(&conversion.usd_per_usdt)?;
-                        let entry_ceiling = entry_budget::enforced_entry_ceiling(
+                        let entry_ceiling = order_terms::enforced_entry_ceiling(
                             true,
                             c.environment
                                 == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
