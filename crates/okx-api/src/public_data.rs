@@ -199,6 +199,7 @@ impl PublicDataApi {
                 rows.len()
             )));
         };
+        verify_instrument_address(row, instrument_type, instrument_id)?;
         Ok(row.clone())
     }
 
@@ -223,6 +224,7 @@ impl PublicDataApi {
                 captured.rows.len()
             )));
         }
+        verify_instrument_address(&captured.rows[0], instrument_type, instrument_id)?;
         Ok(captured)
     }
 
@@ -280,6 +282,22 @@ impl PublicDataApi {
     }
 }
 
+fn verify_instrument_address(
+    row: &PublicInstrument,
+    instrument_type: InstrumentType,
+    instrument_id: &str,
+) -> Result<(), OkxError> {
+    if row.instrument_type != instrument_type.to_string()
+        || row.instrument_id != instrument_id
+        || instrument_id.trim().is_empty()
+    {
+        return Err(OkxError::Response(
+            "PUBLIC_INSTRUMENT_ADDRESS_MISMATCH".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +347,18 @@ mod tests {
             instrument.upcoming_parameter_changes[0].new_value,
             "0.000001"
         );
+    }
+
+    #[test]
+    fn exact_spot_reference_cannot_be_substituted_by_another_partition_or_pair() {
+        let row: PublicInstrument = serde_json::from_str(
+            r#"{"instType":"SPOT","instId":"BTC-USDT","state":"live","baseCcy":"BTC",
+                "quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.00001","minSz":"0.0001"}"#,
+        )
+        .unwrap();
+        assert!(verify_instrument_address(&row, InstrumentType::Spot, "BTC-USDT").is_ok());
+        assert!(verify_instrument_address(&row, InstrumentType::Spot, "ETH-USDT").is_err());
+        assert!(verify_instrument_address(&row, InstrumentType::Swap, "BTC-USDT").is_err());
     }
 
     #[test]

@@ -177,6 +177,9 @@ pub enum ReferenceError {
         field: &'static str,
     },
 
+    #[error("SPOT instrument '{0}' has conflicting base/quote or contract mechanics")]
+    SpotMechanicsConflict(String),
+
     #[error("duplicate instrument '{0}' in reference snapshot")]
     DuplicateInstrument(String),
 
@@ -344,8 +347,14 @@ impl ReferenceRegistry {
                     || instrument.contract_value_currency.as_deref() == Some(asset)
             })
             .filter(|instrument| {
-                settle_currency
-                    .is_none_or(|settle| instrument.settle_currency.as_deref() == Some(settle))
+                settle_currency.is_none_or(|settle| {
+                    let currency = if instrument.instrument_type == InstrumentType::Spot {
+                        instrument.quote_currency.as_deref()
+                    } else {
+                        instrument.settle_currency.as_deref()
+                    };
+                    currency == Some(settle)
+                })
             })
             .filter(|instrument| {
                 instrument_type.is_none_or(|expected| instrument.instrument_type == expected)
@@ -381,10 +390,25 @@ pub fn instrument_spec_from_public(
 ) -> Result<InstrumentSpec, ReferenceError> {
     let instrument_id = require(&value.instrument_id, &value.instrument_id, "instId")?;
     let instrument_type = match value.instrument_type.as_str() {
+        "SPOT" => InstrumentType::Spot,
         "SWAP" => InstrumentType::Swap,
         "FUTURES" => InstrumentType::Futures,
         other => return Err(ReferenceError::UnsupportedInstrumentType(other.to_owned())),
     };
+
+    if instrument_type == InstrumentType::Spot {
+        let base = require(instrument_id, &value.base_currency, "baseCcy")?;
+        let quote = require(instrument_id, &value.quote_currency, "quoteCcy")?;
+        if base == quote
+            || instrument_id != format!("{base}-{quote}")
+            || !value.contract_type.trim().is_empty()
+            || !value.contract_value.trim().is_empty()
+            || !value.contract_value_currency.trim().is_empty()
+            || !value.settle_currency.trim().is_empty()
+        {
+            return Err(ReferenceError::SpotMechanicsConflict(instrument_id.into()));
+        }
+    }
 
     let rule_type = optional(value.rule_type);
     let funding_requirement = funding_requirement(instrument_type, rule_type.as_deref());
@@ -485,6 +509,7 @@ fn funding_requirement(
     rule_type: Option<&str>,
 ) -> FundingRequirement {
     match instrument_type {
+        InstrumentType::Spot => FundingRequirement::NotApplicable,
         InstrumentType::Swap => FundingRequirement::Required,
         InstrumentType::Futures => match rule_type {
             Some("xperp" | "pre_market") => FundingRequirement::Required,
@@ -564,6 +589,53 @@ mod tests {
             maximum_price_limit_pct: "0.15".to_owned(),
             upcoming_parameter_changes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn spot_reference_has_asset_units_without_derivative_mechanics() {
+        let row: PublicInstrument = serde_json::from_str(
+            r#"{"instType":"SPOT","instId":"BTC-USDT","state":"live","baseCcy":"BTC",
+                "quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.00001","minSz":"0.0001",
+                "maxLmtSz":"100","maxMktAmt":"100000","groupId":"1"}"#,
+        )
+        .unwrap();
+        let registry = ReferenceRegistry::from_public(
+            "2026-12-09T00:00:00.000Z",
+            vec![row.clone(), swap("DOGE-USDT-SWAP")],
+        )
+        .unwrap();
+        let spec = registry.get("BTC-USDT").unwrap();
+        assert_eq!(spec.instrument_type, InstrumentType::Spot);
+        assert_eq!(spec.base_currency.as_deref(), Some("BTC"));
+        assert_eq!(spec.quote_currency.as_deref(), Some("USDT"));
+        assert_eq!(spec.lot_size, "0.00001");
+        assert_eq!(spec.min_size, "0.0001");
+        assert_eq!(spec.max_market_amount.as_deref(), Some("100000"));
+        assert_eq!(spec.funding_requirement, FundingRequirement::NotApplicable);
+        assert!(spec.contract_value.is_none());
+        assert!(spec.settle_currency.is_none());
+        let search = registry.find_instruments("BTC", Some("USDT"), Some(InstrumentType::Spot));
+        assert_eq!(search.instruments.len(), 1);
+        assert_eq!(search.instruments[0].instrument_id, "BTC-USDT");
+
+        let mut wrong = row.clone();
+        wrong.quote_currency = "USDC".into();
+        assert!(matches!(
+            instrument_spec_from_public(wrong),
+            Err(ReferenceError::SpotMechanicsConflict(_))
+        ));
+        let mut missing = row.clone();
+        missing.base_currency.clear();
+        assert!(matches!(
+            instrument_spec_from_public(missing),
+            Err(ReferenceError::MissingRequiredField { field: "baseCcy", .. })
+        ));
+        let mut derivative = row;
+        derivative.contract_value = "1".into();
+        assert!(matches!(
+            instrument_spec_from_public(derivative),
+            Err(ReferenceError::SpotMechanicsConflict(_))
+        ));
     }
 
     #[test]

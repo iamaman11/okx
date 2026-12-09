@@ -15,6 +15,7 @@ pub enum FundingRequirement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum InstrumentType {
+    Spot,
     Swap,
     Futures,
 }
@@ -22,6 +23,7 @@ pub enum InstrumentType {
 impl std::fmt::Display for InstrumentType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Spot => f.write_str("SPOT"),
             Self::Swap => f.write_str("SWAP"),
             Self::Futures => f.write_str("FUTURES"),
         }

@@ -251,7 +251,17 @@ impl MarketBootstrapper {
         &self,
         instrument_id: &str,
     ) -> Result<ResearchReferenceCapture, MarketBootstrapError> {
-        let instrument_type = InstrumentType::Swap;
+        self.current_reference(InstrumentType::Swap, instrument_id)
+            .await
+    }
+
+    /// The original typed public reference source, including cash SPOT.
+    /// No derivative contract size, funding or settlement currency is invented.
+    pub async fn current_reference(
+        &self,
+        instrument_type: InstrumentType,
+        instrument_id: &str,
+    ) -> Result<ResearchReferenceCapture, MarketBootstrapError> {
         let captured = self
             .public_data
             .instrument_captured(instrument_type, instrument_id)
