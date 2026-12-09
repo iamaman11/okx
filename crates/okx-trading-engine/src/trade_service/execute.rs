@@ -1642,7 +1642,9 @@ impl TradeService {
                         ExecuteRiskReleaseState::Released,
                     ),
                     Err(error) => Ok(uncertain_with_unproved_unsent_resolution(
-                        &id, &reason, &err(error),
+                        &id,
+                        &reason,
+                        &err(error),
                     )),
                 };
             }

@@ -310,7 +310,8 @@ impl TradeService {
         {
             return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
         }
-        let current = observed.buy_input(plan.effective_entry_cap_usd, plan.purchase.limit_price())?;
+        let current =
+            observed.buy_input(plan.effective_entry_cap_usd, plan.purchase.limit_price())?;
         SourceAges::check(&observed.sources, now())?;
         Ok((current, observed.sources))
     }
@@ -701,8 +702,7 @@ mod tests {
             fee_rate: Decimal::new(1, 3),
             fee_currency: SpotBuyFeeCurrency::Base,
         };
-        let plan =
-            CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
+        let plan = CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
         let body = serde_json::to_value(
             cash_buy_venue_terms(&plan)
                 .unwrap()
