@@ -313,8 +313,7 @@ impl MarketBootstrapper {
             .into_iter()
             .next()
             .ok_or_else(|| okx_api::OkxError::Response("PUBLIC_TICKER_CARDINALITY".into()))?;
-        let ticker =
-            okx_observation::market::spot_ticker_from_public(&reference.instrument, row)?;
+        let ticker = okx_observation::market::spot_ticker_from_public(&reference.instrument, row)?;
         Ok(SpotQuoteCapture {
             reference,
             ticker,

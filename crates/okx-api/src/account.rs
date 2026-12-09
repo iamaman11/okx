@@ -626,6 +626,33 @@ impl AccountApi {
             .await
     }
 
+    /// SPOT tariffs are scoped to a pair, including incentive-program rates.
+    pub async fn fee_rates_for_spot(
+        &self,
+        instrument_id: &str,
+        max_wait: Option<Duration>,
+    ) -> Result<Vec<FeeRate>, OkxError> {
+        if instrument_id.trim().is_empty() {
+            return Err(OkxError::Response("SPOT_FEE_PAIR_MISSING".into()));
+        }
+        let params = [
+            ("instType", InstrumentType::Spot.to_string()),
+            ("instId", instrument_id.to_owned()),
+        ];
+        match max_wait {
+            Some(wait) => {
+                self.client
+                    .private_get_wait("/api/v5/account/trade-fee", &params, wait)
+                    .await
+            }
+            None => {
+                self.client
+                    .private_get("/api/v5/account/trade-fee", &params)
+                    .await
+            }
+        }
+    }
+
     pub async fn fee_rates_for_family(
         &self,
         instrument_type: InstrumentType,

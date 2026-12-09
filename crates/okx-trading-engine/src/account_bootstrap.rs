@@ -251,31 +251,45 @@ impl AccountBootstrapper {
         until: Option<Instant>,
     ) -> Result<FeeScheduleSnapshot, FeeScheduleBootstrapError> {
         let instrument = &rules.instrument;
-        let family = instrument
-            .instrument_family
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(FeeScheduleBootstrapError::ReferenceIncomplete("instFamily"))?;
+        let spot = instrument.instrument_type == InstrumentType::Spot;
+        let scope = if spot {
+            if instrument.instrument_id.trim().is_empty() {
+                return Err(FeeScheduleBootstrapError::ReferenceIncomplete("instId"));
+            }
+            instrument.instrument_id.as_str()
+        } else {
+            instrument
+                .instrument_family
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(FeeScheduleBootstrapError::ReferenceIncomplete("instFamily"))?
+        };
         let expected_group = instrument
             .fee_group_id
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .ok_or(FeeScheduleBootstrapError::ReferenceIncomplete("groupId"))?;
 
-        // Both paths use the identical signed fee-family GET. The bounded
-        // variant only waits for LOCAL, NOT-SENT read admission in the same
-        // original command deadline; it does not refresh a sent request.
-        let rows = if let Some(until) = until {
+        // The signed source is instrument-specific for SPOT, family-specific
+        // for derivatives. Waiting admits only a local, not-sent read.
+        let rows = if spot {
+            self.api
+                .fee_rates_for_spot(
+                    scope,
+                    until.map(|deadline| deadline.saturating_duration_since(Instant::now())),
+                )
+                .await?
+        } else if let Some(until) = until {
             self.api
                 .fee_rates_for_family_wait(
                     instrument.instrument_type,
-                    family,
+                    scope,
                     until.saturating_duration_since(Instant::now()),
                 )
                 .await?
         } else {
             self.api
-                .fee_rates_for_family(instrument.instrument_type, family)
+                .fee_rates_for_family(instrument.instrument_type, scope)
                 .await?
         };
         let source_received_at = format!("{:.3}", Timestamp::now());
@@ -283,7 +297,7 @@ impl AccountBootstrapper {
             &instrument.instrument_id,
             &rules.reference_generation,
             &instrument.instrument_type.to_string(),
-            family,
+            scope,
             expected_group,
             source_received_at,
             rows,
@@ -654,6 +668,13 @@ fn normalize_fee_schedule(
     source_received_at: String,
     rows: Vec<FeeRate>,
 ) -> Result<FeeScheduleSnapshot, FeeScheduleBootstrapError> {
+    if expected_type == "SPOT"
+        && (rows.len() != 1 || rows[0].instrument_type != expected_type)
+    {
+        return Err(FeeScheduleBootstrapError::ResponseInconsistent(
+            "SPOT_FEE_RESPONSE_SCOPE_MISMATCH".to_owned(),
+        ));
+    }
     let mut matching_rows = rows
         .into_iter()
         .filter(|row| row.instrument_type == expected_type)
@@ -683,6 +704,16 @@ fn normalize_fee_schedule(
         )));
     }
     let group = groups.pop().expect("length checked");
+    if expected_type == "SPOT"
+        && [&group.maker, &group.taker].iter().any(|rate| {
+            rust_decimal::Decimal::from_str_exact(rate)
+                .map_or(true, |value| value.abs() >= rust_decimal::Decimal::ONE)
+        })
+    {
+        return Err(FeeScheduleBootstrapError::ResponseInconsistent(
+            "SPOT_FEE_RATE_INVALID".to_owned(),
+        ));
+    }
 
     Ok(FeeScheduleSnapshot::from_input(FeeScheduleInput {
         instrument_id: instrument_id.to_owned(),
@@ -771,6 +802,39 @@ mod tests {
             elp_maker: String::new(),
             rpi_maker: String::new(),
         }
+    }
+
+    #[test]
+    fn spot_fee_uses_pair_group_and_rejects_mixed_or_invalid_response() {
+        let row = FeeRate {
+            instrument_type: "SPOT".to_owned(),
+            ..fee_row(vec![
+                fee_group("1", "-0.0008", "-0.001"),
+                fee_group("2", "-0.002", "-0.003"),
+            ])
+        };
+        let normalize = |rows| {
+            normalize_fee_schedule(
+                "BTC-USDT",
+                "sha256:reference",
+                "SPOT",
+                "BTC-USDT",
+                "1",
+                "2026-09-27T20:00:00.000Z".to_owned(),
+                rows,
+            )
+        };
+        let rate = normalize(vec![row.clone()]).unwrap();
+        assert_eq!(rate.instrument_id, "BTC-USDT");
+        assert_eq!(rate.taker_rate, "-0.001");
+        assert!(rate.exact_for_instrument);
+        assert!(normalize(vec![row.clone(), fee_row(vec![])]).is_err());
+        let mut bad = row.clone();
+        bad.fee_groups[0].taker = "NaN".to_owned();
+        assert!(normalize(vec![bad]).is_err());
+        let mut wrong = row;
+        wrong.fee_groups.remove(0);
+        assert!(normalize(vec![wrong]).is_err());
     }
 
     #[test]
