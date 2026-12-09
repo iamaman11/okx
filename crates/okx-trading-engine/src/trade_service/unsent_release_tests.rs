@@ -164,6 +164,7 @@ async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
     let f = fixture().await;
     let capture = f._account.recorded_capture_gate.write().await;
     let account = f.config.account_key.wire();
+    let policy_revision = i64::try_from(f.authority.state.revision).unwrap();
     let definition = f
         .owner
         .plan_definition(deadline(), account.clone(), "manual".into(), false)
@@ -205,7 +206,7 @@ async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
         instance_id: None,
         decision_at: observed,
         input_digest: "b".repeat(64),
-        policy_revision: 1,
+        policy_revision,
         code_version: "a".repeat(40),
     };
     let mut intent = NewIntent {
@@ -215,7 +216,7 @@ async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
         client_order_id: "nativecashprepare001".into(),
         deadline: observed + 30_000,
         plan_hash: String::new(),
-        policy_revision: 1,
+        policy_revision,
         risk_increase: true,
         instrument_id: "BTC-USDT".into(),
         plan: CashSpotIntentPlan::manual_buy(
