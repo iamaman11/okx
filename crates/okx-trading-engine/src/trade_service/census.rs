@@ -117,16 +117,16 @@ impl TradeService {
         held_received: Instant,
         until: Instant,
         reservation: &str,
-        reserved_usd_per_usdt: &str,
-        selected: &PostHeldSelected,
+        selected_fx: (&str, &str),
+        selected: Option<&PostHeldSelected>,
     ) -> Result<(NativeRiskCensus, CausalPostProof), String> {
         let (census, account_reads) = Self::census_with_reads(
             &self.accounts,
             state,
             Some(held_received),
-            Some((&selected.account_key, reserved_usd_per_usdt)),
+            Some(selected_fx),
             Some(until),
-            Some(selected),
+            selected,
             None,
         )
         .await?;

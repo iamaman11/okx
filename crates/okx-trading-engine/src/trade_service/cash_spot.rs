@@ -20,6 +20,10 @@ use std::time::Instant;
 
 /// Only selects a candidate address; the exact public instrument response
 /// must still prove SPOT, base asset and quote asset.
+// Remove this explicit acceptance fence only when native owned-sale and
+// protection/recovery have passed the original end-to-end contract.
+pub(super) const CASH_EXECUTION_ACCEPTED: bool = false;
+
 pub(super) fn cash_pair_address(instrument: &str) -> bool {
     okx_trade_execution::finance::CashSpotPair::parse(instrument).is_some()
 }
@@ -222,14 +226,14 @@ impl CashSpotObservation {
 
 #[derive(Serialize)]
 pub(super) struct CashSpotPreview {
-    intent_plan: CashSpotIntentPlan,
+    pub(super) intent_plan: CashSpotIntentPlan,
     calculation_digest: String,
-    venue_order_terms: CashPlaceOrderTerms,
+    pub(super) venue_order_terms: CashPlaceOrderTerms,
     policy_revision: u64,
     requested_budget_usd: String,
     effective_budget_usd: String,
     available_quote: String,
-    observed_usd_per_quote: String,
+    pub(super) observed_usd_per_quote: String,
     fee_rate: String,
     fee_currency: okx_trade_execution::risk::SpotBuyFeeCurrency,
     best_ask: String,
@@ -277,6 +281,38 @@ impl TradeService {
             .await;
         trace.finish(&result);
         result
+    }
+
+    /// Reobserve the exact fixed buy, rather than recalculate its quantity.
+    /// The original financial owner independently validates this observation.
+    pub(super) async fn reobserve_cash_buy(
+        &self,
+        resource: &AccountResources,
+        plan: &CashSpotIntentPlan,
+        until: Instant,
+    ) -> Result<
+        (
+            okx_trade_execution::risk::CashSpotBuyInput,
+            CashSpotPlanSources,
+        ),
+        String,
+    > {
+        let generation = resource.private_ws.status().await.connection_generation;
+        if generation == 0 || !resource.source_identity_ready().await {
+            return Err("SPOT_ACCOUNT_SOURCE_UNVERIFIED".into());
+        }
+        let mut trace = PreviewTrace::new();
+        let observed = self
+            .observe_cash_spot(resource, plan.purchase.instrument_id(), until, &mut trace)
+            .await?;
+        if resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await
+        {
+            return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+        }
+        let current = observed.buy_input(plan.effective_entry_cap_usd, plan.purchase.limit_price())?;
+        SourceAges::check(&observed.sources, now())?;
+        Ok((current, observed.sources))
     }
 
     /// Observe the actual market, signed own funds and fee schedule once.
