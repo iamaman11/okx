@@ -301,6 +301,9 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(status["data"]["intent"]["intent_id"], intent.intent_id);
     assert_eq!(status["data"]["intent"]["state"], "ACKNOWLEDGED");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    // Record the next external fill event before the independent owner
+    // readback, not in the same instant as its following position snapshot.
+    let opened_at = jiff::Timestamp::now().as_millisecond();
     let recovered = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())
@@ -319,7 +322,6 @@ async fn verify_contract(spec: ContractFixture) {
         let account = fixture._account.clone();
         let _capture = account.recorded_capture_gate.write().await;
         *fixture.market_boundary.market.lock().unwrap() = None;
-        let opened_at = jiff::Timestamp::now().as_millisecond();
         snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
         history_for_instrument(
             &fixture.feed,
@@ -437,6 +439,20 @@ async fn verify_contract(spec: ContractFixture) {
         assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
 
         let closed_at = jiff::Timestamp::now().as_millisecond();
+        let original_close = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::Reference(close_id.into()),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original_close.state,
+            okx_trade_execution::IntentState::Unknown
+        );
         snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
         history_for_instrument(
             &fixture.feed,
