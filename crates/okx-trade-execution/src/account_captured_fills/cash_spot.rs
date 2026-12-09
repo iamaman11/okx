@@ -232,7 +232,7 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         fill: &Fill,
     ) -> StoreResult<bool> {
-        Ok(Self::verified_spot_fill_bill_id_sql(db, scope, fill)?.is_some())
+        Ok(Self::verified_spot_fill_bill_id_sql(db, scope, fill, None)?.is_some())
     }
 
     /// The original bill identity is part of the authenticated fill proof.
@@ -241,6 +241,7 @@ impl AccountStore {
         db: &Connection,
         scope: Option<(&str, &str)>,
         fill: &Fill,
+        expected_client_id: Option<&str>,
     ) -> StoreResult<Option<String>> {
         let key = format!("spot-fill-source:{}", fill.fill_id);
         let Some(receipt) = Self::operation_sql(db, scope, &key)? else {
@@ -257,6 +258,14 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_FILL_SOURCE_CORRUPT"));
         }
         source.verify_fill(fill)?;
+        // An empty clOrdId may be returned by OKX; the caller must already
+        // bind the exchange order. A conflicting supplied clOrdId is never
+        // evidence for the managed order.
+        if expected_client_id.is_some_and(|id| {
+            !source.client_order_id.is_empty() && source.client_order_id != id
+        }) {
+            return Err(StoreError::Invalid("SPOT_FILL_CLIENT_ID_CONFLICT"));
+        }
         Ok(Some(source.bill_id))
     }
 }

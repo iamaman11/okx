@@ -162,6 +162,7 @@ async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
     };
 
     let f = fixture().await;
+    crate::accounts::native_trade_contracts::filled_fixture::install_fixture_opening(&f).await;
     let capture = f._account.recorded_capture_gate.write().await;
     let account = f.config.account_key.wire();
     let policy_revision = i64::try_from(f.authority.state.revision).unwrap();

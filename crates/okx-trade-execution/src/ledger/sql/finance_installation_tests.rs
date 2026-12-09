@@ -1217,6 +1217,15 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap()
         );
         let fill = page.fills[0].clone();
+        assert!(matches!(
+            AccountStore::verified_spot_fill_bill_id_sql(
+                &tx,
+                Some(scope),
+                &fill,
+                Some("foreignclient")
+            ),
+            Err(StoreError::Invalid("SPOT_FILL_CLIENT_ID_CONFLICT"))
+        ));
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
         let projected =
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)

@@ -321,10 +321,20 @@ impl AccountStore {
                     currency: source.8.clone(),
                     side: source.9.clone(),
                 };
-                let bill_id = Self::verified_spot_fill_bill_id_sql(db, scope, &fill)?
-                    .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
-                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                Self::verify_managed_spot_buy_fill_sql(db, scope, intent, &fill)?;
+                let bill_id = Self::verified_spot_fill_bill_id_sql(
+                    db,
+                    scope,
+                    &fill,
+                    Some(&intent.client_order_id),
+                )?
+                .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
+                // This guard scans all attributed fills, including rows beyond
+                // the requested frontier. Run it once in the same SQL snapshot;
+                // each row still checks exact identity, time, size and price.
+                if count == 1 {
+                    let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_buy_fill_sql(db, scope, intent, &fill)?;
+                }
                 let effect = crate::finance::cash_spot_fill_effect(&fill)?;
                 let cost = effect
                     .opening_cost_quote
@@ -841,7 +851,7 @@ impl AccountStore {
                     currency: currency.clone(),
                     side: "buy".into(),
                 };
-                let original = Self::verified_spot_fill_bill_id_sql(db, scope, &cash_fill)?
+                let original = Self::verified_spot_fill_bill_id_sql(db, scope, &cash_fill, None)?
                     .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
                 if original.is_empty()
                     || proof.bill_id.as_deref() != Some(original.as_str())
