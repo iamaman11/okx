@@ -45,6 +45,13 @@ pub struct AccountCensusSnapshot {
     pub policy: AccountPolicySnapshot,
 }
 
+/// Scheduling address only, derived from the validated immutable plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryCandidate {
+    pub intent_id: String,
+    pub deadline: i64,
+}
+
 impl AccountStore {
     pub(crate) fn active_intents_sql(
         db: &Connection,
@@ -82,6 +89,43 @@ impl AccountStore {
         offset: usize,
         now: i64,
     ) -> StoreResult<Vec<StoredIntent>> {
+        let ids = Self::reconcilable_intent_ids_sql(db, scope, limit, offset, now)?;
+        Self::census_load_intents(db, scope, ids)
+    }
+
+    pub(crate) fn recovery_candidates_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        limit: usize,
+        offset: usize,
+        now: i64,
+    ) -> StoreResult<Vec<RecoveryCandidate>> {
+        Self::reconcilable_intent_ids_sql(db, Some(scope), limit, offset, now)?
+            .into_iter()
+            .map(|id| {
+                let product = Self::find_product_intent_sql(db, Some(scope), "intent_id", &id)?
+                    .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+                Ok(match product {
+                    TradeIntentReadback::Contract(intent) => RecoveryCandidate {
+                        intent_id: intent.intent_id,
+                        deadline: intent.deadline,
+                    },
+                    TradeIntentReadback::CashSpot(intent) => RecoveryCandidate {
+                        intent_id: intent.intent_id,
+                        deadline: intent.deadline,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    fn reconcilable_intent_ids_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        limit: usize,
+        offset: usize,
+        now: i64,
+    ) -> StoreResult<Vec<String>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -126,7 +170,7 @@ impl AccountStore {
         let ids = q
             .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        Self::census_load_intents(db, scope, ids)
+        Ok(ids)
     }
 
     fn census_load_intents(

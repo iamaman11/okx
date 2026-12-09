@@ -48,7 +48,8 @@ pub use trade_reads::{
 #[path = "account_census_reads.rs"]
 mod census_reads;
 pub use census_reads::{
-    AccountCensusRequest, AccountCensusSnapshot, AccountPositionCensus, TerminalPeerSources,
+    AccountCensusRequest, AccountCensusSnapshot, AccountPositionCensus, RecoveryCandidate,
+    TerminalPeerSources,
 };
 
 #[path = "account_captured_fills.rs"]

@@ -30,6 +30,30 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    /// Product-aware scheduling through the same bounded SQL query.
+    pub async fn recovery_candidates(
+        &self,
+        account: String,
+        limit: usize,
+        offset: usize,
+        deadline: Instant,
+    ) -> StoreResult<Vec<crate::RecoveryCandidate>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let candidates = AccountStore::recovery_candidates_sql(
+                &tx,
+                (&installation, &account),
+                limit,
+                offset,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit()?;
+            Ok(candidates)
+        })
+        .await
+    }
+
     pub async fn lookup_intent(
         &self,
         account: String,

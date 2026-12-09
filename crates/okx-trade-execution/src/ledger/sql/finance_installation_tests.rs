@@ -962,6 +962,18 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
     );
     {
         let tx = db.transaction().unwrap();
+        assert!(
+            AccountStore::recovery_candidates_sql(&tx, scope, 16, 0, 99)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            AccountStore::recovery_candidates_sql(&tx, scope, 16, 0, 100).unwrap(),
+            vec![crate::RecoveryCandidate {
+                intent_id: "cash-intent".into(),
+                deadline: 100,
+            }]
+        );
         tx.execute_batch("SAVEPOINT cash_no_send").unwrap();
         tx.execute(
             "INSERT INTO operation_receipts(
@@ -995,6 +1007,11 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap()
         );
         assert!(AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap());
+        assert!(
+            AccountStore::recovery_candidates_sql(&tx, scope, 16, 0, 102)
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             !AccountStore::reject_unsent_sql(
                 &tx,

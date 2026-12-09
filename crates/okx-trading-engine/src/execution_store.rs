@@ -143,6 +143,18 @@ impl ExecutionStore {
             .await
     }
 
+    pub async fn recovery_candidates(
+        &self,
+        deadline: Instant,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<okx_trade_execution::RecoveryCandidate>> {
+        let Self { owner, account } = self;
+        owner
+            .recovery_candidates(account.wire.clone(), limit, offset, deadline)
+            .await
+    }
+
     pub async fn entry_late_pending(&self, deadline: Instant, id: String) -> StoreResult<bool> {
         let Self { owner, account } = self;
         owner

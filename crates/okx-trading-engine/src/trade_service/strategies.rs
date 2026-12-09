@@ -873,7 +873,7 @@ impl TradeService {
                 let mut result = r
                     .execution
                     .store
-                    .reconcilable_intents_page(deadline(), RECOVERY_BATCH, offset)
+                    .recovery_candidates(deadline(), RECOVERY_BATCH, offset)
                     .await;
                 if result.as_ref().is_ok_and(Vec::is_empty) && offset != 0 {
                     // The candidate set shrank after successful recovery.
@@ -882,7 +882,7 @@ impl TradeService {
                     result = r
                         .execution
                         .store
-                        .reconcilable_intents_page(deadline(), RECOVERY_BATCH, 0)
+                        .recovery_candidates(deadline(), RECOVERY_BATCH, 0)
                         .await;
                 }
                 match result {
