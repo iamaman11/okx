@@ -160,8 +160,7 @@ impl FuturesLifecycleBatch {
     ) -> StoreResult<Vec<FinanceEntry>> {
         let mut losses = Vec::new();
         for entry in &self.strategy_entries {
-            if let Some(loss) =
-                crate::finance::futures_strategy_loss_candidate(entry, conversion)?
+            if let Some(loss) = crate::finance::futures_strategy_loss_candidate(entry, conversion)?
             {
                 losses.push(loss);
             }
