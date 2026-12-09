@@ -1046,6 +1046,28 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert_eq!(principal.bills[0].amount, Decimal::new(999, 4));
         AccountStore::record_source_fills_sql(&tx, Some(scope), &page.fills).unwrap();
         AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &capture, 45).unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &capture.cursor).unwrap();
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            IntentState::Acknowledged,
+            Some("order-1"),
+            "recorded-cash-ack",
+            41,
+        )
+        .unwrap();
+        let cost =
+            AccountStore::intent_fill_cost_evidence_sql(&tx, Some(scope), "cash-intent", 45)
+                .unwrap();
+        assert_eq!(cost.filled_quantity, Decimal::new(1, 1));
+        assert_eq!(cost.gross_notional_usdt, Decimal::from(10));
+        assert_eq!(cost.conservative_fee_usdt, Decimal::new(1, 2));
+        assert_eq!(
+            cost,
+            AccountStore::intent_fill_cost_evidence_sql(&tx, Some(scope), "cash-intent", 45)
+                .unwrap()
+        );
         let fill = page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
         let projected =

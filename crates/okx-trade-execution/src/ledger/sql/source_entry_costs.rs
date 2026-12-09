@@ -36,6 +36,18 @@ impl AccountStore {
         if through < meta.initialized_at {
             return Err(StoreError::Invalid("ENTRY_FILL_WINDOW_INVALID"));
         }
+        let cash = match scope {
+            Some(scope) => match Self::find_product_intent_sql(
+                db,
+                Some(scope),
+                "intent_id",
+                intent_id,
+            )? {
+                Some(TradeIntentReadback::CashSpot(intent)) => Some(intent),
+                _ => None,
+            },
+            None => None,
+        };
         let (
             plan_hash,
             instrument,
@@ -56,8 +68,20 @@ impl AccountStore {
             String,
             String,
             String,
-        ) = db
-            .query_row(
+        ) = if let Some(intent) = &cash {
+            (
+                intent.plan_hash.clone(),
+                intent.instrument_id.clone(),
+                String::new(),
+                false,
+                intent.plan.purchase.quote_currency().into(),
+                intent.risk_increase,
+                "buy".into(),
+                intent.plan.purchase.estimate().gross_base.normalize().to_string(),
+                intent.plan.purchase.limit_price().normalize().to_string(),
+            )
+        } else {
+            db.query_row(
                 match scope {
                     None => {
                         "SELECT i.plan_hash,i.instrument_id,p.contract_value,p.inverse,
@@ -91,13 +115,17 @@ impl AccountStore {
                 },
             )
             .optional()?
-            .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?;
-        // A symbol chooses the source address only. Dated executions must
-        // also match native immutable fill/bill provenance below.
-        let contract = crate::finance::LinearUsdtContract::parse(&instrument)
-            .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
-        let partition = contract.fill_partition();
-        let dated = contract.is_dated();
+            .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?
+        };
+        // Cash uses native BASE units. Contract value is meaningful only
+        // for the original derivative path, never as a synthetic SPOT lot.
+        let (partition, dated) = if cash.is_some() {
+            ("SPOT", false)
+        } else {
+            let contract = crate::finance::LinearUsdtContract::parse(&instrument)
+                .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
+            (contract.fill_partition(), contract.is_dated())
+        };
         if dated && scope.is_none() {
             return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
         }
@@ -161,7 +189,11 @@ impl AccountStore {
         if exchange_order_id.is_empty() || reservation_key.is_empty() || posted_at <= 0 {
             return Err(StoreError::Invalid("ENTRY_FILL_ORDER_UNVERIFIED"));
         }
-        let ct = decimal(contract_value.clone())?;
+        let ct = if cash.is_some() {
+            None
+        } else {
+            Some(decimal(contract_value.clone())?)
+        };
         let planned_qty = decimal(planned_quantity.clone())?;
         let price_bound = decimal(bound_price.clone())?;
         if !matches!(side.as_str(), "buy" | "sell")
@@ -170,7 +202,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("ENTRY_FILL_PLAN_INVALID"));
         }
-        if ct <= Decimal::ZERO {
+        if ct.is_some_and(|value| value <= Decimal::ZERO) {
             return Err(StoreError::Invalid("ENTRY_FILL_CONTRACT_INVALID"));
         }
         // A cursor watermark or private generation can advance after an
@@ -179,7 +211,11 @@ impl AccountStore {
         // Otherwise a lost Worker ACK changes digest on ordinary recapture.
         let mut hasher = Sha256::new();
         let header = serde_json::to_vec(&(
-            "okx.intent-fill-cost-evidence/v1",
+            if cash.is_some() {
+                "okx.intent-cash-fill-cost-evidence/v1"
+            } else {
+                "okx.intent-fill-cost-evidence/v1"
+            },
             meta.account_key.as_str(),
             meta.installation_id.as_str(),
             intent_id,
@@ -240,7 +276,7 @@ impl AccountStore {
             if source.1 != instrument
                 || source.4 < meta.initialized_at
                 || source.4 < posted_at
-                || source.8 != "USDT"
+                || (cash.is_none() && source.8 != "USDT")
                 || source.9 != side
                 || source.0.is_empty()
                 || source.2.is_empty()
@@ -268,15 +304,48 @@ impl AccountStore {
             if filled_qty > planned_qty {
                 return Err(StoreError::Invalid("ENTRY_FILL_QUANTITY_EXCEEDED"));
             }
-            let gross = qty
-                .checked_mul(ct)
-                .and_then(|v| v.checked_mul(price))
-                .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+            let (gross, fee_usdt) = if let Some(intent) = &cash {
+                let fill = Fill {
+                    fill_id: source.0.clone(),
+                    instrument_id: source.1.clone(),
+                    trade_id: source.2.clone(),
+                    exchange_order_id: source.3.clone(),
+                    intent_id: Some(intent_id.into()),
+                    time: source.4,
+                    qty,
+                    price,
+                    fee,
+                    currency: source.8.clone(),
+                    side: source.9.clone(),
+                };
+                let bill_id = Self::verified_spot_fill_bill_id_sql(db, scope, &fill)?
+                    .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                Self::verify_managed_spot_buy_fill_sql(db, scope, intent, &fill)?;
+                let effect = crate::finance::cash_spot_fill_effect(&fill)?;
+                let cost = effect
+                    .opening_cost_quote
+                    .ok_or(StoreError::Invalid("SPOT_ENTRY_FEE_VALUATION_UNPROVEN"))?;
+                let debit = cost
+                    .checked_sub(effect.gross_notional_quote)
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+                let proof = serde_json::to_vec(&bill_id)
+                    .map_err(|_| StoreError::Invalid("ENTRY_FILL_DIGEST_INVALID"))?;
+                hasher.update((proof.len() as u64).to_le_bytes());
+                hasher.update(proof);
+                (effect.gross_notional_quote, debit)
+            } else {
+                let gross = qty
+                    .checked_mul(ct.ok_or(StoreError::Invalid("ENTRY_FILL_CONTRACT_INVALID"))?)
+                    .and_then(|v| v.checked_mul(price))
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+                (gross, super::finance::entry_fee_debit(fee))
+            };
             notional = notional
                 .checked_add(gross)
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             fees = fees
-                .checked_add(super::finance::entry_fee_debit(fee))
+                .checked_add(fee_usdt)
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             // Preserve the established SWAP preimage. Dated executions
             // additionally bind the exact separately captured native bill.

@@ -232,9 +232,19 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         fill: &Fill,
     ) -> StoreResult<bool> {
+        Ok(Self::verified_spot_fill_bill_id_sql(db, scope, fill)?.is_some())
+    }
+
+    /// The original bill identity is part of the authenticated fill proof.
+    /// Empty means the venue has not supplied a bill address yet.
+    pub(crate) fn verified_spot_fill_bill_id_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        fill: &Fill,
+    ) -> StoreResult<Option<String>> {
         let key = format!("spot-fill-source:{}", fill.fill_id);
         let Some(receipt) = Self::operation_sql(db, scope, &key)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let source: CashSpotSourceReceipt = serde_json::from_str(&receipt.result_ref)
             .map_err(|_| StoreError::Invalid("SPOT_FILL_SOURCE_CORRUPT"))?;
@@ -247,6 +257,6 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_FILL_SOURCE_CORRUPT"));
         }
         source.verify_fill(fill)?;
-        Ok(true)
+        Ok(Some(source.bill_id))
     }
 }
