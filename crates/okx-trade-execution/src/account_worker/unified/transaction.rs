@@ -367,6 +367,29 @@ fn apply_original_unified_finance_inner(
             AccountStore::record_source_fills_sql(tx, Some((installation, &account)), &fills)?;
             Ok(UnifiedFinanceWriteReceipt::SourceFillsRecorded)
         }
+        #[cfg(test)]
+        UnifiedFinanceWrite::PrepareCashSpot {
+            account,
+            decision,
+            intent,
+        } => {
+            let scope = (installation, account.as_str());
+            let inserted =
+                AccountStore::prepare_cash_spot_sql_transaction(tx, scope, &decision, &intent)?;
+            let saved = AccountStore::read_cash_spot_intent_sql(
+                tx,
+                scope,
+                &intent.idempotency_key,
+            )?
+            .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+            if saved.request_hash != intent.request_hash {
+                return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
+            }
+            Ok(UnifiedFinanceWriteReceipt::Prepared {
+                inserted,
+                intent_id: saved.intent_id,
+            })
+        }
         UnifiedFinanceWrite::Prepare {
             account,
             decision,

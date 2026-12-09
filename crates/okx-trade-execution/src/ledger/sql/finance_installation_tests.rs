@@ -615,18 +615,61 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
     intent.plan_hash = intent.cash_plan_hash(scope.0, scope.1).unwrap();
     {
         let tx = db.transaction().unwrap();
-        assert!(
-            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &intent)
-                .unwrap()
+        use crate::account_worker::{
+            UnifiedFinanceWrite, UnifiedFinanceWriteReceipt,
+            apply_original_unified_finance_transaction,
+        };
+        let prepare = |decision: &Decision, intent: &NewIntent<CashSpotIntentPlan>| {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::PrepareCashSpot {
+                    account: scope.1.into(),
+                    decision: decision.clone(),
+                    intent: intent.clone(),
+                },
+            )
+        };
+        assert_eq!(
+            prepare(&decision, &intent).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared {
+                inserted: true,
+                intent_id: intent.intent_id.clone(),
+            }
         );
-        assert!(
-            !AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &intent)
-                .unwrap()
+        assert_eq!(
+            prepare(&decision, &intent).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared {
+                inserted: false,
+                intent_id: intent.intent_id.clone(),
+            }
+        );
+        let mut replay = intent.clone();
+        replay.intent_id = "recomputed-intent".into();
+        replay.client_order_id = "recomputedclient".into();
+        replay.plan_hash = replay.cash_plan_hash(scope.0, scope.1).unwrap();
+        assert_eq!(
+            prepare(&decision, &replay).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared {
+                inserted: false,
+                intent_id: intent.intent_id.clone(),
+            }
+        );
+        replay.request_hash = "different-request".into();
+        replay.plan_hash = replay.cash_plan_hash(scope.0, scope.1).unwrap();
+        assert!(matches!(
+            prepare(&decision, &replay),
+            Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"))
+        ));
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM intents", [], |r| r.get(0))
+                .unwrap(),
+            1
         );
         let mut changed = intent.clone();
         changed.plan.stop_price = Decimal::from(94);
         assert!(matches!(
-            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &changed),
+            prepare(&decision, &changed),
             Err(StoreError::Invalid("SPOT_INTENT_LOSS_MISMATCH"))
         ));
         changed.plan.planned_loss_usd = changed
@@ -636,7 +679,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap()
             .planned_loss_usd;
         assert!(matches!(
-            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &decision, &changed),
+            prepare(&decision, &changed),
             Err(StoreError::Invalid("SPOT_INTENT_PLAN_HASH_MISMATCH"))
         ));
         assert!(matches!(
@@ -752,10 +795,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         peer.plan_hash = peer.cash_plan_hash(scope.0, scope.1).unwrap();
         let mut peer_decision = decision.clone();
         peer_decision.decision_id = "peer-decision".into();
-        assert!(
-            AccountStore::prepare_cash_spot_sql_transaction(&tx, scope, &peer_decision, &peer)
-                .unwrap()
-        );
+        assert!(matches!(
+            prepare(&peer_decision, &peer).unwrap(),
+            UnifiedFinanceWriteReceipt::Prepared { inserted: true, .. }
+        ));
         use crate::risk::money::RiskAmount;
         let amt = |raw: &str| RiskAmount::parse(raw).unwrap();
         let census = crate::risk::VerifiedCensus {

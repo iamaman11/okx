@@ -278,6 +278,14 @@ pub(crate) enum UnifiedFinanceWrite {
         decision: crate::Decision,
         intent: crate::NewIntent,
     },
+    /// Cash PREPARE through the original command/savepoint. No live caller
+    /// until cash reservation, reconciliation and recovery are supported.
+    #[cfg(test)]
+    PrepareCashSpot {
+        account: String,
+        decision: crate::Decision,
+        intent: crate::NewIntent<crate::CashSpotIntentPlan>,
+    },
     /// An installation-wide policy update, including all original account
     /// policy rows and the campaign RiskBook CAS revision, in ONE COMMIT.
     ApplyPolicy {
