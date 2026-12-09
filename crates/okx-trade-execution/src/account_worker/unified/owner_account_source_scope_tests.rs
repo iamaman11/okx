@@ -2001,15 +2001,17 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     ));
     let before = owner
         .submit(|db| {
-                Ok((
-                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
-                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
-                    db.query_row::<i64, _, _>(
-                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'",
-                        [],
-                        |r| r.get(0),
-                    )?,
-                ))
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM bills", [], |r| r.get(0))?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| {
+                    r.get(0)
+                })?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
         })
         .await
         .unwrap();
@@ -2022,31 +2024,33 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     }
     let committed = owner
         .submit(|db| {
-                Ok((
-                    db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| r.get(0))?,
-                    db.query_row::<i64, _, _>(
-                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'
-                         AND operation_id='entry-bill:sequence-intent:same-bill'",
-                        [],
-                        |r| r.get(0),
-                    )?,
-                    db.query_row::<i64, _, _>(
-                        "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_INDEX'
-                         AND operation_id='entry-bill-owner:same-bill'",
-                        [],
-                        |r| r.get(0),
-                    )?,
-                    db.query_row::<String, _, _>(
-                        "SELECT amount FROM finance_totals WHERE component='FEE' AND currency='USDT'",
-                        [],
-                        |r| r.get(0),
-                    )?,
-                    db.query_row::<i64, _, _>(
-                        "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
-                        [],
-                        |r| r.get(0),
-                    )?,
-                ))
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM futures_bill_sources", [], |r| {
+                    r.get(0)
+                })?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_PROVEN'
+                     AND operation_id='entry-bill:sequence-intent:same-bill'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM operation_receipts WHERE kind='ENTRY_ORDER_FEE_INDEX'
+                     AND operation_id='entry-bill-owner:same-bill'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT amount FROM finance_totals WHERE component='FEE' AND currency='USDT'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='FEE'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
         })
         .await
         .unwrap();
