@@ -137,7 +137,10 @@ impl TradeService {
             if remaining_exposure {
                 if local_reduction
                     && i.plan.operation == "close"
-                    && i.instrument_id.ends_with("-USDT-SWAP")
+                    && okx_trade_execution::finance::linear_usdt_contract_fill_partition(
+                        &i.instrument_id,
+                    )
+                    .is_some()
                 {
                     let venue = order.ok_or("LOCAL_CLOSE_ORDER_READBACK_MISSING")?;
                     let venue_at = verified_terminal_order_update_time(i, order)?;

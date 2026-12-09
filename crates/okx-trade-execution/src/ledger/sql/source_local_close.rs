@@ -55,6 +55,30 @@ impl AccountStore {
             Self::local_terminal_close_evidence_sql(tx, scope, id, order_id, filled, venue_at)?;
         let intent = Self::find_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
+        // A dated reduction may have a valid execution proof while its
+        // position still awaits a lifecycle reconciliation. Do not release
+        // the local marker until the original owner has projected all fills.
+        if crate::finance::linear_usdt_contract_fill_partition(&intent.instrument_id)
+            == Some("FUTURES")
+        {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+            let unresolved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+                 USING(installation_id,account_key,fill_id)
+                 WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?3)
+                 OR EXISTS(SELECT 1 FROM position_lots
+                 WHERE installation_id=?1 AND account_key=?2 AND instrument_id=?3
+                 AND remaining_qty<>'0')",
+                params![installation, account, intent.instrument_id],
+                |r| r.get(0),
+            )?;
+            if unresolved {
+                return Err(StoreError::Invalid(
+                    "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED",
+                ));
+            }
+        }
         let local_key = format!("local:{id}");
         let key = format!("local-terminal-release:{id}");
         let prior = Self::operation_sql(tx, scope, &key)?;
@@ -92,13 +116,20 @@ impl AccountStore {
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
+        let partition = crate::finance::linear_usdt_contract_fill_partition(&intent.instrument_id)
+            .ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+        let dated = partition == "FUTURES";
         if intent.risk_increase
             || !intent.state.terminal()
             || intent.exchange_order_id.as_deref() != Some(order_id)
             || venue_filled > intent.plan.quantity
             || venue_filled <= Decimal::ZERO
             || venue_updated_at <= 0
-            || !intent.instrument_id.ends_with("-USDT-SWAP")
+            || (dated
+                && (scope.is_none()
+                    || intent.plan.inverse
+                    || intent.plan.settlement_currency != "USDT"
+                    || !matches!(intent.plan.operation.as_str(), "close" | "reduce")))
         {
             return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
         }
@@ -111,7 +142,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("LOCAL_CLOSE_RECEIPT_MISMATCH"));
         }
-        for (source, partition) in [("fills", "SWAP"), ("bills", "account")] {
+        for (source, partition) in [("fills", partition), ("bills", "account")] {
             let cursor = Self::entry_settlement_cursor_sql(db, scope, source, partition)?
                 .ok_or(StoreError::Invalid("LOCAL_CLOSE_SOURCE_MISSING"))?;
             if cursor.generation <= 0
@@ -122,6 +153,15 @@ impl AccountStore {
                 return Err(StoreError::Invalid("LOCAL_CLOSE_SOURCE_INCOMPLETE"));
             }
         }
+        let dated_frontier = if dated {
+            let state = Self::source_capture_state_sql(db, scope)?;
+            Some(super::super::captured_fills::futures_history_frontier(
+                &state,
+                venue_updated_at,
+            )?)
+        } else {
+            None
+        };
         // Read each attributed close fill (including unmatched records) so
         // an INNER JOIN cannot silently conceal an unpaid or unlinked fee.
         let mut total = Decimal::ZERO;
@@ -157,14 +197,45 @@ impl AccountStore {
                 let trade: String = row.get(4)?;
                 let bill: Option<String> = row.get(5)?;
                 let direction: Option<String> = row.get(6)?;
-                if qty <= Decimal::ZERO
-                    || direction.as_deref() != Some("CLOSE")
-                    || bill.as_deref().is_none_or(str::is_empty)
-                    || trade.is_empty()
-                {
+                if qty <= Decimal::ZERO || trade.is_empty() {
                     return Err(StoreError::Invalid("LOCAL_CLOSE_FILL_OR_BILL_UNVERIFIED"));
                 }
-                let bill = bill.unwrap();
+                let bill = if let Some(frontier) = dated_frontier {
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+                    let bound =
+                        Self::bind_futures_history_fill_sql(db, installation, account, &fill_id)?;
+                    if !matches!(
+                        bound.effect,
+                        crate::finance::FuturesHistoricalEffect::Reduce { .. }
+                    ) || bound.contracts != qty
+                        || bound.at_ms > venue_updated_at
+                        || currency != "USDT"
+                    {
+                        return Err(StoreError::Invalid("LOCAL_CLOSE_FILL_OR_BILL_UNVERIFIED"));
+                    }
+                    let (posted, reported): (i64, String) = db.query_row(
+                        "SELECT b.time,s.reported_fee FROM futures_bill_sources s
+                         JOIN bills b USING(installation_id,account_key,bill_id)
+                         WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3",
+                        params![installation, account, bound.bill_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    if posted < bound.at_ms
+                        || posted > frontier
+                        || Decimal::from_str_exact(&reported).ok() != Some(fee)
+                    {
+                        return Err(StoreError::Invalid("LOCAL_CLOSE_FEE_BILL_UNVERIFIED"));
+                    }
+                    bound.bill_id
+                } else {
+                    if direction.as_deref() != Some("CLOSE")
+                        || bill.as_deref().is_none_or(str::is_empty)
+                    {
+                        return Err(StoreError::Invalid("LOCAL_CLOSE_FILL_OR_BILL_UNVERIFIED"));
+                    }
+                    bill.unwrap()
+                };
                 // Verify the separate bill's exact trade/order provenance and
                 // canonical fee entry; two candidate bills never count as one.
                 let mut evidence = db.prepare(if scope.is_some() {
@@ -200,9 +271,13 @@ impl AccountStore {
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                     )?
                     .collect::<Result<Vec<_>, _>>()?;
-                if matched.len() != 1
-                    || decimal(matched[0].0.clone())? != fee
-                    || matched[0].1 != currency
+                // An explicitly reported zero FUTURES fee has no cash
+                // journal row. The original paired native bill already
+                // proves zero; a missing nonzero fee never passes.
+                if !(dated && fee == Decimal::ZERO && matched.is_empty())
+                    && (matched.len() != 1
+                        || decimal(matched[0].0.clone())? != fee
+                        || matched[0].1 != currency)
                 {
                     return Err(StoreError::Invalid("LOCAL_CLOSE_FEE_BILL_UNVERIFIED"));
                 }

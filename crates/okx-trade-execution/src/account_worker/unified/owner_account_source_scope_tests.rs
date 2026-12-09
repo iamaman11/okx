@@ -1107,8 +1107,9 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
 async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once() {
     use crate::finance::FuturesPositionSide;
     use crate::{
-        AccountStore, Decision, FuturesBillSource, FuturesEventPriceKind, FuturesEventPriceSource,
-        FuturesFillSource, FuturesLifecycleAddress, FuturesSourceRegion, IntentPlan, NewIntent,
+        AccountStore, CentralReceipt, Decision, FuturesBillSource, FuturesEventPriceKind,
+        FuturesEventPriceSource, FuturesFillSource, FuturesLifecycleAddress, FuturesSourceRegion,
+        IntentPlan, NewIntent,
     };
 
     let root = std::env::temp_dir().join(format!(
@@ -1196,6 +1197,28 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             close_intent.plan.limit_price = Decimal::from(105);
             close_intent.plan.planned_loss_usd = Decimal::ZERO;
             AccountStore::prepare_sql_transaction(&tx, scope, &close_decision, &close_intent)?;
+            AccountStore::reserve_sql_transaction(
+                &tx,
+                scope,
+                &CentralReceipt {
+                    reservation_key: "local:sequence-close-intent".into(),
+                    account_key: account.clone(),
+                    installation_id: INSTALLATION.into(),
+                    instance_id: Some("manual".into()),
+                    intent_id: close_intent.intent_id.clone(),
+                    plan_hash: close_intent.plan_hash.clone(),
+                    policy_revision: 1,
+                    receipt_hash: "fixture-local-close".into(),
+                    requested_loss_usd: Decimal::ZERO,
+                    conversion_digest: "fixture-fx".into(),
+                },
+                152,
+            )?;
+            tx.execute(
+                "UPDATE risk_receipts SET state='TERMINAL_PENDING_CENTRAL'
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-close-intent'",
+                rusqlite::params![INSTALLATION, account],
+            )?;
             let changed = tx.execute(
                 "UPDATE intents SET state='FILLED',exchange_order_id='same-order'
                  WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-intent'",
@@ -1378,6 +1401,57 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             deadline(),
         )
     };
+    // The existing local close proof accepts the exact native reduction
+    // and its explicitly zero fee, but cannot release an unprojected lot.
+    let close_proof = owner
+        .submit(|db| {
+            let tx = db.transaction()?;
+            let account = key('a');
+            let scope = (INSTALLATION, account.as_str());
+            let proof = AccountStore::local_terminal_close_evidence_sql(
+                &tx,
+                Some(scope),
+                "sequence-close-intent",
+                "close-order",
+                Decimal::ONE,
+                157,
+            )?;
+            assert_eq!(proof.0, Decimal::ONE);
+            assert_eq!(proof.1, 1);
+            assert_eq!(proof.2, 1);
+            assert_eq!(proof.3, Decimal::ZERO);
+            AccountStore::record_local_close_terminal_evidence_sql(
+                &tx,
+                scope,
+                "sequence-close-intent",
+                "close-order",
+                Decimal::ONE,
+                157,
+                200,
+            )?;
+            assert!(matches!(
+                AccountStore::acknowledge_local_terminal_close_sql(
+                    &tx,
+                    Some(scope),
+                    "sequence-close-intent",
+                    "close-order",
+                    Decimal::ONE,
+                    157,
+                    200,
+                ),
+                Err(StoreError::Invalid(
+                    "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED"
+                ))
+            ));
+            // Keep the original terminal-delivery witness's independent
+            // admission fixture unchanged: this read-only test transaction
+            // is not a real local release.
+            tx.rollback()?;
+            Ok(proof.4)
+        })
+        .await
+        .unwrap();
+    assert_eq!(close_proof.len(), 64);
     let pending = owner
         .pending_futures_delivery(key('a'), deadline())
         .await
@@ -1677,6 +1751,26 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     ));
     assert_eq!(apply(evidence.clone()).await.unwrap(), 2);
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
+    owner
+        .submit(|db| {
+            let tx = db.transaction()?;
+            let account = key('a');
+            for _ in 0..2 {
+                AccountStore::acknowledge_local_terminal_close_sql(
+                    &tx,
+                    Some((INSTALLATION, &account)),
+                    "sequence-close-intent",
+                    "close-order",
+                    Decimal::ONE,
+                    157,
+                    200,
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let (ready, admission) = check_manual().await.unwrap();
     assert!(ready);
     assert_eq!(admission.unwrap(), None);
@@ -2176,7 +2270,10 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         .await
         .unwrap();
     assert_eq!(settled.0.cumulative_entry_usd, Decimal::new(1001, 1));
-    assert_eq!(settled.1.cumulative_entry_usd, settled.0.cumulative_entry_usd);
+    assert_eq!(
+        settled.1.cumulative_entry_usd,
+        settled.0.cumulative_entry_usd
+    );
     let committed = owner
         .submit(|db| {
             Ok((
