@@ -1620,6 +1620,35 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         )
         .await
         .unwrap();
+    // Account cash is visible before terminal reconciliation, but cannot
+    // authorize manual new risk until the original projection commits.
+    let check_manual = || {
+        owner.submit(|db| {
+            let account = key('a');
+            let scope = Some((INSTALLATION, account.as_str()));
+            let risk = AccountStore::financial_risk_sql(db, scope, 200, None)?;
+            let admission = AccountStore::check_financial_admission_sql(
+                db,
+                scope,
+                &crate::FinancialAdmissionRequest {
+                    daily_loss_limit_usd: Decimal::from(100),
+                    max_drawdown_ratio: Decimal::ONE,
+                    candidate_loss_usd: Decimal::ONE,
+                    strategy_instance: "manual".into(),
+                    strategy_limits: None,
+                    record_risk_state: false,
+                },
+                200,
+            );
+            Ok((risk.nav_complete, admission))
+        })
+    };
+    let (ready, admission) = check_manual().await.unwrap();
+    assert!(!ready);
+    assert!(matches!(
+        admission,
+        Err(StoreError::Invalid("FINANCIAL_SOURCE_INCOMPLETE_OR_STALE"))
+    ));
     let evidence = crate::StrategyValuationEvidence {
         account_key: key('a'),
         account_nav_source: "sequence-flat-snapshot".into(),
@@ -1648,6 +1677,9 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     ));
     assert_eq!(apply(evidence.clone()).await.unwrap(), 2);
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
+    let (ready, admission) = check_manual().await.unwrap();
+    assert!(ready);
+    assert_eq!(admission.unwrap(), None);
     assert!(
         owner
             .pending_futures_delivery(key('a'), deadline())

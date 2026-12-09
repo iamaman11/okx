@@ -70,11 +70,20 @@ impl AccountStore {
         } else {
             (Decimal::ZERO, 0, false)
         };
+        // A captured cash NAV is needed by terminal reconciliation itself.
+        // It is not a complete risk observation while futures fills remain
+        // unprojected, including for manual admission without strategy NAV.
+        let futures_pending = match account_scope {
+            Some((installation, account)) => {
+                Self::pending_futures_projection_sql(db, installation, account)?
+            }
+            None => false,
+        };
         Ok((
             FinancialRisk {
                 daily_loss_usd,
                 drawdown_ratio: drawdown,
-                nav_complete: complete,
+                nav_complete: complete && !futures_pending,
                 source_as_of: asof,
             },
             None,
