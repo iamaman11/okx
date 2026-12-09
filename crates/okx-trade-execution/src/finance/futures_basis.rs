@@ -166,6 +166,19 @@ fn notional(qty: Decimal, value: Decimal, price: Decimal) -> StoreResult<Decimal
     exact_mul(exact_mul(qty, value)?, price)
 }
 
+/// A dated USDT instrument address, never proof of its trading mechanics.
+pub(crate) fn dated_usdt_contract_address(instrument: &str) -> bool {
+    instrument.rsplit_once('-').is_some_and(|(family, expiry)| {
+        family.strip_suffix("-USDT").is_some_and(|base| {
+            !base.is_empty()
+                && base
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        }) && expiry.len() == 6
+            && expiry.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 pub fn replay_linear_futures_basis(
     history: &FuturesBasisHistory,
 ) -> StoreResult<FuturesBasisReplay> {
@@ -173,18 +186,7 @@ pub fn replay_linear_futures_basis(
     if history.anchor_at_ms <= 0
         || history.event_at_ms <= history.anchor_at_ms
         || history.contract_value <= Decimal::ZERO
-        || !history
-            .instrument_id
-            .rsplit_once('-')
-            .is_some_and(|(family, expiry)| {
-                family.strip_suffix("-USDT").is_some_and(|base| {
-                    !base.is_empty()
-                        && base
-                            .bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                }) && expiry.len() == 6
-                    && expiry.bytes().all(|b| b.is_ascii_digit())
-            })
+        || !dated_usdt_contract_address(&history.instrument_id)
     {
         return Err(invalid);
     }

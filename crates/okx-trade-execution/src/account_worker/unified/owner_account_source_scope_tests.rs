@@ -1857,7 +1857,8 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
 #[tokio::test]
 async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     use crate::{
-        AccountStore, Decision, FuturesBillSource, FuturesFillSource, IntentPlan, NewIntent,
+        AccountStore, CentralReceipt, Decision, FuturesBillSource, FuturesFillSource, IntentPlan,
+        NewIntent,
     };
     let root = std::env::temp_dir().join(format!(
         "okx-futures-entry-fee-{}-{}",
@@ -1927,6 +1928,24 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
                 instrument_id: INSTRUMENT.into(),
             };
             AccountStore::prepare_sql_transaction(&tx, scope, &decision, &intent)?;
+            // Historical reservation/ACK fixture, not RiskBook authority.
+            AccountStore::reserve_sql_transaction(
+                &tx,
+                scope,
+                &CentralReceipt {
+                    reservation_key: "sequence-reservation".into(),
+                    account_key: account.clone(),
+                    installation_id: INSTALLATION.into(),
+                    instance_id: Some("manual".into()),
+                    intent_id: intent.intent_id.clone(),
+                    plan_hash: intent.plan_hash.clone(),
+                    policy_revision: 1,
+                    receipt_hash: "fixture-receipt".into(),
+                    requested_loss_usd: Decimal::ONE,
+                    conversion_digest: "fixture-fx".into(),
+                },
+                120,
+            )?;
             // Historical ACK only: no production order admission is exercised here.
             let changed = tx.execute(
                 "UPDATE intents SET state='FILLED',exchange_order_id='same-order',begin_post_at=140
@@ -1958,6 +1977,22 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         .ingest_captured_fills(key('a'), fill_page, conversion())
         .await
         .unwrap();
+
+    let costs = || {
+        owner.submit(|db| {
+            let account = key('a');
+            AccountStore::intent_fee_bill_evidence_sql(
+                db,
+                Some((INSTALLATION, &account)),
+                "sequence-intent",
+                200,
+            )
+        })
+    };
+    assert!(
+        costs().await.is_err(),
+        "a fill without its bill is not a cost proof"
+    );
 
     let mut page = bills(fee);
     page.cursor.cursor.clear();
@@ -2022,6 +2057,14 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
             .await
             .unwrap();
     }
+    let evidence = costs().await.unwrap();
+    assert_eq!(evidence.fill.filled_quantity, Decimal::ONE);
+    assert_eq!(evidence.fill.gross_notional_usdt, Decimal::from(100));
+    assert_eq!(evidence.conservative_verified_fee_usdt, Decimal::new(1, 1));
+    assert_eq!(evidence.fill.reservation_key, "sequence-reservation");
+    let repeat = costs().await.unwrap();
+    assert_eq!(repeat.source_digest, evidence.source_digest);
+    assert_eq!(repeat.fill.source_digest, evidence.fill.source_digest);
     let committed = owner
         .submit(|db| {
             Ok((

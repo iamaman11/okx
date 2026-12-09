@@ -36,15 +36,6 @@ impl AccountStore {
         if through < meta.initialized_at {
             return Err(StoreError::Invalid("ENTRY_FILL_WINDOW_INVALID"));
         }
-        let cursor = Self::entry_settlement_cursor_sql(db, scope, "fills", "SWAP")?
-            .ok_or(StoreError::Invalid("ENTRY_FILL_COVERAGE_UNPROVEN"))?;
-        if !cursor.cursor.is_empty()
-            || !cursor.coverage_gaps.is_empty()
-            || cursor.generation <= 0
-            || cursor.watermark < through
-        {
-            return Err(StoreError::Invalid("ENTRY_FILL_COVERAGE_UNPROVEN"));
-        }
         let (
             plan_hash,
             instrument,
@@ -101,6 +92,29 @@ impl AccountStore {
             )
             .optional()?
             .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?;
+        let dated = crate::finance::futures_basis::dated_usdt_contract_address(&instrument);
+        // A symbol chooses the source address only. Dated executions must
+        // also match native immutable fill/bill provenance below.
+        let partition = if instrument.ends_with("-USDT-SWAP") {
+            "SWAP"
+        } else if dated && scope.is_some() {
+            "FUTURES"
+        } else {
+            return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
+        };
+        let cursor = Self::entry_settlement_cursor_sql(db, scope, "fills", partition)?
+            .ok_or(StoreError::Invalid("ENTRY_FILL_COVERAGE_UNPROVEN"))?;
+        if !cursor.cursor.is_empty()
+            || !cursor.coverage_gaps.is_empty()
+            || cursor.generation <= 0
+            || cursor.watermark < through
+        {
+            return Err(StoreError::Invalid("ENTRY_FILL_COVERAGE_UNPROVEN"));
+        }
+        if dated {
+            let state = Self::source_capture_state_sql(db, scope)?;
+            super::super::captured_fills::futures_history_frontier(&state, through)?;
+        }
         // Addressable PK-backed read of the only authorized SQL order and
         // central receipt, separate from the immutable contract mechanics.
         let (exchange_order_id, begin_post_at, reservation_key): (
@@ -134,7 +148,7 @@ impl AccountStore {
             )),
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if !increase || inverse || !instrument.ends_with("-USDT-SWAP") || currency != "USDT" {
+        if !increase || inverse || currency != "USDT" {
             return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
         }
         // A fill row's intent_id is attribution, not proof that the exchange
@@ -265,6 +279,38 @@ impl AccountStore {
             fees = fees
                 .checked_add(super::finance::entry_fee_debit(fee))
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+            // Preserve the established SWAP preimage. Dated executions
+            // additionally bind the exact separately captured native bill.
+            if dated {
+                let (installation, account) =
+                    scope.ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
+                let bound =
+                    Self::bind_futures_history_fill_sql(db, installation, account, &source.0)?;
+                if bound.effect != crate::finance::FuturesHistoricalEffect::Open
+                    || bound.contracts != qty
+                    || bound.price != price
+                    || bound.at_ms != source.4
+                {
+                    return Err(StoreError::Invalid("ENTRY_FUTURES_FILL_SOURCE_CONFLICT"));
+                }
+                let (posted, reported_fee): (i64, String) = db.query_row(
+                    "SELECT b.time,s.reported_fee FROM futures_bill_sources s
+                     JOIN bills b USING(installation_id,account_key,bill_id)
+                     WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3",
+                    params![installation, account, bound.bill_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                if posted < source.4
+                    || posted > through
+                    || Decimal::from_str_exact(&reported_fee).ok() != Some(fee)
+                {
+                    return Err(StoreError::Invalid("ENTRY_FUTURES_FILL_SOURCE_CONFLICT"));
+                }
+                let evidence = serde_json::to_vec(&(&bound.bill_id, posted, reported_fee))
+                    .map_err(|_| StoreError::Invalid("ENTRY_FILL_DIGEST_INVALID"))?;
+                hasher.update((evidence.len() as u64).to_le_bytes());
+                hasher.update(evidence);
+            }
             // Length-delimited immutable venue row; independent of ingestion order.
             let bytes = serde_json::to_vec(&source)
                 .map_err(|_| StoreError::Invalid("ENTRY_FILL_DIGEST_INVALID"))?;
@@ -648,6 +694,20 @@ impl AccountStore {
                     matched = Some(bill_row.get(0)?);
                 }
                 if matched.as_deref() != proof.bill_id.as_deref() {
+                    return Err(StoreError::Invalid("ENTRY_FEE_BILL_SOURCE_MISMATCH"));
+                }
+            }
+            if crate::finance::futures_basis::dated_usdt_contract_address(&intent_instrument) {
+                let (installation, account) =
+                    scope.ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
+                let original: String = db.query_row(
+                    "SELECT bill_id FROM futures_fill_sources
+                     WHERE installation_id=?1 AND account_key=?2 AND fill_id=?3
+                     AND instrument_type='FUTURES'",
+                    params![installation, account, id],
+                    |r| r.get(0),
+                )?;
+                if proof.bill_id.as_deref() != Some(original.as_str()) {
                     return Err(StoreError::Invalid("ENTRY_FEE_BILL_SOURCE_MISMATCH"));
                 }
             }
