@@ -1004,6 +1004,46 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         .unwrap();
         let page = AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture).unwrap();
         assert_eq!(page.fills[0].intent_id.as_deref(), Some("cash-intent"));
+        let bill_page = crate::CapturedBillPage {
+            cursor: crate::SourceCursor {
+                source: "bills".into(),
+                stream_partition: "account".into(),
+                cursor: String::new(),
+                watermark: 45,
+                generation: 1,
+                coverage_gaps: String::new(),
+            },
+            rows: vec![crate::CapturedBill {
+                bill_id: "cash-buy-bill".into(),
+                client_order_id: intent.client_order_id.clone(),
+                order_id: "order-1".into(),
+                instrument_id: "BTC-USDT".into(),
+                trade_id: "trade-1".into(),
+                bill_type: "2".into(),
+                bill_sub_type: "1".into(),
+                currency: "BTC".into(),
+                time: 40,
+                fee: Some(Decimal::new(-1, 4)),
+                pnl: None,
+                balance_change: Some(Decimal::new(999, 4)),
+                futures_source: None,
+            }],
+        };
+        let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &bill_page).unwrap();
+        assert_eq!(billed.finance.len(), 1);
+        assert!(billed.entry_order_fee_links.is_empty());
+        assert_eq!(
+            billed.finance[0].economic_event_key,
+            page.finance[0].economic_event_key
+        );
+        assert_eq!(billed.finance[0].amount, page.finance[0].amount);
+        assert_eq!(billed.finance[0].currency, "BTC");
+        let mut principal = bill_page.clone();
+        principal.rows[0].fee = None;
+        let principal =
+            AccountStore::bind_captured_bills_sql(&tx, Some(scope), &principal).unwrap();
+        assert!(principal.finance.is_empty());
+        assert_eq!(principal.bills[0].amount, Decimal::new(999, 4));
         AccountStore::record_source_fills_sql(&tx, Some(scope), &page.fills).unwrap();
         AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &capture, 45).unwrap();
         let fill = page.fills[0].clone();
