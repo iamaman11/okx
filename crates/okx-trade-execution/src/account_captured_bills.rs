@@ -1269,7 +1269,9 @@ impl AccountStore {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
             }
             if later {
-                return Err(StoreError::Invalid("FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT"));
+                return Err(StoreError::Invalid(
+                    "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT",
+                ));
             }
             let history = Self::futures_basis_history_window_sql(
                 tx,
