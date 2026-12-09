@@ -265,10 +265,11 @@ pub(in crate::trade_service) struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
-/// Cash intent observation only. No venue or financial completion is inferred.
+/// Cash readback: only a durable pre-reserve rejection is terminal here.
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
+    send_state: &'static str,
     financial_complete: bool,
     remaining_exposure: &'static str,
     reason_code: &'static str,
@@ -296,6 +297,9 @@ impl StatusOutcome {
         };
         match self {
             Self::NoSend(report) => Err(report.data.rejection_origin.strategy_failure()),
+            Self::CashSpot(report) if report.data.financial_complete => {
+                Err(RejectionOrigin::Local.strategy_failure())
+            }
             Self::CashSpot(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
             Self::Reconciled(report) => {
                 if report.data.intent.state == IntentState::Unknown {
@@ -325,7 +329,8 @@ impl StatusOutcome {
 
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
-            Self::CashSpot(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
+            Self::CashSpot(report) => !report.data.financial_complete,
+            Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
             Self::NoSend(report) => !report.data.central_release.is_settled(),
             Self::Reconciled(report) => {
                 report.status != "completed"
@@ -461,27 +466,68 @@ impl TradeService {
             .ok_or("INTENT_NOT_FOUND")?;
         let mut i = match product {
             okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
-            okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
-                let reason = "SPOT_EXECUTION_LIFECYCLE_NOT_READY";
+            okx_trade_execution::TradeIntentReadback::CashSpot(mut intent) => {
+                if intent.state == IntentState::Prepared && now() >= intent.deadline {
+                    r.execution
+                        .store
+                        .reject_unsent(deadline(), intent.intent_id.clone(), "COMMAND_EXPIRED".into())
+                        .await
+                        .map_err(err)?;
+                    let saved = r
+                        .execution
+                        .store
+                        .lookup_product_intent(
+                            deadline(),
+                            crate::execution_store::IntentLookup::new(
+                                okx_trade_execution::TradeIntentLookup::IntentId(
+                                    intent.intent_id.clone(),
+                                ),
+                            )
+                            .map_err(err)?,
+                        )
+                        .await
+                        .map_err(err)?;
+                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
+                    else {
+                        return Err("SPOT_PREPARED_INTENT_MISSING".into());
+                    };
+                    intent = saved;
+                }
+                let no_send = intent.state == IntentState::Rejected
+                    && r.execution
+                        .store
+                        .unsent_before_reserve(deadline(), intent.intent_id.clone())
+                        .await
+                        .map_err(err)?;
+                let reason = if no_send {
+                    "SPOT_NO_SEND_BEFORE_RESERVE"
+                } else {
+                    "SPOT_EXECUTION_LIFECYCLE_NOT_READY"
+                };
                 return Ok((
                     TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
                         CashSpotStatus {
                             intent,
-                            financial_complete: false,
+                            send_state: if no_send { "NOT_STARTED" } else { "NOT_EVALUATED" },
+                            financial_complete: no_send,
                             remaining_exposure: "not_evaluated",
                             reason_code: reason,
                         },
                         StatusQuality {
-                            execution: "not_evaluated",
-                            financial: "not_evaluated",
+                            execution: if no_send { "not_started" } else { "not_evaluated" },
+                            financial: if no_send { "not_applicable" } else { "not_evaluated" },
                             entry_settlement: "not_evaluated",
                             protection: "not_evaluated",
                         },
-                        Some(reason),
-                        true,
+                        (!no_send).then_some(reason),
+                        !no_send,
                     )))),
-                    RecoveryOutcome::Pending {
-                        reason_code: Some(reason.into()),
+                    if no_send {
+                        RecoveryOutcome::Settled
+                    } else {
+                        RecoveryOutcome::Pending {
+                            reason_code: Some(reason.into()),
+                        }
                     },
                 ));
             }
