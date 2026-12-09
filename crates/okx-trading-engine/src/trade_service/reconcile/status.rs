@@ -471,16 +471,13 @@ impl TradeService {
                 .lookup_product_intent(
                     deadline(),
                     crate::execution_store::IntentLookup::new(
-                        okx_trade_execution::TradeIntentLookup::IntentId(
-                            intent.intent_id.clone(),
-                        ),
+                        okx_trade_execution::TradeIntentLookup::IntentId(intent.intent_id.clone()),
                     )
                     .map_err(err)?,
                 )
                 .await
                 .map_err(err)?;
-            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
-            else {
+            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved else {
                 return Err("SPOT_PREPARED_INTENT_MISSING".into());
             };
             intent = saved;
@@ -576,9 +573,8 @@ impl TradeService {
                                 )
                                 .await
                                 .map_err(err)?;
-                            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(
-                                saved,
-                            )) = saved
+                            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) =
+                                saved
                             else {
                                 return Err("SPOT_PREPARED_INTENT_MISSING".into());
                             };

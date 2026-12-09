@@ -306,6 +306,41 @@ async fn cash_prepare_uses_original_owner_without_reserve_or_post() {
         f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
         before
     );
+    // The existing Cancel command must retire a prepared cash order
+    // through the original writer, and replay must only reconcile.
+    let request = crate::trade_service::TradeRequest::Cancel {
+        idempotency_key: "native_cash_cancel_001".into(),
+        reference: saved.intent_id.clone(),
+    };
+    for _ in 0..2 {
+        f.trade
+            .cancel(
+                &f._account,
+                "native_cash_cancel_001",
+                &saved.intent_id,
+                &request,
+            )
+            .await
+            .unwrap();
+    }
+    let cancelled = f
+        .owner
+        .lookup_product_intent(
+            f.config.account_key.wire(),
+            TradeIntentLookup::IntentId(saved.intent_id),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        cancelled,
+        TradeIntentReadback::CashSpot(read) if read.state == IntentState::Rejected
+    ));
+    assert_eq!(
+        f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
+        before
+    );
     assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
     drop(capture);
     f.finish().await;

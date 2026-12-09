@@ -14,7 +14,27 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let i = self.find_intent(r, reference).await?;
+        let product = r
+            .execution
+            .store
+            .lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference.to_owned()),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND")?;
+        let (intent_id, instrument_id, client_order_id, state) = match product {
+            okx_trade_execution::TradeIntentReadback::Contract(i) => {
+                (i.intent_id, i.instrument_id, i.client_order_id, i.state)
+            }
+            okx_trade_execution::TradeIntentReadback::CashSpot(i) => {
+                (i.intent_id, i.instrument_id, i.client_order_id, i.state)
+            }
+        };
         let hash = digest(&(r.configuration.account_key.wire(), request))?;
         let op = key.to_owned();
         let h = hash.clone();
@@ -34,17 +54,17 @@ impl TradeService {
             // Share the existing Execute/Close/Replace replay lane; the
             // helper releases mutation capacity before protective cleanup.
             return self
-                .replay_bound_intent(r, &i.intent_id, Some(capacity))
+                .replay_bound_intent(r, &intent_id, Some(capacity))
                 .await;
         }
-        if matches!(i.state, IntentState::Prepared | IntentState::Reserved) {
-            let id = i.intent_id.clone();
+        if matches!(state, IntentState::Prepared | IntentState::Reserved) {
+            let id = intent_id.clone();
             r.execution
                 .store
                 .reject_unsent(deadline(), id, "USER_CANCELLED_UNSENT".into())
                 .await
                 .map_err(err)?;
-        } else if !i.state.terminal() {
+        } else if !state.terminal() {
             let timing = r
                 .execution
                 .clock
@@ -54,8 +74,8 @@ impl TradeService {
                 .mutation_timing(5000)
                 .map_err(err)?;
             let cancel = CancelOrderRequest {
-                instrument_id: i.instrument_id.clone(),
-                client_order_id: i.client_order_id.clone(),
+                instrument_id: instrument_id.clone(),
+                client_order_id: client_order_id.clone(),
             };
             let rate = r.execution.trade.admit_cancel_order(&cancel).map_err(err)?;
             // Cancels only the ordinary exact entry. Exchange-native protection is never canceled by this action.
@@ -66,12 +86,12 @@ impl TradeService {
                 .await
             {
                 Ok(v) if v.top_level_success() && v.data.len() == 1 && v.data[0].accepted() => {}
-                _ => return Ok(uncertain(&i.intent_id, "CANCEL_OUTCOME_UNKNOWN")),
+                _ => return Ok(uncertain(&intent_id, "CANCEL_OUTCOME_UNKNOWN")),
             }
         }
         let op = key.to_owned();
         let h = hash;
-        let result = i.intent_id.clone();
+        let result = intent_id.clone();
         r.execution
             .store
             .operation_receipt(
@@ -87,6 +107,6 @@ impl TradeService {
         // must run after releasing the cancel mutation lease, so that its
         // independent protection cleanup/emergency owner can acquire it.
         drop(capacity);
-        self.status_intent(r, &i.intent_id, None).await
+        self.status_intent(r, &intent_id, None).await
     }
 }

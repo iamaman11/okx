@@ -128,7 +128,9 @@ pub(super) async fn settle_cash_entry(
         governance,
         sql_deadline,
         Some("SPOT"),
-        |intent, venue| super::cash_spot::verify_cash_order(intent, venue).map(|(_, filled)| filled),
+        |intent, venue| {
+            super::cash_spot::verify_cash_order(intent, venue).map(|(_, filled)| filled)
+        },
     )
     .await
 }
