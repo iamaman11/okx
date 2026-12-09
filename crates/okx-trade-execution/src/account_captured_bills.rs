@@ -498,7 +498,7 @@ impl AccountStore {
     ) -> StoreResult<Option<FuturesDeliverySource>> {
         use crate::finance::FuturesPositionSide;
         Self::verify_source_account_sql(db, installation, account)?;
-        let delivery: Option<(String, String)> = db
+        let lifecycle: Option<(String, String)> = db
             .query_row(
                 "SELECT s.instrument_id,b.kind
                  FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
@@ -521,7 +521,7 @@ impl AccountStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((instrument_id, kind)) = delivery else {
+        let Some((instrument_id, kind)) = lifecycle else {
             return Ok(None);
         };
         let side = match kind.as_str() {

@@ -1537,6 +1537,109 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             bill_id: id.into(),
             event_at_ms: at,
         });
+        if kind == FuturesEventPriceKind::DailySettlement {
+            let as_of = at + 2;
+            let mut covered = page.clone();
+            covered.cursor.watermark = as_of;
+            let mut fx = conversion();
+            fx.observed_at = as_of;
+            owner
+                .ingest_captured_bills(key('a'), covered, fx.clone())
+                .await
+                .unwrap();
+            for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
+                let mut complete = cursor("fills", partition);
+                complete.cursor.clear();
+                complete.watermark = as_of;
+                owner
+                    .ingest_source_page(
+                        key('a'),
+                        crate::IngestPage {
+                            cursor: Some(complete),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let source = format!("sequence-reset:{at}");
+            let equity = Decimal::from(if at == 160 { 95 } else { 125 });
+            owner
+                .project_account_nav(
+                    key('a'),
+                    crate::AccountNavSnapshot {
+                        as_of,
+                        generation: 1,
+                        source_version: format!("1:sequence-reset:{at}"),
+                        source_ref: source.clone(),
+                        equity_usd: equity,
+                        balances: vec![("USDT".into(), equity)],
+                        complete: true,
+                    },
+                )
+                .await
+                .unwrap();
+            let pending = owner
+                .pending_futures_delivery(key('a'), deadline())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending.bills.len(), addresses.len());
+            assert_eq!(pending.side, FuturesPositionSide::Long);
+            let mut snapshot = crate::StrategyValuationEvidence {
+                account_key: key('a'),
+                account_nav_source: source,
+                as_of,
+                conversion: fx,
+                venue_positions: vec![crate::ValuationPosition {
+                    instrument_id: INSTRUMENT.into(),
+                    signed_contracts: Decimal::from(2),
+                    mark_price: Decimal::from(price),
+                }],
+            };
+            assert!(matches!(
+                owner
+                    .reconcile_futures_delivery(
+                        key('a'),
+                        FuturesSourceRegion::Global,
+                        FuturesPositionSide::Long,
+                        addresses.clone(),
+                        snapshot.clone(),
+                    )
+                    .await,
+                Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
+            ));
+            snapshot.venue_positions[0].signed_contracts = Decimal::ONE;
+            for _ in 0..2 {
+                assert_eq!(
+                    owner
+                        .reconcile_futures_delivery(
+                            key('a'),
+                            FuturesSourceRegion::Global,
+                            FuturesPositionSide::Long,
+                            addresses.clone(),
+                            snapshot.clone(),
+                        )
+                        .await
+                        .unwrap(),
+                    0
+                );
+            }
+            let lots = owner
+                .active_lots(key('a'), INSTRUMENT.into(), deadline())
+                .await
+                .unwrap();
+            assert_eq!(lots.len(), 1);
+            assert_eq!(lots[0].remaining_qty, Decimal::ONE);
+            assert_eq!(lots[0].cost, Decimal::from(price));
+            assert!(
+                owner
+                    .pending_futures_delivery(key('a'), deadline())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
     let mut unclassified = page.rows[0].clone();
     unclassified.bill_id = "unclassified-futures-event".into();

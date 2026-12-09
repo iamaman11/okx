@@ -68,7 +68,7 @@ pub(super) async fn reconcile(
                 measured(
                     trace,
                     "futures_delivery",
-                    reconcile_pending_delivery(execution, private_ws, generation, until, evidence),
+                    reconcile_pending_lifecycle(execution, private_ws, generation, until, evidence),
                 )
                 .await?;
                 owner.project_pending_fills(account.into(), 1000).await?;
@@ -240,7 +240,7 @@ fn lifecycle_event_at(
     Ok(at)
 }
 
-async fn reconcile_pending_delivery(
+async fn reconcile_pending_lifecycle(
     execution: &ExecutionRuntime,
     private_ws: &PrivateWsHandle,
     generation: i64,
@@ -626,7 +626,7 @@ mod futures_capture_tests {
             .await
             .unwrap();
         assert_eq!(receipt.price, Decimal::from(110));
-        let retry = reconcile_pending_delivery(
+        let retry = reconcile_pending_lifecycle(
             &runtime,
             &fixture._account.private_ws,
             generation,
