@@ -367,7 +367,6 @@ fn apply_original_unified_finance_inner(
             AccountStore::record_source_fills_sql(tx, Some((installation, &account)), &fills)?;
             Ok(UnifiedFinanceWriteReceipt::SourceFillsRecorded)
         }
-        #[cfg(test)]
         UnifiedFinanceWrite::PrepareCashSpot {
             account,
             decision,

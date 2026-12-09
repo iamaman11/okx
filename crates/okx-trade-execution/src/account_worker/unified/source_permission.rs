@@ -40,8 +40,6 @@ pub(super) fn require_command_permission(
     use UnifiedFinanceWrite::*;
     match command {
         #[cfg(test)]
-        PrepareCashSpot { .. } => Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY")),
-        #[cfg(test)]
         InstallEntryOpening { .. } => {
             super::finance_authority::require_preparation_authority(tx, installation)
         }
@@ -66,6 +64,7 @@ pub(super) fn require_command_permission(
         RecoverInstallation { .. } => require_source_account(tx, installation, None),
         InstallReportedOpening { .. }
         | Prepare { .. }
+        | PrepareCashSpot { .. }
         | AssignBoundCapital { .. }
         | AssignCapital { .. }
         | CommitStrategyNav { .. } => {

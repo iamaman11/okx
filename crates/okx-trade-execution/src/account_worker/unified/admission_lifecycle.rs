@@ -2,8 +2,8 @@
 //! Every mutation retains the real activation gate and original ledger rules.
 use super::*;
 use crate::{
-    AccountStore, Decision, EntryAdmissionEvidence, EntryQuoteEvidence, NewIntent, StoreError,
-    StoreResult, StoredIntent, StrategyDefinitionVersion,
+    AccountStore, CashSpotIntentPlan, Decision, EntryAdmissionEvidence, EntryQuoteEvidence,
+    NewIntent, StoreError, StoreResult, StoredIntent, StrategyDefinitionVersion,
 };
 use std::time::Instant;
 
@@ -213,6 +213,72 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+    /// Cash preparation uses the same installation FIFO and immutable
+    /// decision/plan write. A completed retry returns the original intent.
+    /// No authenticated reserve or POST capability is produced here.
+    pub async fn prepare_cash_spot_admission(
+        &self,
+        deadline: Instant,
+        account: String,
+        decision: Decision,
+        intent: NewIntent<CashSpotIntentPlan>,
+    ) -> StoreResult<StoredIntent<CashSpotIntentPlan>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let scope = (installation.as_str(), account.as_str());
+            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+            AccountStore::verify_source_account_sql(&tx, scope.0, scope.1)?;
+            if intent.plan.strategy_instance != "manual"
+                || decision.instance_id.is_some()
+                || !account.starts_with("okx:real:")
+            {
+                return Err(StoreError::Invalid("SPOT_MANUAL_REAL_PREPARE_REQUIRED"));
+            }
+            if let Some(saved) =
+                AccountStore::read_cash_spot_intent_sql(&tx, scope, &intent.idempotency_key)?
+            {
+                if saved.request_hash != intent.request_hash {
+                    return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
+                }
+                return Ok(saved);
+            }
+            let now = super::opening_ingress::owner_now_ms()?;
+            if intent.deadline <= now || decision.decision_at > now {
+                return Err(StoreError::Invalid("COMMAND_EXPIRED"));
+            }
+            intent.plan.verify_prepare_at(now)?;
+            let policy = AccountStore::account_policy_sql(&tx, Some(scope))?;
+            if policy.revision != intent.policy_revision || policy.paused {
+                return Err(StoreError::Invalid("SPOT_PREPARE_POLICY_CHANGED"));
+            }
+            AccountStore::ensure_manual_instance_sql(&tx, Some(scope), now)?;
+            let key = intent.idempotency_key.clone();
+            let receipt = apply_original_unified_finance_transaction(
+                &tx,
+                &installation,
+                UnifiedFinanceWrite::PrepareCashSpot {
+                    account: account.clone(),
+                    decision,
+                    intent,
+                },
+            )?;
+            let UnifiedFinanceWriteReceipt::Prepared { intent_id, .. } = receipt else {
+                return Err(StoreError::Invalid("UNIFIED_PREPARE_RECEIPT_UNEXPECTED"));
+            };
+            let saved = AccountStore::read_cash_spot_intent_sql(&tx, scope, &key)?
+                .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+            if saved.intent_id != intent_id {
+                return Err(StoreError::Invalid("SPOT_PREPARED_INTENT_ID_MISMATCH"));
+            }
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(saved)
+        })
+        .await
+    }
+
     pub async fn ensure_manual_instance(
         &self,
         deadline: Instant,

@@ -37,6 +37,11 @@ impl CashSpotIntentPlan {
         Ok(result)
     }
 
+    pub(crate) fn verify_prepare_at(&self, at: i64) -> StoreResult<()> {
+        verify_cash_reserve_sources(&self.sources, &self.sources, at)
+            .map_err(|_| StoreError::Invalid("SPOT_PREPARE_SOURCE_STALE"))
+    }
+
     fn validate(&self, instrument: &str) -> StoreResult<()> {
         if self.purchase.instrument_id() != instrument
             || self.strategy_instance.is_empty()
@@ -122,9 +127,7 @@ impl NewIntent<CashSpotIntentPlan> {
 }
 
 /// Both the immutable plan and the new observation must retain exact source
-/// generations and causal time ordering. Fixture-only until signed ingress
-/// can supply the fresh observation on the original SQL owner.
-#[cfg(test)]
+/// generations and causal time ordering.
 fn verify_cash_reserve_sources(
     plan: &CashSpotPlanSources,
     current: &CashSpotPlanSources,
@@ -342,10 +345,8 @@ impl AccountStore {
         Ok(Some(original.plan))
     }
 
-    /// The actual SQL writer is tested through the original PREPARE
-    /// transaction. Keep it out of the runtime dispatcher until reservation,
-    /// recovery and all other consumers support the cash product.
-    #[cfg(test)]
+    /// The original PREPARE writer; runtime ingress must first prove policy
+    /// and source freshness. This function never authorizes a venue mutation.
     pub(crate) fn prepare_cash_spot_sql_transaction(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -476,7 +477,6 @@ impl AccountStore {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn read_cash_spot_intent_sql(
         db: &Connection,
         scope: (&str, &str),

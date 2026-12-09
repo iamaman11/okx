@@ -278,9 +278,8 @@ pub(crate) enum UnifiedFinanceWrite {
         decision: crate::Decision,
         intent: crate::NewIntent,
     },
-    /// Cash PREPARE through the original command/savepoint. No live caller
-    /// until cash reservation, reconciliation and recovery are supported.
-    #[cfg(test)]
+    /// Manual cash PREPARE through the original command/savepoint.
+    /// Preparation alone cannot create a reserve or authorize a venue POST.
     PrepareCashSpot {
         account: String,
         decision: crate::Decision,
