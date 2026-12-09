@@ -30,8 +30,8 @@ pub(crate) use book::{
     install_entry_opening_unified_native, read_unified_campaign_account_summary,
     read_unified_campaign_reservation, read_unified_campaign_summary,
     reconcile_outcome_unified_native, recover_posting_unified_native,
-    release_unsent_unified_native, reserve_unified_native, resolve_terminal_unified_native,
-    settle_entry_unified_native, verify_unified_import_campaign,
+    release_unsent_unified_native, reserve_cash_spot_unified_native, reserve_unified_native,
+    resolve_terminal_unified_native, settle_entry_unified_native, verify_unified_import_campaign,
 };
 pub use book::{NativeOpeningAccount, NativeOpeningSource};
 

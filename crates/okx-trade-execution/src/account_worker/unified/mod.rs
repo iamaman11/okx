@@ -81,8 +81,8 @@ mod source_stops;
 mod terminal_status;
 mod unsent_status;
 pub use native_admission::{
-    NativePostDecision, NativePostRequest, NativeReserveDecision, NativeReserveRequest,
-    ReportedRiskCensus,
+    NativeCashReserveRequest, NativePostDecision, NativePostRequest, NativeReserveDecision,
+    NativeReserveRequest, ReportedRiskCensus,
 };
 mod reserve_source;
 pub(crate) use reservation::{native_reservation_receipt_sql, reserve_native_sql};
@@ -196,6 +196,12 @@ pub(crate) enum UnifiedFinanceWrite {
         campaign: String,
         input: crate::risk::ReserveInput,
         census: crate::risk::VerifiedCensus,
+    },
+    ReserveCashSpot {
+        campaign: String,
+        input: crate::risk::ReserveInput,
+        census: crate::risk::VerifiedCensus,
+        observation: Box<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
     },
     InstallReportedOpening {
         source: crate::risk::NativeOpeningSource,

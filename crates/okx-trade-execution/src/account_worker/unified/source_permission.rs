@@ -71,6 +71,7 @@ pub(super) fn require_command_permission(
             super::finance_authority::require_preparation_authority(tx, installation)
         }
         ReserveNative { .. }
+        | ReserveCashSpot { .. }
         | ApplyPolicy { .. }
         | BeginPost { .. }
         | SettleBoundEntry { .. }

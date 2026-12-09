@@ -412,11 +412,9 @@ impl AccountStore {
         Ok(inserted)
     }
 
-    /// Exercise the actual product-specific account check inside the
-    /// original joint reserve savepoint. Fixture inputs cannot reach the
-    /// shipping dispatcher: authenticated ingress is not complete.
-    #[cfg(test)]
-    pub(crate) fn reserve_cash_spot_sql_trial(
+    /// Product-specific account check inside the original joint reserve
+    /// savepoint. The trusted producer provides observations, not money grants.
+    pub(crate) fn reserve_cash_spot_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         receipt: &CentralReceipt,

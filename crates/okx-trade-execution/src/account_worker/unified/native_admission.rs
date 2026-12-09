@@ -34,6 +34,18 @@ pub struct NativeReserveRequest {
     pub conversion_observed_at_ms: i64,
     pub policy_revision: u64,
 }
+/// Internal Engine producer boundary, never a public MCP request or send grant.
+#[derive(Debug, Clone)]
+pub struct NativeCashReserveRequest {
+    pub uid: String,
+    pub run_id: AdmissionRunId,
+    pub intent_id: AdmissionIntentId,
+    pub plan_sha256: String,
+    pub policy_revision: u64,
+    pub native_incarnation: String,
+    pub current: crate::risk::CashSpotBuyInput,
+    pub sources: crate::CashSpotPlanSources,
+}
 #[derive(Debug, Clone)]
 pub struct NativePostRequest {
     pub strategy_finance: Option<crate::FinancialAdmissionRequest>,
@@ -306,7 +318,138 @@ pub(crate) fn reserve_reported_sql(
         _ => Err(StoreError::Invalid("NATIVE_RESERVE_RECEIPT_UNEXPECTED")),
     }
 }
+/// Derive all requested money from the persisted cash plan, never from
+/// the caller's claimed budget proposal. The existing risk owner rechecks
+/// the actual peer debits under the same writer lock.
+fn reserve_cash_spot_reported_sql(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    campaign: &str,
+    request: NativeCashReserveRequest,
+    reported: ReportedRiskCensus,
+    now: i64,
+) -> StoreResult<NativeReserveDecision> {
+    use sha2::{Digest, Sha256};
+    let account = format!("okx:real:{}", request.uid);
+    let intent = AccountStore::lookup_product_intent_sql(
+        tx,
+        (installation, &account),
+        &crate::TradeIntentLookup::IntentId(request.intent_id.as_str().to_owned()),
+    )?
+    .ok_or(StoreError::Invalid("SPOT_RESERVE_INTENT_MISSING"))?;
+    let crate::TradeIntentReadback::CashSpot(intent) = intent else {
+        return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_REQUIRED"));
+    };
+    if intent.plan_hash != request.plan_sha256
+        || u64::try_from(intent.policy_revision).ok() != Some(request.policy_revision)
+        || intent.plan.strategy_instance != "manual"
+        || !intent.risk_increase
+        || !matches!(intent.state, crate::IntentState::Prepared | crate::IntentState::Reserved)
+        || intent.deadline <= now
+    {
+        return Err(StoreError::Invalid("SPOT_RESERVE_INTENT_SOURCE_MISMATCH"));
+    }
+    let (entry, loss) = intent.plan.purchase.native_usdt_reservation_amounts(
+        intent.plan.stop_price,
+        intent.plan.max_slippage_bps,
+        intent.plan.effective_entry_cap_usd,
+    )?;
+    let entry_proof = serde_json::to_vec(&(
+        "okx.cash-reserve-observation/v1",
+        installation,
+        &account,
+        &intent.plan_hash,
+        &request.current,
+        &request.sources,
+    ))
+    .map_err(|_| StoreError::Invalid("SPOT_RESERVE_SOURCE_ENCODING"))?;
+    let conversion = serde_json::to_vec(&(
+        "okx.cash-reserve-valuation/v1",
+        installation,
+        &account,
+        intent.plan.purchase.quote_currency(),
+        request.sources.funds_received_at_ms,
+        request.current.usd_per_quote.normalize(),
+    ))
+    .map_err(|_| StoreError::Invalid("SPOT_RESERVE_SOURCE_ENCODING"))?;
+    let input = crate::risk::ReserveInput {
+        venue: "okx".into(),
+        uid: request.uid,
+        run_id: request.run_id.into_string(),
+        intent_id: request.intent_id.into_string(),
+        strategy_id: intent.plan.strategy_instance.clone(),
+        instrument_id: intent.instrument_id.clone(),
+        plan_sha256: request.plan_sha256,
+        entry_proof_digest: format!("{:x}", Sha256::digest(entry_proof)),
+        conversion_digest: format!("{:x}", Sha256::digest(conversion)),
+        conversion_observed_at_ms: request.sources.funds_received_at_ms,
+        conversion_rate: amount(&request.current.usd_per_quote.normalize().to_string())?,
+        native_incarnation: request.native_incarnation,
+        proposal: RiskProposal {
+            loss_usdt: loss.usdt.amount().clone(),
+            loss_usd: loss.usd.amount().clone(),
+            entry_upper_usd: entry.amount().clone(),
+        },
+        policy_revision: request.policy_revision,
+        now_ms: now,
+    };
+    let census = bind_census(tx, installation, campaign, &reported, now)?;
+    let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
+    match super::apply_original_unified_finance_transaction(
+        tx,
+        installation,
+        UnifiedFinanceWrite::ReserveCashSpot {
+            campaign: campaign.into(),
+            input,
+            census,
+            observation: Box::new((request.current, request.sources)),
+        },
+    )? {
+        UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::Reserved {
+            book_sequence,
+            ..
+        }) => Ok(NativeReserveDecision::Held {
+            receipt,
+            book_sequence,
+            policy_revision: request.policy_revision,
+        }),
+        UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::Denied { reason }) => {
+            Ok(NativeReserveDecision::Denied { reason })
+        }
+        _ => Err(StoreError::Invalid("NATIVE_RESERVE_RECEIPT_UNEXPECTED")),
+    }
+}
+
 impl UnifiedFinanceHandle {
+    /// Cash admission shares the existing native authority and one writer.
+    /// No venue mutation is possible through this API.
+    pub async fn reserve_cash_spot_reported(
+        &self,
+        deadline: std::time::Instant,
+        campaign: String,
+        request: NativeCashReserveRequest,
+        census: ReportedRiskCensus,
+    ) -> StoreResult<NativeReserveDecision> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let result = reserve_cash_spot_reported_sql(
+                &tx,
+                &installation,
+                &campaign,
+                request,
+                census,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn reserve_reported(
         &self,
         campaign: String,

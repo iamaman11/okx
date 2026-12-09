@@ -53,6 +53,24 @@ fn apply_original_unified_finance_inner(
             input,
             census,
         } => super::reserve_native_sql(tx, installation, &campaign, &input, &census),
+        UnifiedFinanceWrite::ReserveCashSpot {
+            campaign,
+            input,
+            census,
+            observation,
+        } => {
+            let receipt =
+                super::native_reservation_receipt_sql(tx, installation, &campaign, &input)?;
+            risk_operation(risk::reserve_cash_spot_unified_native(
+                tx,
+                installation,
+                &campaign,
+                &input,
+                &census,
+                &receipt,
+                (&observation.0, &observation.1),
+            ))
+        }
         UnifiedFinanceWrite::InstallReportedOpening { source, census } => {
             super::opening_ingress::install_reported_opening_sql(
                 tx,
