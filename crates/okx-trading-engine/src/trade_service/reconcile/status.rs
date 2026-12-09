@@ -1049,10 +1049,16 @@ impl TradeService {
         let entry_fill_evidence = if financial && i.risk_increase {
             let evidence_id = i.intent_id.clone();
             let source_result = async {
+                let partition =
+                    okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                        .ok_or(okx_trade_execution::StoreError::Invalid(
+                            "ENTRY_FILL_COVERAGE_UNPROVEN",
+                        ))?
+                        .fill_partition();
                 let cursor = r
                     .execution
                     .store
-                    .cursor(deadline(), "fills".into(), "SWAP".into())
+                    .cursor(deadline(), "fills".into(), partition.into())
                     .await?
                     .ok_or(okx_trade_execution::StoreError::Invalid(
                         "ENTRY_FILL_COVERAGE_UNPROVEN",

@@ -219,6 +219,11 @@ impl AccountStore {
                 !owner.risk_increase && matches!(owner.plan.operation.as_str(), "close" | "reduce")
             }
         };
+        if owner.exchange_order_id.is_none() {
+            return Err(StoreError::Invalid(
+                "FUTURES_HISTORY_ORDER_READBACK_REQUIRED",
+            ));
+        }
         if pair.intent.as_deref() != Some(owner.intent_id.as_str())
             || owner.exchange_order_id.as_deref() != Some(pair.order.as_str())
             || owner.instrument_id != pair.instrument

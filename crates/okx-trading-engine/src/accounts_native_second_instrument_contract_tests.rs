@@ -300,6 +300,10 @@ async fn verify_contract(spec: ContractFixture) {
         .expect("Status must observe the original recovered order");
     assert_eq!(status["data"]["intent"]["intent_id"], intent.intent_id);
     assert_eq!(status["data"]["intent"]["state"], "ACKNOWLEDGED");
+    assert_eq!(
+        status["data"]["intent"]["exchange_order_id"],
+        "native-second-spec-open-001"
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     // Record the next external fill event before the independent owner
     // readback, not in the same instant as its following position snapshot.
@@ -453,6 +457,17 @@ async fn verify_contract(spec: ContractFixture) {
             original_close.state,
             okx_trade_execution::IntentState::Unknown
         );
+        // A lost Create ACK does not prove the durable venue order ID.
+        // Public Close replay first verifies that identity, then captures
+        // the independently signed reducing fill and bill in its normal turn.
+        order_for_instrument(
+            &fixture.feed,
+            spec.instrument,
+            "native-dated-close-001",
+            "sell",
+            closed_at,
+        );
+        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
         snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
         history_for_instrument(
             &fixture.feed,
@@ -464,17 +479,6 @@ async fn verify_contract(spec: ContractFixture) {
                 closed_at,
             )),
         );
-        capture(&fixture).await;
-        order_for_instrument(
-            &fixture.feed,
-            spec.instrument,
-            "native-dated-close-001",
-            "sell",
-            closed_at,
-        );
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
-        history_for_instrument(&fixture.feed, spec.instrument, None);
         let closed = fixture
             .trade
             .trade(&fixture.config.alias, &close_request, None)
