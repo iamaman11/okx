@@ -640,8 +640,9 @@ impl TradeService {
                                         )
                                         .await
                                         .map_err(err)?;
-                                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) =
-                                        saved
+                                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(
+                                        saved,
+                                    )) = saved
                                     else {
                                         return Err("SPOT_PREPARED_INTENT_MISSING".into());
                                     };

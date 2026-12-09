@@ -941,6 +941,15 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
 
 #[tokio::test]
 async fn risk_book_contract_cash_native_prepare_reserve_release() {
+    cash_native_lifecycle(false).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_cash_native_once_post_and_readback() {
+    cash_native_lifecycle(true).await;
+}
+
+async fn cash_native_lifecycle(post_order: bool) {
     use crate::account_worker::{AdmissionIntentId, AdmissionRunId, NativeCashReserveRequest};
     use crate::risk::{CashSpotBuyInput, CashSpotBuyPlan, CashSpotOrderType, SpotBuyFeeCurrency};
     use crate::{CashSpotIntentPlan, CashSpotPlanSources, TradeIntentReadback};
@@ -1051,6 +1060,7 @@ async fn risk_book_contract_cash_native_prepare_reserve_release() {
     else {
         panic!("valid cash reserve denied");
     };
+    let held_at = Instant::now();
     assert_eq!(receipt.plan_hash, prepared.plan_hash);
     assert_eq!(receipt.requested_loss_usd, prepared.plan.planned_loss_usd);
     let replay = owner
@@ -1075,6 +1085,78 @@ async fn risk_book_contract_cash_native_prepare_reserve_release() {
         read,
         TradeIntentReadback::CashSpot(read) if read.state == IntentState::Reserved
     ));
+    if post_order {
+        // This is the real joint owner BEGIN_POST transaction. The
+        // capability is consumed by a counter, never by an exchange API.
+        let mut post = post(&owner, book_sequence, held_at).await;
+        post.reservation_key =
+            super::AdmissionReservationKey::new(receipt.reservation_key.clone()).unwrap();
+        post.plan_sha256 = prepared.plan_hash.clone();
+        post.causal.reserve_anchor = receipt.reservation_key;
+        let NativePostDecision::Authorized { claim, .. } = owner
+            .begin_post_reported(campaign(), post.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("cash post denied");
+        };
+        assert!(claim.matches(
+            INSTALLATION,
+            &account(),
+            &prepared.intent_id,
+            &prepared.plan_hash
+        ));
+        let sends = AtomicUsize::new(0);
+        claim
+            .send(|| async {
+                sends.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert_no_second_send(&owner, post, &sends).await;
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        // Original signed-order observation owner: a full recorded fill
+        // changes the lifecycle, but cannot settle money or release risk.
+        owner
+            .record_order_readback(
+                deadline(),
+                account(),
+                prepared.intent_id.clone(),
+                "recorded-cash-order".into(),
+                IntentState::Filled,
+                prepared.plan.purchase.estimate().gross_base,
+            )
+            .await
+            .unwrap();
+        let read = owner
+            .lookup_product_intent(
+                account(),
+                TradeIntentLookup::IntentId(prepared.intent_id.clone()),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            read,
+            TradeIntentReadback::CashSpot(read)
+                if read.state == IntentState::Filled
+                    && read.exchange_order_id.as_deref() == Some("recorded-cash-order")
+        ));
+        assert!(
+            owner
+                .reject_and_release_unsent(
+                    deadline(),
+                    account(),
+                    prepared.intent_id,
+                    prepared.plan_hash,
+                    "TEST_POSTED_MUST_NOT_RELEASE".into(),
+                )
+                .await
+                .is_err()
+        );
+        cleanup(root, owner).await;
+        return;
+    }
     owner
         .reject_and_release_unsent(
             deadline(),

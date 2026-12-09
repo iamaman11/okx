@@ -103,9 +103,11 @@ impl AccountStore {
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let (client_order_id, quantity, cash) = match product {
             TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, false),
-            TradeIntentReadback::CashSpot(i) => {
-                (i.client_order_id, i.plan.purchase.estimate().gross_base, true)
-            }
+            TradeIntentReadback::CashSpot(i) => (
+                i.client_order_id,
+                i.plan.purchase.estimate().gross_base,
+                true,
+            ),
         };
         if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
