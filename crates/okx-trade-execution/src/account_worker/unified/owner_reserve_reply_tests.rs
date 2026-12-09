@@ -1034,7 +1034,9 @@ async fn risk_book_contract_cash_native_prepare_reserve_release() {
         owner
             .reserve_cash_spot_reported(deadline(), campaign(), invalid, reported.clone())
             .await,
-        Err(StoreError::Invalid("SPOT_RESERVE_SOURCE_GENERATION_CHANGED"))
+        Err(StoreError::Invalid(
+            "SPOT_RESERVE_SOURCE_GENERATION_CHANGED"
+        ))
     ));
     assert_eq!(owner.campaign_summary(campaign()).await.unwrap(), before);
     let decision = owner
@@ -1112,7 +1114,12 @@ async fn risk_book_contract_cash_native_prepare_reserve_release() {
         .unwrap();
     assert_eq!(
         states,
-        ("REJECTED".into(), None, "RELEASED".into(), "RELEASED".into())
+        (
+            "REJECTED".into(),
+            None,
+            "RELEASED".into(),
+            "RELEASED".into()
+        )
     );
     cleanup(root, owner).await;
 }
