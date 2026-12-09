@@ -11,6 +11,34 @@ pub enum SpotBuyFeeCurrency {
     Quote,
 }
 
+/// A bounded cash limit purchase. No derivative order or position mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CashSpotOrderType {
+    Limit,
+    Fok,
+    Ioc,
+}
+
+impl CashSpotOrderType {
+    pub fn parse(value: &str) -> StoreResult<Self> {
+        match value {
+            "limit" => Ok(Self::Limit),
+            "fok" => Ok(Self::Fok),
+            "ioc" => Ok(Self::Ioc),
+            _ => Err(StoreError::Invalid("SPOT_PREVIEW_REQUIRES_BOUNDED_LIMIT")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Limit => "limit",
+            Self::Fok => "fok",
+            Self::Ioc => "ioc",
+        }
+    }
+}
+
 /// All quantities use actual asset units, not derivative contracts.
 #[derive(Debug, Clone)]
 pub struct CashSpotBuyInput {
@@ -39,10 +67,51 @@ pub struct CashSpotBuyQuote {
     pub modeled_total_cost_usd: Decimal,
 }
 
+/// Validated product-specific plan for a cash buy estimate. Private fields
+/// and no Deserialize prevent callers from constructing a fabricated estimate.
+/// This is not a durable intent, reservation, or one-shot send capability.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CashSpotBuyPlan {
+    instrument: String,
+    base_currency: String,
+    quote_currency: String,
+    order_type: CashSpotOrderType,
+    limit_price: Decimal,
+    estimate: CashSpotBuyQuote,
+}
+
+impl CashSpotBuyPlan {
+    pub fn calculate(
+        instrument: &str,
+        order_type: CashSpotOrderType,
+        input: &CashSpotBuyInput,
+    ) -> StoreResult<Self> {
+        let pair = crate::finance::CashSpotPair::parse(instrument)
+            .ok_or(StoreError::Invalid("SPOT_BUY_REFERENCE_INVALID"))?;
+        let estimate = cash_spot_buy_estimate(input)?;
+        Ok(Self {
+            instrument: instrument.to_owned(),
+            base_currency: pair.base.to_owned(),
+            quote_currency: pair.quote.to_owned(),
+            order_type,
+            limit_price: input.limit_price.normalize(),
+            estimate,
+        })
+    }
+
+    pub fn modeled_total_cost_usd(&self) -> Decimal {
+        self.estimate.modeled_total_cost_usd
+    }
+
+    pub fn estimate(&self) -> &CashSpotBuyQuote {
+        &self.estimate
+    }
+}
+
 /// Estimate a cash limit buy using explicit budget and available balance.
 /// The modeled fee is not an authenticated fill or venue rounding certificate.
 /// This function grants neither a reservation nor exchange submission.
-pub fn cash_spot_buy_estimate(input: &CashSpotBuyInput) -> StoreResult<CashSpotBuyQuote> {
+fn cash_spot_buy_estimate(input: &CashSpotBuyInput) -> StoreResult<CashSpotBuyQuote> {
     let invalid = StoreError::Invalid("SPOT_BUY_SOURCE_INVALID");
     if [
         input.quote_budget,
@@ -165,6 +234,25 @@ mod tests {
     }
 
     #[test]
+    fn typed_cash_plan_binds_pair_order_and_calculated_values() {
+        let input = cash_input();
+        let plan = CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &input).unwrap();
+        assert_eq!(plan.estimate().gross_base, Decimal::ONE);
+        let wire = serde_json::to_value(&plan).unwrap();
+        assert_eq!(wire["instrument"], "BTC-USDT");
+        assert_eq!(wire["base_currency"], "BTC");
+        assert_eq!(wire["quote_currency"], "USDT");
+        assert_eq!(wire["order_type"], "fok");
+        assert!(wire.get("contract_value").is_none());
+        assert!(wire.get("position_side").is_none());
+        for instrument in ["BTC-USDT-SWAP", "BTC-USDT-261225", "BTC-BTC"] {
+            assert!(CashSpotBuyPlan::calculate(instrument, CashSpotOrderType::Fok, &input).is_err());
+        }
+        assert!(CashSpotOrderType::parse("market").is_err());
+        assert!(CashSpotOrderType::parse("post_only").is_err());
+    }
+
+    #[test]
     fn cash_buy_distinguishes_fee_asset_and_quote_debit() {
         let mut input = cash_input();
         let base = cash_spot_buy_estimate(&input).unwrap();
@@ -203,5 +291,4 @@ mod tests {
         input.available_quote = Decimal::ZERO;
         assert!(cash_spot_buy_estimate(&input).is_err());
     }
-
 }

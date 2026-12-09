@@ -9,6 +9,7 @@ use okx_ipc_contracts::{
     account_governance::AccountControl,
     trading::{OrderConstraints, Sizing},
 };
+use okx_trade_execution::risk::{CashSpotBuyPlan, CashSpotOrderType};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::time::Instant;
@@ -19,36 +20,9 @@ pub(super) fn cash_pair_address(instrument: &str) -> bool {
     okx_trade_execution::finance::CashSpotPair::parse(instrument).is_some()
 }
 
-/// Only these venue order types are supported by the cash purchase preview.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CashBuyOrder {
-    Limit,
-    Fok,
-    Ioc,
-}
-
-impl CashBuyOrder {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "limit" => Ok(Self::Limit),
-            "fok" => Ok(Self::Fok),
-            "ioc" => Ok(Self::Ioc),
-            _ => Err("SPOT_PREVIEW_REQUIRES_BOUNDED_LIMIT".into()),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Limit => "limit",
-            Self::Fok => "fok",
-            Self::Ioc => "ioc",
-        }
-    }
-}
-
 struct CashBuyTerms {
     budget_usd: Decimal,
-    order_type: CashBuyOrder,
+    order_type: CashSpotOrderType,
     limit_price: Option<Decimal>,
     max_entry_usd: Option<Decimal>,
     max_slippage_bps: u32,
@@ -61,7 +35,7 @@ impl CashBuyTerms {
         };
         Ok(Self {
             budget_usd: dec(entry_budget_usd)?,
-            order_type: CashBuyOrder::parse(&order.order_type)?,
+            order_type: CashSpotOrderType::parse(&order.order_type).map_err(err)?,
             limit_price: order.limit_price.as_deref().map(dec).transpose()?,
             max_entry_usd: order.max_entry_usd.as_deref().map(dec).transpose()?,
             max_slippage_bps: order.max_slippage_bps,
@@ -135,13 +109,27 @@ impl PreviewTrace {
 }
 
 #[derive(Serialize)]
+struct SourceAges {
+    reference_ms: i64,
+    quote_receipt_ms: i64,
+    quote_exchange_ms: i64,
+    funds_ms: i64,
+    fee_receipt_ms: i64,
+    fee_exchange_ms: i64,
+}
+
+fn source_age(at: i64, now: i64, max_age: i64, reason: &'static str) -> Result<i64, String> {
+    if at <= 0 || !crate::config::evidence_fresh(at, now, max_age) {
+        return Err(reason.into());
+    }
+    Ok(now - at)
+}
+
+#[derive(Serialize)]
 pub(super) struct CashSpotPreview {
-    instrument: String,
-    base_currency: String,
-    quote_currency: String,
+    #[serde(flatten)]
+    plan: CashSpotBuyPlan,
     policy_revision: u64,
-    order_type: String,
-    limit_price: String,
     requested_budget_usd: String,
     effective_budget_usd: String,
     available_quote: String,
@@ -153,7 +141,7 @@ pub(super) struct CashSpotPreview {
     quote_exchange_timestamp_ms: String,
     reference_generation: String,
     fee_generation: String,
-    estimate: okx_trade_execution::risk::CashSpotBuyQuote,
+    source_ages: SourceAges,
     admission: &'static str,
     ready_for_post: bool,
     side_effects: &'static str,
@@ -218,6 +206,9 @@ impl TradeService {
         trace.advance(PreviewStage::Terms);
         let terms = CashBuyTerms::parse(sizing, order)?;
         let requested = terms.budget_usd;
+        if requested <= Decimal::ZERO {
+            return Err("SPOT_BUY_BUDGET_INVALID".into());
+        }
         let ceiling = enforced_entry_ceiling(
             true,
             control.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
@@ -289,28 +280,55 @@ impl TradeService {
             .exchange_timestamp_ms
             .parse::<i64>()
             .map_err(err)?;
-        let fresh = crate::config::evidence_fresh;
-        if Instant::now() >= until
-            || !fresh(
-                funds.observed_at_ms,
+        if Instant::now() >= until {
+            return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
+        }
+        if funds.quote_currency != currency {
+            return Err("SPOT_FUNDS_CURRENCY_MISMATCH".into());
+        }
+        let source_ages = SourceAges {
+            reference_ms: source_age(
+                reference_at,
                 observed_at,
                 crate::config::ACCOUNT_MAX_AGE_MS,
-            )
-            || !fresh(reference_at, observed_at, crate::config::ACCOUNT_MAX_AGE_MS)
-            || !fresh(
+                "SPOT_REFERENCE_STALE",
+            )?,
+            quote_receipt_ms: source_age(
                 quote_at,
                 observed_at,
                 crate::config::QUOTE_MAX_AGE_MS as i64,
-            )
-            || !fresh(
+                "SPOT_QUOTE_RECEIPT_STALE",
+            )?,
+            quote_exchange_ms: source_age(
                 exchange_at,
                 observed_at,
                 crate::config::QUOTE_MAX_AGE_MS as i64,
-            )
-            || funds.quote_currency != currency
-        {
-            return Err("SPOT_BUY_SOURCE_STALE_OR_SCOPE_MISMATCH".into());
-        }
+                "SPOT_QUOTE_EXCHANGE_STALE",
+            )?,
+            funds_ms: source_age(
+                funds.observed_at_ms,
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+                "SPOT_OWN_FUNDS_STALE",
+            )?,
+            fee_receipt_ms: source_age(
+                fees.source_received_at
+                    .parse::<Timestamp>()
+                    .map_err(|_| "ENTRY_FEE_SOURCE_TIME_INVALID")?
+                    .as_millisecond(),
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+                "ENTRY_FEE_SOURCE_STALE",
+            )?,
+            fee_exchange_ms: source_age(
+                fees.exchange_timestamp_ms
+                    .parse::<i64>()
+                    .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?,
+                observed_at,
+                crate::config::ACCOUNT_MAX_AGE_MS,
+                "ENTRY_FEE_EXCHANGE_TIME_STALE",
+            )?,
+        };
         let fee_rate =
             verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, observed_at)?;
         trace.advance(PreviewStage::Sizing);
@@ -346,17 +364,14 @@ impl TradeService {
             fee_rate,
             fee_currency: funds.fee_currency,
         };
-        let estimate = okx_trade_execution::risk::cash_spot_buy_estimate(&input).map_err(err)?;
-        if estimate.modeled_total_cost_usd > effective {
+        let plan =
+            CashSpotBuyPlan::calculate(instrument, terms.order_type, &input).map_err(err)?;
+        if plan.modeled_total_cost_usd() > effective {
             return Err("SPOT_BUY_ROUNDING_EXCEEDS_LIMIT".into());
         }
         Ok(CashSpotPreview {
-            instrument: instrument.to_owned(),
-            base_currency: base.to_owned(),
-            quote_currency: currency.to_owned(),
+            plan,
             policy_revision,
-            order_type: terms.order_type.as_str().to_owned(),
-            limit_price: exact(limit_price),
             requested_budget_usd: exact(requested),
             effective_budget_usd: exact(effective),
             available_quote: exact(funds.available_quote),
@@ -368,7 +383,7 @@ impl TradeService {
             quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
             reference_generation: rules.reference_generation,
             fee_generation: fees.fee_generation,
-            estimate,
+            source_ages,
             admission: "preview_only",
             ready_for_post: false,
             side_effects: "none",
@@ -398,9 +413,13 @@ mod tests {
     }
 
     #[test]
-    fn cash_order_types_are_closed() {
-        assert_eq!(CashBuyOrder::parse("fok").unwrap(), CashBuyOrder::Fok);
-        assert!(CashBuyOrder::parse("market").is_err());
-        assert!(CashBuyOrder::parse("post_only").is_err());
+    fn cash_source_age_reports_the_exact_expired_source() {
+        assert_eq!(source_age(900, 1000, 100, "STALE").unwrap(), 100);
+        for at in [0, 899, 1001] {
+            assert_eq!(
+                source_age(at, 1000, 100, "SPOT_OWN_FUNDS_STALE"),
+                Err("SPOT_OWN_FUNDS_STALE".into())
+            );
+        }
     }
 }

@@ -322,6 +322,9 @@ pub struct EntrySettlementEvidence {
     pub source_digest: String,
 }
 
+/// Existing durable contract plan. Its persisted schema and hash are
+/// derivative-specific. A cash asset pair must never be represented using
+/// fictitious contract value, inverse flag or long/short position side.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IntentPlan {
     pub strategy_definition_id: String,

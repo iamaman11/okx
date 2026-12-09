@@ -8,7 +8,9 @@ pub(crate) mod settlement;
 pub mod stops;
 pub use crate::risk::model::{PostAccountRead, PostCausalProof};
 pub use admission::*;
-pub use cash_spot::{CashSpotBuyInput, CashSpotBuyQuote, SpotBuyFeeCurrency, cash_spot_buy_estimate};
+pub use cash_spot::{
+    CashSpotBuyInput, CashSpotBuyPlan, CashSpotBuyQuote, CashSpotOrderType, SpotBuyFeeCurrency,
+};
 pub use native_sizing::{
     NativeReservedLoss, UsdEntryUpper, UsdLoss, UsdtLoss, native_reserved_loss,
 };

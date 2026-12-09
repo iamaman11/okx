@@ -1669,6 +1669,16 @@ impl TradeService {
                         completed_readback(report),
                     ))))
                 }
+                TradeRequest::Execute { instrument, .. }
+                    if cash_spot::cash_pair_address(instrument) =>
+                {
+                    tracing::warn!(
+                        stage = "product_admission",
+                        reason_code = "CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED",
+                        ready_for_post = false,
+                    );
+                    Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into())
+                }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
                     ..

@@ -1145,6 +1145,9 @@ impl AccountStore {
         decision: &Decision,
         intent: &NewIntent,
     ) -> StoreResult<bool> {
+        if crate::finance::CashSpotPair::parse(&intent.instrument_id).is_some() {
+            return Err(StoreError::Invalid("CASH_PRODUCT_REQUIRES_TYPED_PLAN"));
+        }
         if intent.plan.contract_value <= Decimal::ZERO
             || intent.plan.settlement_currency.is_empty()
             || !matches!(intent.plan.position_side.as_str(), "long" | "short")

@@ -6413,6 +6413,38 @@ fn intent_with_plan_hash_and_id(
     };
     s.prepare(&d, &i).unwrap()
 }
+#[test]
+fn cash_pair_cannot_be_prepared_as_a_derivative_contract() {
+    let mut s = store();
+    let original = intent(&mut s);
+    let decision = Decision {
+        decision_id: "cash-decision".into(),
+        instance_id: None,
+        decision_at: 2,
+        input_digest: "cash-inputs".into(),
+        policy_revision: 1,
+        code_version: "test".into(),
+    };
+    let cash = NewIntent {
+        plan: original.plan,
+        intent_id: "cash-intent".into(),
+        idempotency_key: "cash-request".into(),
+        request_hash: "cash-body".into(),
+        client_order_id: "cashclient".into(),
+        deadline: 100,
+        plan_hash: "cash-plan".into(),
+        policy_revision: 1,
+        risk_increase: true,
+        instrument_id: "BTC-USDT".into(),
+    };
+    assert!(matches!(
+        s.prepare(&decision, &cash),
+        Err(StoreError::Invalid("CASH_PRODUCT_REQUIRES_TYPED_PLAN"))
+    ));
+    assert!(s.intent("cash-intent").unwrap().is_none());
+    assert!(s.intent("intent").unwrap().is_some());
+}
+
 fn reserve(s: &mut AccountStore) {
     let saved = s.intent("intent").unwrap().unwrap();
     s.reserve(
