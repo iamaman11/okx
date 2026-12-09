@@ -256,7 +256,7 @@ impl EntryCostProof {
     }
 
     /// A narrow source-backed first production lane: authenticated 2-level
-    /// OKX linear USDT-settled swap, hedge account, no auto-borrow/liabilities,
+    /// OKX linear USDT-settled contract, no auto-borrow/liabilities,
     /// buy with an exchange-enforced maximum price. It never applies to
     /// short sells, market-without-price-cap, portfolio margin or other models.
     /// We require enough own *available* USDT for the full notional + fee;
@@ -292,6 +292,23 @@ impl EntryCostProof {
             || okx_api::account_uid_fingerprint(&account.uid) != snapshot.account_uid_fingerprint
         {
             return Err("ENTRY_ACCOUNT_MODE_SOURCE_UNSUPPORTED".into());
+        }
+        // The dated lifecycle currently reconciles one owned side only.
+        // Do not admit an opening against a short or ambiguous venue side.
+        if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures
+            && (account.position_mode != "long_short_mode"
+                || snapshot.positions.iter().any(|position| {
+                    position.instrument_id == instrument
+                        && (dec(&position.position).is_err()
+                            || (position.position_side != "long"
+                                && dec(&position.position).ok() != Some(Decimal::ZERO)))
+                })
+                || snapshot.pending_orders.iter().any(|order| {
+                    order.instrument_id == instrument
+                        && order.position_side.as_deref() != Some("long")
+                }))
+        {
+            return Err("ENTRY_FUTURES_POSITION_SCOPE_UNSUPPORTED".into());
         }
         if account.auto_loan != Some(false) {
             return Err("ENTRY_AUTO_BORROW_UNVERIFIED_OR_ENABLED".into());
@@ -344,7 +361,11 @@ impl EntryCostProof {
             .ok_or("MONEY_OVERFLOW")?;
         let conservative_margin_usd = self.quote.total_usd;
         let source_digest = digest(&(
-            "okx.linear-usdt-swap-entry-sources/v1",
+            if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
+                "okx.linear-usdt-futures-entry-sources/v1"
+            } else {
+                "okx.linear-usdt-swap-entry-sources/v1"
+            },
             instrument,
             &rules.reference_generation,
             &rules.instrument,
@@ -356,7 +377,11 @@ impl EntryCostProof {
             leverage,
         ))?;
         self.extra_immediate_fees = EntryCostEvidence::NotApplicable {
-            basis: "linear-usdt-swap:maker-taker-fee-covered-by-quote",
+            basis: if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
+                "linear-usdt-futures:maker-taker-fee-covered-by-quote"
+            } else {
+                "linear-usdt-swap:maker-taker-fee-covered-by-quote"
+            },
             source_digest: source_digest.clone(),
         };
         self.borrowing = EntryCostEvidence::NotApplicable {
@@ -477,7 +502,7 @@ impl EntryCostProof {
     }
 }
 
-/// The ONLY production source-backed assessor for a new linear USDT-SWAP
+/// The common production source-backed assessor for a new linear USDT
 /// entry. All instrument-specific parameters come from the authenticated
 /// venue specification. Preview, initial RESERVE and post-HELD checks call
 /// this producer; none may invent a Proven financial dimension.
@@ -1181,6 +1206,83 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first_cost.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        // The same assessor, not a second entry budget, verifies a dated
+        // contract using its own authenticated expiry, units and fee schedule.
+        let expiry = (at.as_millisecond().div_euclid(86_400_000) + 2) * 86_400_000 + 28_800_000;
+        let date = jiff::Timestamp::from_millisecond(expiry)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let dated_id = format!(
+            "BTC-USDT-{:02}{:02}{:02}",
+            date.year() % 100,
+            date.month(),
+            date.day()
+        );
+        let mut dated_rules = first_rules.clone();
+        dated_rules.instrument.instrument_id = dated_id.clone();
+        dated_rules.instrument.instrument_type = okx_observation::InstrumentType::Futures;
+        dated_rules.instrument.instrument_family = Some("BTC-USDT".into());
+        dated_rules.instrument.underlying = Some("BTC-USDT".into());
+        dated_rules.instrument.rule_type = Some("normal".into());
+        dated_rules.instrument.funding_requirement =
+            okx_observation::FundingRequirement::NotApplicable;
+        dated_rules.instrument.expiry_time_ms = Some(expiry.to_string());
+        let dated_fees =
+            okx_observation::FeeScheduleSnapshot::from_input(okx_observation::FeeScheduleInput {
+                instrument_id: dated_id.clone(),
+                reference_generation: "reference-1".into(),
+                source_received_at: at.to_string(),
+                exchange_timestamp_ms: at.as_millisecond().to_string(),
+                level: "Lv1".into(),
+                maker_rate: "-0.0002".into(),
+                taker_rate: "0.0005".into(),
+                exact_for_instrument: true,
+            })
+            .unwrap();
+        let assess_dated = |rules: &okx_observation::InstrumentRulesSnapshot| {
+            assess_order(
+                &open_plan,
+                EntryAssessmentSources {
+                    instrument: &dated_id,
+                    order_type: "limit",
+                    rules,
+                    fees: &dated_fees,
+                    account: &config,
+                    snapshot: &snap,
+                    conversion: &current_fx,
+                    leverage: d("2"),
+                    verified_uid: &uid,
+                    observed_at_ms: at.as_millisecond(),
+                },
+            )
+        };
+        let (dated, _) = assess_dated(&dated_rules).unwrap();
+        assert_eq!(dated.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        let mut invalid = dated_rules.clone();
+        invalid.instrument.expiry_time_ms = Some((expiry + 86_400_000).to_string());
+        assert_eq!(
+            assess_dated(&invalid).unwrap_err(),
+            "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
+        );
+        invalid = dated_rules.clone();
+        invalid.instrument.expiry_time_ms = None;
+        assert_eq!(
+            assess_dated(&invalid).unwrap_err(),
+            "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
+        );
+        invalid = dated_rules.clone();
+        invalid.instrument.funding_requirement = okx_observation::FundingRequirement::Required;
+        assert_eq!(
+            assess_dated(&invalid).unwrap_err(),
+            "ENTRY_FUTURES_LIFECYCLE_UNSUPPORTED"
+        );
+        invalid = dated_rules.clone();
+        invalid.instrument.instrument_type = okx_observation::InstrumentType::Swap;
+        assert_eq!(
+            assess_dated(&invalid).unwrap_err(),
+            "ENTRY_INSTRUMENT_SOURCE_CHANGED"
+        );
+
         let mut alt_rules = first_rules.clone();
         alt_rules.instrument.instrument_id = "LTC-USDT-SWAP".into();
         alt_rules.instrument.base_currency = Some("LTC".into());
