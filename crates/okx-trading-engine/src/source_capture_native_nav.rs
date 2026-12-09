@@ -68,7 +68,7 @@ pub(super) async fn reconcile(
                 measured(
                     trace,
                     "futures_delivery",
-                    reconcile_pending_delivery(execution, private_ws, generation, until, evidence),
+                    reconcile_pending_lifecycle(execution, private_ws, generation, until, evidence),
                 )
                 .await?;
                 owner.project_pending_fills(account.into(), 1000).await?;
@@ -213,8 +213,10 @@ fn lifecycle_event_at(
 ) -> StoreResult<i64> {
     use okx_trade_execution::FuturesEventPriceKind;
     let invalid = || StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_TIME_UNPROVEN");
-    let (family, expiry) = instrument.rsplit_once('-').ok_or_else(invalid)?;
-    if !matches!(family, "BTC-USDT" | "ETH-USDT") || expiry.len() != 6 || posted <= 0 {
+    let contract =
+        okx_trade_execution::finance::LinearUsdtContract::parse(instrument).ok_or_else(invalid)?;
+    let expiry = contract.expiry().ok_or_else(invalid)?;
+    if !matches!(contract.base_asset(), "BTC" | "ETH") || posted <= 0 {
         return Err(invalid());
     }
     let at = posted.div_euclid(86_400_000) * 86_400_000 + 28_800_000;
@@ -230,8 +232,7 @@ fn lifecycle_event_at(
         date.month(),
         date.day()
     );
-    if !expiry.bytes().all(|b| b.is_ascii_digit())
-        || (kind == FuturesEventPriceKind::Delivery && date_suffix != expiry)
+    if (kind == FuturesEventPriceKind::Delivery && date_suffix != expiry)
         || (kind == FuturesEventPriceKind::DailySettlement && date_suffix.as_str() >= expiry)
     {
         return Err(invalid());
@@ -239,7 +240,7 @@ fn lifecycle_event_at(
     Ok(at)
 }
 
-async fn reconcile_pending_delivery(
+async fn reconcile_pending_lifecycle(
     execution: &ExecutionRuntime,
     private_ws: &PrivateWsHandle,
     generation: i64,
@@ -251,10 +252,23 @@ async fn reconcile_pending_delivery(
         FuturesSourceRegion,
     };
     let (owner, account) = execution.store.scope();
-    let source = owner
+    let Some(source) = owner
         .pending_futures_delivery(account.into(), until)
         .await?
-        .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))?;
+    else {
+        let current = private_ws.status().await;
+        if !current.logged_in
+            || i64::try_from(current.connection_generation).ok() != Some(generation)
+        {
+            return Err(StoreError::Invalid("SOURCE_GENERATION_CHANGED"));
+        }
+        if Instant::now() >= until {
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DEADLINE"));
+        }
+        return owner
+            .reconcile_futures_active(account.into(), evidence)
+            .await;
+    };
     let environment = execution.environment;
     let region = match environment.region {
         okx_api::Region::Global => FuturesSourceRegion::Global,
@@ -612,7 +626,7 @@ mod futures_capture_tests {
             .await
             .unwrap();
         assert_eq!(receipt.price, Decimal::from(110));
-        let retry = reconcile_pending_delivery(
+        let retry = reconcile_pending_lifecycle(
             &runtime,
             &fixture._account.private_ws,
             generation,

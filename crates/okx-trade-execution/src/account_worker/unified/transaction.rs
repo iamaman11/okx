@@ -214,6 +214,14 @@ fn apply_original_unified_finance_inner(
                 count: events.len(),
             })
         }
+        UnifiedFinanceWrite::ReconcileFuturesActive { account, evidence } => {
+            let projected_fills = AccountStore::reconcile_futures_active_sql(
+                tx,
+                (installation, &account),
+                &evidence,
+            )?;
+            Ok(UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills })
+        }
         UnifiedFinanceWrite::ReconcileFuturesDelivery {
             account,
             region,
@@ -229,7 +237,7 @@ fn apply_original_unified_finance_inner(
                 &events,
                 &evidence,
             )?;
-            Ok(UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills })
+            Ok(UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills })
         }
         UnifiedFinanceWrite::RecordFuturesEventPrice { account, source } => {
             let receipt =
@@ -243,8 +251,20 @@ fn apply_original_unified_finance_inner(
             input,
             conversion,
         } => {
-            let page =
+            let mut page =
                 AccountStore::bind_captured_bills_sql(tx, Some((installation, &account)), &input)?;
+            // Dated contract fees require the immutable native product receipt.
+            // Retain these links until that receipt is written in this same
+            // command savepoint, never advance history in a separate commit.
+            let (futures_fee_links, other_fee_links): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut page.entry_order_fee_links)
+                    .into_iter()
+                    .partition(|link| {
+                        input.rows.iter().any(|bill| {
+                            bill.bill_id == link.bill_id && bill.futures_source.is_some()
+                        })
+                    });
+            page.entry_order_fee_links = other_fee_links;
             let receipt = apply_original_unified_finance_inner(
                 tx,
                 installation,
@@ -256,6 +276,17 @@ fn apply_original_unified_finance_inner(
             )?;
             if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
                 AccountStore::record_futures_bill_sources_sql(tx, installation, &account, &input)?;
+                if futures_fee_links.iter().any(|link| {
+                    !crate::finance::LinearUsdtContract::parse(&link.instrument_id)
+                        .is_some_and(crate::finance::LinearUsdtContract::is_dated)
+                }) {
+                    return Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"));
+                }
+                AccountStore::record_entry_fee_links_sql(
+                    tx,
+                    Some((installation, &account)),
+                    &futures_fee_links,
+                )?;
             }
             Ok(receipt)
         }

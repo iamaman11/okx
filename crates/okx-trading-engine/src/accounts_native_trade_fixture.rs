@@ -110,15 +110,18 @@ impl ExecuteMarketBoundary {
                 ask: "1000",
                 bid: "999.9",
             });
+        let product = okx_trade_execution::finance::LinearUsdtContract::parse(quote.instrument)
+            .expect("recorded market contract")
+            .fill_partition();
         let mut parsed = public.subscribe_market_updates();
         socket.send_public_frame(
             json!({"arg":{"channel":"tickers","instId":quote.instrument},
-            "data":[{"instType":"SWAP","instId":quote.instrument,"last":quote.ask,"lastSz":"1",
+            "data":[{"instType":product,"instId":quote.instrument,"last":quote.ask,"lastSz":"1",
             "askPx":quote.ask,"askSz":"10","bidPx":quote.bid,"bidSz":"10","ts":timestamp.to_string()}]})
             .to_string(),
         );
         socket.send_public_frame(json!({"arg":{"channel":"mark-price","instId":quote.instrument},
-            "data":[{"instType":"SWAP","instId":quote.instrument,"markPx":quote.ask,"ts":timestamp.to_string()}]}).to_string());
+            "data":[{"instType":product,"instId":quote.instrument,"markPx":quote.ask,"ts":timestamp.to_string()}]}).to_string());
         socket.send_public_frame(
             json!({"arg":{"channel":"index-tickers","instId":quote.index},
             "data":[{"instId":quote.index,"idxPx":quote.ask,"ts":timestamp.to_string()}]})

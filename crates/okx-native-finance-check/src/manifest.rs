@@ -5,8 +5,9 @@
 //! a row with `missing` remain partial evidence, never completion of that row.
 //!
 //! Scope: fresh isolated CODE installations, OKX linear USDT-SWAP, census32,
-//! writer queue128. New venues/products/unbounded workload are NOT_PROVEN and
-//! outside this supported slice. No installed data, deployment or REAL trading
+//! writer queue128, and bounded ordinary dated BTC/ETH linear USDT FUTURES
+//! witnesses for entry and lifecycle accounting. Uncovered product operations,
+//! venues and workloads remain NOT_PROVEN. No installed data, deployment or REAL trading
 //! is authorized. Physical process tests retain their actual boundary; capital
 //! transfer kills cannot stand in for Reserve/BeginPost or power-loss proof.
 //!
@@ -109,6 +110,18 @@ const SECOND_SPEC_COMPONENT: Witness = Witness {
 const SECOND_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_second_instrument_spec_precision_and_permission",
+};
+const DATED_SPEC_PUBLIC: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+};
+const DATED_CLOSE_AFTER_RESET: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_owned_entry_fee_uses_existing_financial_receipt",
+};
+const DATED_DELIVERY: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_sequence_commits_daily_resets_then_delivery_exactly_once",
 };
 const ACCOUNT_SOURCE_SCOPE: Witness = Witness {
     package: "okx-trade-execution",
@@ -516,12 +529,17 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB02.independent_cumulative_settlement_goldens",
-        witnesses: &[SETTLEMENT_GOLDEN, SETTLEMENT_INVALID],
+        witnesses: &[
+            SETTLEMENT_GOLDEN,
+            SETTLEMENT_INVALID,
+            DATED_CLOSE_AFTER_RESET,
+            DATED_DELIVERY,
+        ],
         missing: None,
     },
     Contract {
         id: "RB02.second_instrument_public_spec_permission_and_precision",
-        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC],
+        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC, DATED_SPEC_PUBLIC],
         missing: None,
     },
     Contract {
@@ -760,7 +778,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_execute_status_close_release_reopen",
-        witnesses: &[LIFECYCLE],
+        witnesses: &[LIFECYCLE, DATED_SPEC_PUBLIC],
         missing: None,
     },
     Contract {

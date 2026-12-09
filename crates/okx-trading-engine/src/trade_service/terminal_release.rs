@@ -137,7 +137,8 @@ impl TradeService {
             if remaining_exposure {
                 if local_reduction
                     && i.plan.operation == "close"
-                    && i.instrument_id.ends_with("-USDT-SWAP")
+                    && okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                        .is_some()
                 {
                     let venue = order.ok_or("LOCAL_CLOSE_ORDER_READBACK_MISSING")?;
                     let venue_at = verified_terminal_order_update_time(i, order)?;
@@ -164,11 +165,10 @@ impl TradeService {
             }
             stage = TerminalReleaseStage::FillCoverage;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
-            let partition = if i.instrument_id.ends_with("-SWAP") {
-                "SWAP"
-            } else {
-                "FUTURES"
-            };
+            let partition =
+                okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                    .ok_or("FILL_PRODUCT_UNSUPPORTED")?
+                    .fill_partition();
             let complete = r
                 .execution
                 .store

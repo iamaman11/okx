@@ -44,7 +44,6 @@ impl AccountStore {
             if link.bill_id.is_empty()
                 || link.intent_id.is_empty()
                 || link.exchange_order_id.is_empty()
-                || !link.instrument_id.ends_with("-USDT-SWAP")
                 || link.fee_usdt >= Decimal::ZERO
                 || link.bill_at <= 0
             {
@@ -75,6 +74,11 @@ impl AccountStore {
                 owner.ok_or(StoreError::Invalid("ENTRY_BILL_ORDER_UNVERIFIED"))?;
             if instrument != link.instrument_id || posted_at <= 0 || posted_at > link.bill_at {
                 return Err(StoreError::Invalid("ENTRY_BILL_ORDER_UNVERIFIED"));
+            }
+            let contract = crate::finance::LinearUsdtContract::parse(&instrument)
+                .ok_or(StoreError::Invalid("ENTRY_BILL_LINK_INVALID"))?;
+            if contract.is_dated() {
+                Self::verify_dated_entry_fee_source_sql(tx, scope, link)?;
             }
             let key = format!("bill:{}", link.bill_id);
             let canonical: Option<(i64, String, String, String)> = tx
@@ -175,6 +179,58 @@ impl AccountStore {
                     )?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The common fee receipt is valid for an owned linear dated contract
+    /// only when native bill provenance establishes the product and fee.
+    /// A symbol, generic IngestPage, or caller-supplied link is not proof.
+    fn verify_dated_entry_fee_source_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        link: &EntryOrderFeeLink,
+    ) -> StoreResult<()> {
+        let invalid = || StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED");
+        let (installation, account) = scope.ok_or_else(invalid)?;
+        let native: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='futures_bill_sources'
+             AND type='table')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !native {
+            return Err(invalid());
+        }
+        let source: Option<String> = tx
+            .query_row(
+                "SELECT s.reported_fee FROM futures_bill_sources s
+                 JOIN bill_order_sources o USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3
+                 AND s.instrument_type='FUTURES' AND s.margin_mode='cross'
+                 AND s.instrument_id=?4 AND o.instrument_id=?4 AND o.exchange_order_id=?5",
+                params![
+                    installation,
+                    account,
+                    link.bill_id,
+                    link.instrument_id,
+                    link.exchange_order_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let source = source.ok_or_else(invalid)?;
+        if Decimal::from_str_exact(&source).ok() != Some(link.fee_usdt) {
+            return Err(invalid());
+        }
+        let intent =
+            Self::find_intent_sql(tx, scope, "intent_id", &link.intent_id)?.ok_or_else(invalid)?;
+        if intent.plan.inverse
+            || intent.plan.settlement_currency != "USDT"
+            || intent.plan.contract_value <= Decimal::ZERO
+            || intent.plan.operation != "open"
+        {
+            return Err(invalid());
         }
         Ok(())
     }

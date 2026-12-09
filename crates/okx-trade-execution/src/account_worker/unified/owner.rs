@@ -383,8 +383,28 @@ impl UnifiedFinanceHandle {
         }
     }
 
-    /// Trusted native collector operation: atomically finalize a covered
-    /// delivered contract. Recomputes all allocations from original sources;
+    /// Same financial owner, reconciling paired fills before the first reset.
+    pub async fn reconcile_futures_active(
+        &self,
+        account: String,
+        evidence: crate::StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        match self
+            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesActive {
+                account,
+                evidence,
+            })
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
+                Ok(projected_fills)
+            }
+            _ => Err(StoreError::Invalid("FUTURES_POSITION_RECEIPT_UNEXPECTED")),
+        }
+    }
+
+    /// Trusted native collector operation: atomically reconcile a covered
+    /// settlement or delivery and subsequent fills. Recomputes original allocations;
     /// does not accept a caller-built financial batch or authorize trading.
     pub async fn reconcile_futures_delivery(
         &self,
@@ -404,7 +424,7 @@ impl UnifiedFinanceHandle {
             })
             .await?
         {
-            UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills } => {
+            UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
                 Ok(projected_fills)
             }
             _ => Err(StoreError::Invalid("FUTURES_DELIVERY_RECEIPT_UNEXPECTED")),

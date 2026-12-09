@@ -8,6 +8,54 @@ pub use coverage::*;
 pub use futures_basis::*;
 pub use nav::*;
 
+/// Address of the supported linear USDT contract history. The instrument
+/// reference and native executions still prove product mechanics; parsing
+/// an address is never authority to trade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinearUsdtContract<'a> {
+    base_asset: &'a str,
+    expiry: Option<&'a str>,
+}
+
+impl<'a> LinearUsdtContract<'a> {
+    pub fn parse(instrument: &'a str) -> Option<Self> {
+        let (family, suffix) = instrument.rsplit_once('-')?;
+        let base_asset = family.strip_suffix("-USDT")?;
+        if base_asset.is_empty()
+            || !base_asset
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return None;
+        }
+        let expiry = match suffix {
+            "SWAP" => None,
+            date if date.len() == 6 && date.bytes().all(|b| b.is_ascii_digit()) => Some(date),
+            _ => return None,
+        };
+        Some(Self { base_asset, expiry })
+    }
+
+    pub fn base_asset(self) -> &'a str {
+        self.base_asset
+    }
+
+    pub fn expiry(self) -> Option<&'a str> {
+        self.expiry
+    }
+
+    pub fn is_dated(self) -> bool {
+        self.expiry.is_some()
+    }
+
+    pub fn fill_partition(self) -> &'static str {
+        match self.expiry {
+            Some(_) => "FUTURES",
+            None => "SWAP",
+        }
+    }
+}
+
 // Strategy attribution is not another movement of account cash. Use an
 // exact component identity rather than interpreting arbitrary allocation legs.
 pub const FUTURES_STRATEGY_PNL_COMPONENT: &str = "FUTURES_STRATEGY_PNL";

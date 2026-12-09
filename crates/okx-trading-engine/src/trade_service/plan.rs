@@ -146,19 +146,70 @@ pub(super) fn verify_linear_usdt_entry_units(
     instrument: &str,
     contract_value_currency: Option<&str>,
 ) -> Result<(), &'static str> {
-    let base = instrument
-        .strip_suffix("-USDT-SWAP")
-        .filter(|base| {
-            !base.is_empty()
-                && base
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        })
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .ok_or("ENTRY_CONTRACT_UNIT_UNVERIFIED")?;
-    if contract_value_currency != Some(base) {
+    if contract_value_currency != Some(contract.base_asset()) {
         return Err("ENTRY_CONTRACT_UNIT_UNVERIFIED");
     }
     Ok(())
+}
+
+/// The same authenticated contract specification is used at planning,
+/// reservation and the final pre-POST boundary. A symbol alone is not proof.
+pub(super) fn verify_linear_usdt_reference(
+    rules: &okx_observation::InstrumentRulesSnapshot,
+    instrument: &str,
+) -> Result<(), String> {
+    use okx_observation::{FundingRequirement, InstrumentType};
+    use okx_trade_execution::finance::LinearUsdtContract;
+    let invalid = || "ENTRY_INSTRUMENT_SOURCE_CHANGED".to_owned();
+    let spec = &rules.instrument;
+    let address = LinearUsdtContract::parse(instrument).ok_or_else(invalid)?;
+    if spec.instrument_id != instrument
+        || spec.state != "live"
+        || spec.settle_currency.as_deref() != Some("USDT")
+        || spec.contract_type.as_deref() != Some("linear")
+    {
+        return Err(invalid());
+    }
+    verify_linear_usdt_entry_units(instrument, spec.contract_value_currency.as_deref())
+        .map_err(str::to_owned)?;
+    match (spec.instrument_type, address.expiry()) {
+        (InstrumentType::Swap, None) => Ok(()),
+        (InstrumentType::Futures, Some(suffix)) => {
+            // The currently verified lifecycle source covers ordinary
+            // BTC/ETH linear expiry contracts, not XPERP or other products.
+            let family = format!("{}-USDT", address.base_asset());
+            if !matches!(address.base_asset(), "BTC" | "ETH")
+                || spec.instrument_family.as_deref() != Some(family.as_str())
+                || spec.underlying.as_deref() != Some(family.as_str())
+                || spec.rule_type.as_deref() != Some("normal")
+                || spec.funding_requirement != FundingRequirement::NotApplicable
+            {
+                return Err("ENTRY_FUTURES_LIFECYCLE_UNSUPPORTED".into());
+            }
+            let expiry = spec
+                .expiry_time_ms
+                .as_deref()
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > now() && value.rem_euclid(86_400_000) == 28_800_000)
+                .ok_or("ENTRY_FUTURES_EXPIRY_UNVERIFIED")?;
+            let date = jiff::Timestamp::from_millisecond(expiry)
+                .map_err(|_| "ENTRY_FUTURES_EXPIRY_UNVERIFIED")?
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+            let expected = format!(
+                "{:02}{:02}{:02}",
+                date.year() % 100,
+                date.month(),
+                date.day()
+            );
+            if suffix != expected {
+                return Err("ENTRY_FUTURES_EXPIRY_UNVERIFIED".into());
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
 }
 
 /// Re-check exact venue contract and price quantization against the
@@ -169,18 +220,7 @@ pub(super) fn verify_entry_rules_match(
     instrument: &str,
     plan: &IntentPlan,
 ) -> Result<(), String> {
-    if rules.instrument.instrument_id != instrument
-        || rules.instrument.state != "live"
-        || rules.instrument.settle_currency.as_deref() != Some("USDT")
-        || rules.instrument.contract_type.as_deref() != Some("linear")
-    {
-        return Err("ENTRY_INSTRUMENT_SOURCE_CHANGED".into());
-    }
-    verify_linear_usdt_entry_units(
-        instrument,
-        rules.instrument.contract_value_currency.as_deref(),
-    )
-    .map_err(str::to_owned)?;
+    verify_linear_usdt_reference(rules, instrument)?;
     let ct = dec(rules
         .instrument
         .contract_value
@@ -359,10 +399,7 @@ impl TradeService {
         let lot = dec(&rules.instrument.lot_size)?;
         let minimum = dec(&rules.instrument.min_size)?;
         if increase {
-            verify_linear_usdt_entry_units(
-                instrument,
-                rules.instrument.contract_value_currency.as_deref(),
-            )?;
+            verify_linear_usdt_reference(&rules, instrument)?;
         }
         let ct = dec(rules
             .instrument
@@ -973,6 +1010,11 @@ mod tests {
         assert_eq!(
             verify_linear_usdt_entry_units("DOGE-USDT-SWAP", Some("BTC")),
             Err("ENTRY_CONTRACT_UNIT_UNVERIFIED")
+        );
+        // Unit verification is independent of the product's live expiry.
+        assert_eq!(
+            verify_linear_usdt_entry_units("BTC-USDT-261225", Some("BTC")),
+            Ok(())
         );
     }
 
