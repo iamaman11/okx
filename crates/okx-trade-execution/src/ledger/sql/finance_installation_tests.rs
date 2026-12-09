@@ -905,14 +905,14 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             0
         );
         let (contracts, cash, pending) =
-            AccountStore::prepost_census_intents_sql(&tx, scope, 16, 30).unwrap();
+            AccountStore::census_intents_sql(&tx, scope, 16, 30, None).unwrap();
         assert!(contracts.is_empty() && pending.is_empty());
         assert_eq!(cash.len(), 2);
         assert!(cash.iter().all(|entry| entry.reservation.is_none()));
         assert_eq!(reserve(&intent, &sources), Ok(false));
         assert_eq!(reserve(&intent, &sources), Ok(true));
         let (contracts, cash, pending) =
-            AccountStore::prepost_census_intents_sql(&tx, scope, 16, 30).unwrap();
+            AccountStore::census_intents_sql(&tx, scope, 16, 30, None).unwrap();
         assert!(contracts.is_empty() && pending.is_empty());
         assert_eq!(cash.len(), 2);
         assert_eq!(cash[0].intent.intent_id, "cash-intent");
@@ -1020,6 +1020,117 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
             .unwrap()
         );
+        // A terminal zero-fill proof alone must not authorize the release census.
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, None).is_err());
+        assert!(
+            AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-intent")).is_err()
+        );
+        // The recorded fixture above explicitly stages POST evidence. Bring
+        // the campaign sequence to that staged claim, then use the real
+        // outcome, settlement and terminal release transactions.
+        tx.execute(
+            "UPDATE risk_meta SET book_sequence=book_sequence+1 WHERE campaign_id='cash-campaign'",
+            [],
+        )
+        .unwrap();
+        crate::risk::reconcile_outcome_unified_native(&tx, scope.0, scope.1, "cash-intent")
+            .unwrap();
+        let sequence = || {
+            tx.query_row::<u64, _, _>(
+                "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let settled = apply_original_unified_finance_transaction(
+            &tx,
+            scope.0,
+            UnifiedFinanceWrite::SettleBoundEntry {
+                request: crate::account_worker::UnifiedFinanceBoundSettlement {
+                    campaign: "cash-campaign".into(),
+                    reservation_key: zero.reservation_key.clone(),
+                    plan_sha256: zero.plan_hash.clone(),
+                    expected_sequence: sequence(),
+                    cumulative_entry_usd: "0".into(),
+                    settlement_revision: zero.settlement_revision,
+                    source_digest: zero.source_digest.clone(),
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            settled,
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(ref receipt)
+                if receipt.cumulative_entry_usd == "0"
+        ));
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, None).is_err());
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-peer")).is_err());
+        let (_, cash, _) =
+            AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-intent")).unwrap();
+        assert_eq!(cash[0].terminal_zero_fill.as_ref(), Some(&zero));
+        let input = crate::risk::TerminalResolveInput {
+            account: account.clone(),
+            intent: "cash-intent".into(),
+            reservation: zero.reservation_key.clone(),
+            plan_sha256: zero.plan_hash.clone(),
+            generation: 7,
+            expected_sequence: sequence(),
+            now_ms: 48,
+            census: crate::risk::VerifiedCensus {
+                generated_at_ms: 47,
+                read_floor_ms: 46,
+                ..census.clone()
+            },
+        };
+        let resolve = || {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::ResolveTerminal {
+                    campaign: "cash-campaign".into(),
+                    input: input.clone(),
+                },
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            resolve(),
+            UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::TerminalReleased {
+                replayed: false,
+                ..
+            })
+        ));
+        let released_sequence = sequence();
+        assert!(matches!(
+            resolve(),
+            UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::TerminalReleased {
+                replayed: true,
+                ..
+            })
+        ));
+        assert_eq!(sequence(), released_sequence);
+        assert!(
+            !AccountStore::record_order_readback_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "zero-cash-order",
+                IntentState::Cancelled,
+                Decimal::ZERO,
+                49,
+            )
+            .unwrap()
+        );
+        let totals: (String, String, String, String) = tx
+            .query_row(
+                "SELECT global_reserved_usdt,loss_reserved_usd,entry_reserved_usd,entry_consumed_usd
+                 FROM risk_meta WHERE campaign_id='cash-campaign'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(totals, ("0".into(), "0".into(), "0".into(), "0".into()));
         tx.execute_batch("ROLLBACK TO cash_zero_fill; RELEASE cash_zero_fill")
             .unwrap();
 

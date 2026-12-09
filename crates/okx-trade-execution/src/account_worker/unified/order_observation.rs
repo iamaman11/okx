@@ -20,7 +20,7 @@ impl UnifiedFinanceHandle {
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             require_verified_live_finance_authority(&tx, &installation)?;
-            AccountStore::record_order_readback_sql(
+            let changed = AccountStore::record_order_readback_sql(
                 &tx,
                 Some((&installation, &account)),
                 &intent,
@@ -29,8 +29,10 @@ impl UnifiedFinanceHandle {
                 cumulative_fill,
                 super::opening_ingress::owner_now_ms()?,
             )?;
-            crate::risk::reconcile_outcome_unified_native(&tx, &installation, &account, &intent)
-                .map_err(StoreError::Invalid)?;
+            if changed {
+                crate::risk::reconcile_outcome_unified_native(&tx, &installation, &account, &intent)
+                    .map_err(StoreError::Invalid)?;
+            }
             tx.commit().map_err(|_| {
                 StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
             })?;

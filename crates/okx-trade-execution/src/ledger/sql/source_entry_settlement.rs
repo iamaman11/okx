@@ -324,6 +324,19 @@ impl AccountStore {
             if recorded.map(decimal).transpose()? != Some(Decimal::ZERO) {
                 return Err(StoreError::Invalid("SPOT_ZERO_ENTRY_ORDER_UNPROVEN"));
             }
+            // A later matching execution or bill invalidates zero-fill
+            // evidence even when its original proof frontier is immutable.
+            let contradictory: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1
+                 AND account_key=?2 AND (intent_id=?3 OR exchange_order_id=?4))
+                 OR EXISTS(SELECT 1 FROM bill_order_sources WHERE installation_id=?1
+                 AND account_key=?2 AND exchange_order_id=?4)",
+                params![installation, account, id, venue_id],
+                |r| r.get(0),
+            )?;
+            if contradictory {
+                return Err(StoreError::Invalid("SPOT_ZERO_ENTRY_MONEY_UNRECONCILED"));
+            }
         }
         let post: Option<i64> = db.query_row(
             match scope {

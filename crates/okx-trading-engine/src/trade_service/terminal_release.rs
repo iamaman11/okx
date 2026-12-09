@@ -1,6 +1,8 @@
 //! Terminal reservation settlement and release for a reconciled intent.
 
-use super::reconcile::{verified_order_readback, verified_terminal_order_update_time};
+use super::reconcile::{
+    terminal_order_update_time, verified_order_readback, verified_terminal_order_update_time,
+};
 use super::{AccountResources, StoredIntent, TradeService, deadline, err, exact};
 use crate::execution_store::ExecutionStore;
 use okx_ipc_contracts::risk_authority::{
@@ -65,6 +67,22 @@ fn source_covers_terminal(source: &SourceCursor, venue_updated_at: i64) -> bool 
         && source.watermark >= venue_updated_at
 }
 
+fn verified_cash_zero_order(
+    intent: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<Decimal, String> {
+    let (state, filled) = super::cash_spot::verify_cash_order(intent, order)?;
+    if state != IntentState::Cancelled
+        || intent.state != state
+        || !intent.risk_increase
+        || intent.exchange_order_id.as_deref() != Some(order.order_id.as_str())
+        || filled != Decimal::ZERO
+    {
+        return Err("SPOT_ZERO_FILL_TERMINAL_UNPROVEN".into());
+    }
+    Ok(filled)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +94,62 @@ impl TradeService {
         order: Option<&okx_api::TradeOrderDetails>,
         venue_flat_verified: bool,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
+    ) -> Result<(), TerminalReleaseError> {
+        self.release_terminal_inner(
+            r,
+            i,
+            order,
+            venue_flat_verified,
+            invocation,
+            okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition),
+            Some(&i.plan),
+            verified_order_readback,
+            verified_terminal_order_update_time,
+        )
+        .await
+    }
+
+    pub(super) async fn release_cash_zero_terminal(
+        &self,
+        r: &AccountResources,
+        i: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+        order: &okx_api::TradeOrderDetails,
+    ) -> Result<(), TerminalReleaseError> {
+        self.release_terminal_inner(
+            r,
+            i,
+            Some(order),
+            false,
+            None,
+            Some("SPOT"),
+            None,
+            verified_cash_zero_order,
+            |intent, order| {
+                let order = order.ok_or("TERMINAL_ORDER_READBACK_MISSING")?;
+                verified_cash_zero_order(intent, order)?;
+                terminal_order_update_time(Some(order))?
+                    .ok_or_else(|| "TERMINAL_ORDER_READBACK_MISSING".into())
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn release_terminal_inner<P>(
+        &self,
+        r: &AccountResources,
+        i: &StoredIntent<P>,
+        order: Option<&okx_api::TradeOrderDetails>,
+        venue_flat_verified: bool,
+        invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
+        partition: Option<&str>,
+        contract: Option<&okx_trade_execution::IntentPlan>,
+        verify_order: fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<Decimal, String>,
+        verify_terminal_time: fn(
+            &StoredIntent<P>,
+            Option<&okx_api::TradeOrderDetails>,
+        ) -> Result<i64, String>,
     ) -> Result<(), TerminalReleaseError> {
         let mut stage = TerminalReleaseStage::Authority;
         let mut reservation_key = None;
@@ -136,14 +210,14 @@ impl TradeService {
             facts.remaining_exposure = Some(remaining_exposure);
             if remaining_exposure {
                 if local_reduction
-                    && i.plan.operation == "close"
-                    && okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-                        .is_some()
+                    && let Some(plan) = contract
+                    && plan.operation == "close"
+                    && partition.is_some()
                 {
                     let venue = order.ok_or("LOCAL_CLOSE_ORDER_READBACK_MISSING")?;
-                    let venue_at = verified_terminal_order_update_time(i, order)?;
-                    let filled = verified_order_readback(i, venue)?;
-                    if filled > Decimal::ZERO && filled <= i.plan.quantity {
+                    let venue_at = verify_terminal_time(i, order)?;
+                    let filled = verify_order(i, venue)?;
+                    if filled > Decimal::ZERO && filled <= plan.quantity {
                         // Only the original source validator can prove this
                         // executed portion. This does not release risk and
                         // cannot authorize a new opening.
@@ -165,10 +239,7 @@ impl TradeService {
             }
             stage = TerminalReleaseStage::FillCoverage;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
-            let partition =
-                okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-                    .ok_or("FILL_PRODUCT_UNSUPPORTED")?
-                    .fill_partition();
+            let partition = partition.ok_or("FILL_PRODUCT_UNSUPPORTED")?;
             let complete = r
                 .execution
                 .store
@@ -179,7 +250,7 @@ impl TradeService {
             facts.fills = Some((&complete).into());
             stage = TerminalReleaseStage::VenueReadback;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
-            let venue_updated_at = verified_terminal_order_update_time(i, order)?;
+            let venue_updated_at = verify_terminal_time(i, order)?;
             facts.terminal_order_updated_at_ms = Some(venue_updated_at);
             stage = TerminalReleaseStage::FillCoverage;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
@@ -214,12 +285,13 @@ impl TradeService {
                 if !matches!(venue.state.as_str(), "filled" | "canceled" | "mmp_canceled") {
                     return Err("LOCAL_CLOSE_VENUE_NOT_TERMINAL".into());
                 }
-                let filled = verified_order_readback(i, venue)?;
+                let filled = verify_order(i, venue)?;
+                let quantity = contract.ok_or("LOCAL_CLOSE_CONTRACT_REQUIRED")?.quantity;
                 // An IOC Close may terminate after executing only part of
                 // its request. Flatness is independently verified above;
                 // SQL below must prove exactly this actual filled quantity
                 // with the original fills and their separate fee bills.
-                if filled <= Decimal::ZERO || filled > i.plan.quantity {
+                if filled <= Decimal::ZERO || filled > quantity {
                     return Err("LOCAL_CLOSE_FILL_QUANTITY_UNPROVEN".into());
                 }
                 stage = TerminalReleaseStage::LocalAcknowledgement;
@@ -356,7 +428,7 @@ impl TradeService {
             ) {
                 return Err("TERMINAL_ENTRY_VENUE_STATE_UNVERIFIED".into());
             }
-            let filled = verified_order_readback(i, venue_order)?;
+            let filled = verify_order(i, venue_order)?;
             // A truly canceled zero-fill order uses the same terminal USD
             // settlement/release path but requires separate SQL no-money proof.
             // Any missing stream, unmatched bill, or existing partial fill denies.

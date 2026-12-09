@@ -36,8 +36,8 @@ pub struct AccountCensusSnapshot {
     pub positions: Vec<AccountPositionCensus>,
     pub pending_orders: Vec<Option<StoredIntent>>,
     pub intents: Vec<(StoredIntent, Option<CentralReceipt>)>,
-    /// Cash pre-POST obligations are validated under this same SQL snapshot.
-    pub cash_prepost: Vec<CashSpotCensusEntry>,
+    /// Cash obligations are validated under this same SQL snapshot.
+    pub cash_intents: Vec<CashSpotCensusEntry>,
     pub pending_central: Vec<String>,
     pub terminal_peer_sources: Vec<TerminalPeerSources>,
     /// Original immutable fill/bill/fee sources replayed in this very snapshot.
@@ -51,6 +51,7 @@ pub struct AccountCensusSnapshot {
 pub struct CashSpotCensusEntry {
     pub intent: StoredIntent<CashSpotIntentPlan>,
     pub reservation: Option<CentralReceipt>,
+    pub terminal_zero_fill: Option<EntrySettlementEvidence>,
 }
 
 /// Scheduling address only, derived from the validated immutable plan.
@@ -233,11 +234,12 @@ impl AccountStore {
     }
 
     /// The common bounded selection must count every product before splitting.
-    pub(crate) fn prepost_census_intents_sql(
-        db: &Connection,
+    pub(crate) fn census_intents_sql(
+        db: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         limit: usize,
         now: i64,
+        releasing: Option<&str>,
     ) -> StoreResult<(Vec<StoredIntent>, Vec<CashSpotCensusEntry>, Vec<String>)> {
         let (ids, pending) = Self::risk_census_ids_sql(db, Some(scope), limit, now)?;
         let mut contracts = Vec::new();
@@ -310,17 +312,109 @@ impl AccountStore {
                         }
                         _ => false,
                     };
-                    if !intent.risk_increase || !no_post || !valid {
+                    let terminal_zero_fill = if intent.state == IntentState::Cancelled
+                        && unresolved
+                        && !no_post
+                        && releasing == Some(id.as_str())
+                        && intent.risk_increase
+                    {
+                        let receipt = reservation
+                            .as_ref()
+                            .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
+                        Some(Self::cash_zero_release_proof_sql(db, scope, &intent, receipt)?)
+                    } else {
+                        None
+                    };
+                    if !intent.risk_increase
+                        || (!(no_post && valid) && terminal_zero_fill.is_none())
+                    {
                         return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
                     }
                     cash.push(CashSpotCensusEntry {
                         intent: *intent,
                         reservation,
+                        terminal_zero_fill,
                     });
                 }
             }
         }
         Ok((contracts, cash, contract_pending))
+    }
+
+    // This exception is available only to the selected terminal release,
+    // never to ordinary entry admission. Revalidate the original evidence
+    // and its joint money acknowledgement in the same SQL snapshot.
+    fn cash_zero_release_proof_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotIntentPlan>,
+        receipt: &CentralReceipt,
+    ) -> StoreResult<EntrySettlementEvidence> {
+        let id = &intent.intent_id;
+        let denied = || StoreError::Invalid("COHORT_SPOT_ZERO_RELEASE_UNPROVEN");
+        let proof = Self::final_entry_settlement_receipt_sql(tx, scope.0, scope.1, id, false)?
+            .ok_or_else(denied)?;
+        if proof.venue_filled_quantity != Decimal::ZERO
+            || proof.cumulative_entry_usd != Decimal::ZERO
+            || proof.plan_hash != intent.plan_hash
+            || proof.reservation_key != receipt.reservation_key
+            || receipt.account_key != scope.1
+            || receipt.intent_id != *id
+            || Self::entry_late_pending_sql(tx, Some(scope), id)?
+            || Self::active_lots_sql(tx, Some(scope), &intent.instrument_id)?
+                .iter()
+                .any(|lot| lot.remaining_qty != Decimal::ZERO)
+        {
+            return Err(denied());
+        }
+        let acknowledged: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM risk_entries e JOIN operation_receipts o
+              ON o.installation_id=e.installation_id AND o.account_key=e.account_key
+              AND o.operation_id='entry-terminal-settled:'||e.intent_id||':r'||e.entry_settlement_revision
+              WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
+              AND e.reservation_key=?4 AND e.plan_sha256=?5 AND e.state='OPEN'
+              AND e.entry_settled_usd='0' AND e.entry_settlement_revision=?6
+              AND e.entry_settlement_digest=?7 AND o.kind='ENTRY_TERMINAL_SETTLED'
+              AND o.request_hash=e.plan_sha256 AND o.result_ref=e.entry_settlement_digest)",
+            params![
+                scope.0,
+                scope.1,
+                id,
+                proof.reservation_key,
+                proof.plan_hash,
+                proof.settlement_revision,
+                proof.source_digest
+            ],
+            |row| row.get(0),
+        )?;
+        if !acknowledged {
+            return Err(denied());
+        }
+        let mut frontier = i64::MAX;
+        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
+            let cursor = Self::scoped_source_cursor_sql(tx, scope.0, scope.1, source, partition)?
+                .ok_or_else(denied)?;
+            if cursor.generation <= 0
+                || !cursor.cursor.is_empty()
+                || !cursor.coverage_gaps.is_empty()
+            {
+                return Err(denied());
+            }
+            frontier = frontier.min(cursor.watermark);
+        }
+        let changes = tx.total_changes();
+        let original = Self::bind_terminal_entry_settlement_sql(
+            tx,
+            Some(scope),
+            id,
+            proof.venue_update_ms,
+            Decimal::ZERO,
+            frontier,
+        )?;
+        if original != proof || tx.total_changes() != changes {
+            return Err(denied());
+        }
+        Ok(proof)
     }
 
     pub(crate) fn census_snapshot_sql(
@@ -375,8 +469,13 @@ impl AccountStore {
                 Self::lookup_trade_intent_sql(db, scope, &TradeIntentLookup::ClientOrderId(key))
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        let (intents, cash_prepost, pending_central) =
-            Self::prepost_census_intents_sql(db, (installation, account), request.limit, now)?;
+        let (intents, cash_intents, pending_central) = Self::census_intents_sql(
+            db,
+            (installation, account),
+            request.limit,
+            now,
+            request.terminal_peer_release_intent.as_deref(),
+        )?;
         let mut terminal_peer_sources = Vec::new();
         let mut verified_terminal_peers = BTreeSet::new();
         if let Some(releasing) = request.terminal_peer_release_intent {
@@ -437,7 +536,7 @@ impl AccountStore {
             positions,
             pending_orders,
             intents,
-            cash_prepost,
+            cash_intents,
             pending_central,
             terminal_peer_sources,
             verified_terminal_peers,

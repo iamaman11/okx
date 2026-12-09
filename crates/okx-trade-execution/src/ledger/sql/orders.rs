@@ -98,7 +98,7 @@ impl AccountStore {
         state: IntentState,
         cumulative_fill: Decimal,
         now: i64,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<bool> {
         let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let (client_order_id, quantity, cash) = match product {
@@ -115,7 +115,10 @@ impl AccountStore {
         if let Some((original_state, exchange_order_id)) = cash {
             let (installation, account) =
                 scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-            if exchange_order_id.as_deref().is_some_and(|id| id != order_id) {
+            if exchange_order_id
+                .as_deref()
+                .is_some_and(|id| id != order_id)
+            {
                 return Err(StoreError::Invalid("SPOT_ORDER_READBACK_IDENTITY_CONFLICT"));
             }
             let valid = match state {
@@ -153,7 +156,7 @@ impl AccountStore {
                 {
                     return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
                 }
-                return Ok(());
+                return Ok(false);
             }
             if let Some((_, _, filled, _)) = prior
                 && cumulative_fill < decimal(filled)?
@@ -176,7 +179,8 @@ impl AccountStore {
             Some(order_id),
             "authenticated-order-readback",
             now,
-        )
+        )?;
+        Ok(true)
     }
     /// Resolve a durable protection stop only after the caller has independently
     /// verified fresh flat venue state, complete finance/central settlement and

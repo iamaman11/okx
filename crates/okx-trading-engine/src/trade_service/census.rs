@@ -436,11 +436,26 @@ impl TradeService {
                         std::collections::BTreeSet::new()
                     },
                 );
+                let cash_release_matched = native_census.cash_intents.iter().any(|entry| {
+                    entry.terminal_zero_fill.as_ref().is_some_and(|proof| {
+                        release_scope.is_some_and(|scope| {
+                            scope.intent_id == proof.intent_id
+                                && scope.account_key == proof.account_key
+                                && scope.plan_hash == proof.plan_hash
+                                && scope.reservation_key == proof.reservation_key
+                        })
+                    })
+                });
+                let contract_release_scope = if cash_release_matched {
+                    None
+                } else {
+                    release_scope
+                };
                 let local_intent_digest = verify_local_intent_coverage_with_managed(
                     &local_intents,
                     &pending_central,
                     &c.account_key,
-                    release_scope,
+                    contract_release_scope,
                     &verified_live_intents,
                     &verified_terminal_peers,
                 )?;
@@ -482,7 +497,7 @@ impl TradeService {
                     &snapshot,
                     &algos,
                     &local_intent_digest,
-                    &native_census.cash_prepost,
+                    &native_census.cash_intents,
                     financial.0.source_as_of,
                     &financial.0.daily_loss_usd,
                     &financial.0.drawdown_ratio,

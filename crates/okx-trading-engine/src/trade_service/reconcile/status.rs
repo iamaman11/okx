@@ -649,10 +649,44 @@ impl TradeService {
             IncrementalEntrySettlement::Pending { .. } => "pending",
             _ => "not_evaluated",
         };
+        let zero_fill_proven = matches!(
+            incremental_entry,
+            IncrementalEntrySettlement::VerifiedOrNoChange
+        ) && intent.state == IntentState::Cancelled
+            && venue_order.as_ref().is_some_and(|order| {
+                dec(&order.accumulated_fill_size).is_ok_and(|filled| filled == Decimal::ZERO)
+            });
+        let central_release = if zero_fill_proven {
+            let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
+            match self.release_cash_zero_terminal(r, &intent, order).await {
+                Ok(()) => CentralRelease::Verified {
+                    proof: Some("SPOT_ZERO_FILL_TERMINAL"),
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &intent.intent_id,
+                    )),
+                },
+                Err(failure) => CentralRelease::Pending {
+                    reason_code: failure.reason_code.clone(),
+                    scope: "intent",
+                    next_action: "trade.status",
+                    failure: None,
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &intent.intent_id,
+                    )),
+                    diagnostic: Some(Box::new(failure)),
+                },
+            }
+        } else {
+            central_release
+        };
+        let financial_complete =
+            financial_complete || (zero_fill_proven && central_release.is_settled());
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
-        } else if financial_complete {
+        } else if no_send && financial_complete {
             "SPOT_NO_SEND_RESERVE_RELEASED"
+        } else if zero_fill_proven && financial_complete {
+            "SPOT_ZERO_FILL_RELEASED"
         } else if reserved_no_send {
             "SPOT_NO_SEND_RELEASE_PENDING"
         } else if matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
@@ -661,19 +695,12 @@ impl TradeService {
             "SPOT_ORDER_READBACK_PENDING"
         } else if incremental_entry.is_pending() {
             "SPOT_ENTRY_SETTLEMENT_PENDING"
-        } else if matches!(
-            incremental_entry,
-            IncrementalEntrySettlement::VerifiedOrNoChange
-        ) && intent.state == IntentState::Cancelled
-            && venue_order.as_ref().is_some_and(|order| {
-                dec(&order.accumulated_fill_size).is_ok_and(|filled| filled == Decimal::ZERO)
-            })
-        {
+        } else if zero_fill_proven {
             "SPOT_ZERO_FILL_RELEASE_PENDING"
         } else {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
         };
-        let recovery = if no_send {
+        let recovery = if no_send || zero_fill_proven {
             RecoveryOutcome::from_central_release(&central_release)
         } else {
             RecoveryOutcome::Pending {
@@ -689,7 +716,7 @@ impl TradeService {
             "not_applicable"
         } else if financial_complete {
             "verified"
-        } else if reserved_no_send {
+        } else if reserved_no_send || zero_fill_proven {
             "pending"
         } else {
             "not_evaluated"
@@ -710,7 +737,11 @@ impl TradeService {
                     incremental_entry_settlement: incremental_entry,
                     central_release,
                     financial_complete,
-                    remaining_exposure: "not_evaluated",
+                    remaining_exposure: if zero_fill_proven && financial_complete {
+                        "zero"
+                    } else {
+                        "not_evaluated"
+                    },
                     reason_code: reason,
                 },
                 StatusQuality {
@@ -723,7 +754,11 @@ impl TradeService {
                     },
                     financial: financial_quality,
                     entry_settlement: entry_quality,
-                    protection: "not_evaluated",
+                    protection: if zero_fill_proven && financial_complete {
+                        "not_applicable"
+                    } else {
+                        "not_evaluated"
+                    },
                 },
                 (!financial_complete).then_some(reason),
                 !financial_complete,
