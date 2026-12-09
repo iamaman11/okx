@@ -376,12 +376,9 @@ fn apply_original_unified_finance_inner(
             let scope = (installation, account.as_str());
             let inserted =
                 AccountStore::prepare_cash_spot_sql_transaction(tx, scope, &decision, &intent)?;
-            let saved = AccountStore::read_cash_spot_intent_sql(
-                tx,
-                scope,
-                &intent.idempotency_key,
-            )?
-            .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+            let saved =
+                AccountStore::read_cash_spot_intent_sql(tx, scope, &intent.idempotency_key)?
+                    .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
             if saved.request_hash != intent.request_hash {
                 return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
             }
