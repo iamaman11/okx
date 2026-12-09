@@ -1281,10 +1281,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("STRATEGY_VERSION_CHANGED"));
         }
-        if !strategy_owner_matches_plan(
-            decision.instance_id.as_deref(),
-            plan.strategy_instance,
-        ) {
+        if !strategy_owner_matches_plan(decision.instance_id.as_deref(), plan.strategy_instance) {
             return Err(StoreError::Invalid("STRATEGY_OWNER_MISMATCH"));
         }
         let claimed_strategy = decision.decision_id.starts_with("strategy:");
@@ -1466,14 +1463,23 @@ impl AccountStore {
                      strategy_definition_version,strategy_parameters_digest)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                     params![
-                        intent.intent_id, intent.plan.operation, intent.plan.side,
-                        exact(intent.plan.quantity), exact(intent.plan.limit_price),
-                        intent.plan.stop_price.map(exact), intent.plan.strategy_instance,
-                        exact(intent.plan.planned_loss_usd), intent.plan.source_generation,
-                        intent.plan.position_side, intent.plan.private_source_generation,
-                        exact(intent.plan.contract_value), intent.plan.inverse,
-                        intent.plan.settlement_currency, intent.plan.strategy_definition_id,
-                        intent.plan.strategy_definition_version, intent.plan.strategy_parameters_digest
+                        intent.intent_id,
+                        intent.plan.operation,
+                        intent.plan.side,
+                        exact(intent.plan.quantity),
+                        exact(intent.plan.limit_price),
+                        intent.plan.stop_price.map(exact),
+                        intent.plan.strategy_instance,
+                        exact(intent.plan.planned_loss_usd),
+                        intent.plan.source_generation,
+                        intent.plan.position_side,
+                        intent.plan.private_source_generation,
+                        exact(intent.plan.contract_value),
+                        intent.plan.inverse,
+                        intent.plan.settlement_currency,
+                        intent.plan.strategy_definition_id,
+                        intent.plan.strategy_definition_version,
+                        intent.plan.strategy_parameters_digest
                     ],
                 )?;
             }
