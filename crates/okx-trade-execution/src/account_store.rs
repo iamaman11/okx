@@ -42,7 +42,9 @@ pub use financial_admission::{
 };
 #[path = "account_trade_reads.rs"]
 mod trade_reads;
-pub use trade_reads::{TradeDiagnosticSubject, TradeIntentLookup, TradeSubjectDiagnosticSnapshot};
+pub use trade_reads::{
+    TradeDiagnosticSubject, TradeIntentLookup, TradeIntentReadback, TradeSubjectDiagnosticSnapshot,
+};
 #[path = "account_census_reads.rs"]
 mod census_reads;
 pub use census_reads::{

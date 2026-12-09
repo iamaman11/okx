@@ -265,9 +265,19 @@ pub(in crate::trade_service) struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
+/// Cash intent observation only. No venue or financial completion is inferred.
+#[derive(serde::Serialize)]
+pub(in crate::trade_service) struct CashSpotStatus {
+    intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
+    financial_complete: bool,
+    remaining_exposure: &'static str,
+    reason_code: &'static str,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(in crate::trade_service) enum StatusOutcome {
+    CashSpot(Box<StatusReadback<CashSpotStatus>>),
     Prepared(Box<CompletedTradeReadback<PreparedStatus>>),
     NoSend(Box<CompletedTradeReadback<NoSendStatus>>),
     ProtectionBlocked(Box<StatusReadback<ProtectionBlockedStatus>>),
@@ -286,7 +296,7 @@ impl StatusOutcome {
         };
         match self {
             Self::NoSend(report) => Err(report.data.rejection_origin.strategy_failure()),
-            Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
+            Self::CashSpot(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
             Self::Reconciled(report) => {
                 if report.data.intent.state == IntentState::Unknown {
                     return Err(StrategyTurnFailure::new(
@@ -315,7 +325,7 @@ impl StatusOutcome {
 
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
-            Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
+            Self::CashSpot(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
             Self::NoSend(report) => !report.data.central_release.is_settled(),
             Self::Reconciled(report) => {
                 report.status != "completed"
@@ -436,7 +446,46 @@ impl TradeService {
         reference: &str,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
     ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
-        let mut i = self.find_intent(r, reference).await?;
+        let product = r
+            .execution
+            .store
+            .lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference.to_owned()),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND")?;
+        let mut i = match product {
+            okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
+            okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                let reason = "SPOT_EXECUTION_LIFECYCLE_NOT_READY";
+                return Ok((
+                    TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
+                        CashSpotStatus {
+                            intent,
+                            financial_complete: false,
+                            remaining_exposure: "not_evaluated",
+                            reason_code: reason,
+                        },
+                        StatusQuality {
+                            execution: "not_evaluated",
+                            financial: "not_evaluated",
+                            entry_settlement: "not_evaluated",
+                            protection: "not_evaluated",
+                        },
+                        Some(reason),
+                        true,
+                    )))),
+                    RecoveryOutcome::Pending {
+                        reason_code: Some(reason.into()),
+                    },
+                ));
+            }
+        };
         // Historical fee/notional is a recorded fact, not an authorized entry.
         let entry_costs = if i.risk_increase
             && r.configuration.account_key.environment

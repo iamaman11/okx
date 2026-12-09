@@ -100,7 +100,9 @@ fn verify_cash_reserve_sources(
     if current.reference_generation != plan.reference_generation
         || current.fee_generation != plan.fee_generation
     {
-        return Err(StoreError::Invalid("SPOT_RESERVE_SOURCE_GENERATION_CHANGED"));
+        return Err(StoreError::Invalid(
+            "SPOT_RESERVE_SOURCE_GENERATION_CHANGED",
+        ));
     }
     let times = |s: &CashSpotPlanSources| {
         [

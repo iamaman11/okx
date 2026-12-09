@@ -1,6 +1,8 @@
 //! Typed trading reads on the one installation SQL FIFO; no mutation capability.
 use super::UnifiedFinanceHandle;
-use crate::{AccountStore, StoreResult, StoredIntent, StoredLot, TradeIntentLookup};
+use crate::{
+    AccountStore, StoreResult, StoredIntent, StoredLot, TradeIntentLookup, TradeIntentReadback,
+};
 use std::time::Instant;
 
 impl UnifiedFinanceHandle {
@@ -42,6 +44,24 @@ impl UnifiedFinanceHandle {
                 Some((&installation, &account)),
                 &lookup,
             )?;
+            tx.commit()?;
+            Ok(intent)
+        })
+        .await
+    }
+
+    /// One product-aware read through the original account SQL FIFO.
+    pub async fn lookup_product_intent(
+        &self,
+        account: String,
+        lookup: TradeIntentLookup,
+        deadline: Instant,
+    ) -> StoreResult<Option<TradeIntentReadback>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let intent =
+                AccountStore::lookup_product_intent_sql(&tx, (&installation, &account), &lookup)?;
             tx.commit()?;
             Ok(intent)
         })

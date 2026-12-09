@@ -11,6 +11,29 @@ pub enum TradeIntentLookup {
     Reference(String),
 }
 
+/// Fully validated product-specific SQL readback. This is not a POST grant.
+#[derive(Debug, Clone)]
+pub enum TradeIntentReadback {
+    Contract(Box<StoredIntent>),
+    CashSpot(Box<StoredIntent<CashSpotIntentPlan>>),
+}
+
+fn lookup_with<T>(
+    lookup: &TradeIntentLookup,
+    find: impl Fn(&str, &str) -> StoreResult<Option<T>>,
+) -> StoreResult<Option<T>> {
+    match lookup {
+        TradeIntentLookup::IntentId(id) => find("intent_id", id),
+        TradeIntentLookup::IdempotencyKey(key) => find("idempotency_key", key),
+        TradeIntentLookup::ClientOrderId(key) => find("client_order_id", key),
+        TradeIntentLookup::ExchangeOrderId(key) => find("exchange_order_id", key),
+        TradeIntentLookup::Reference(key) => Ok(find("intent_id", key)?
+            .or(find("client_order_id", key)?)
+            .or(find("exchange_order_id", key)?)
+            .or(find("idempotency_key", key)?)),
+    }
+}
+
 /// Explicit subject kinds for read-only account diagnostics. A public
 /// request-id is not an operation-id, and a replacement's cancellation is not
 /// necessarily a proven parent of its new intent.
@@ -142,16 +165,19 @@ impl AccountStore {
         if let Some((installation, account)) = scope {
             Self::verify_source_account_sql(db, installation, account)?;
         }
-        let find = |column, key: &str| Self::find_intent_sql(db, scope, column, key);
-        match lookup {
-            TradeIntentLookup::IntentId(id) => find("intent_id", id),
-            TradeIntentLookup::IdempotencyKey(key) => find("idempotency_key", key),
-            TradeIntentLookup::ClientOrderId(key) => find("client_order_id", key),
-            TradeIntentLookup::ExchangeOrderId(key) => find("exchange_order_id", key),
-            TradeIntentLookup::Reference(key) => Ok(find("intent_id", key)?
-                .or(find("client_order_id", key)?)
-                .or(find("exchange_order_id", key)?)
-                .or(find("idempotency_key", key)?)),
-        }
+        lookup_with(lookup, |column, key| {
+            Self::find_intent_sql(db, scope, column, key)
+        })
+    }
+
+    pub(crate) fn lookup_product_intent_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        lookup: &TradeIntentLookup,
+    ) -> StoreResult<Option<TradeIntentReadback>> {
+        Self::verify_source_account_sql(db, scope.0, scope.1)?;
+        lookup_with(lookup, |column, key| {
+            Self::find_product_intent_sql(db, Some(scope), column, key)
+        })
     }
 }

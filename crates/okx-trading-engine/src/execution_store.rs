@@ -451,6 +451,17 @@ impl ExecutionStore {
             .lookup_intent(account.wire.clone(), lookup.0, deadline)
             .await
     }
+    pub async fn lookup_product_intent(
+        &self,
+        deadline: Instant,
+        lookup: IntentLookup,
+    ) -> StoreResult<Option<okx_trade_execution::TradeIntentReadback>> {
+        let Self { owner, account } = self;
+        owner
+            .lookup_product_intent(account.wire.clone(), lookup.0, deadline)
+            .await
+    }
+
     pub async fn bind_entry_evidence(
         &self,
         deadline: Instant,

@@ -1562,19 +1562,36 @@ impl AccountStore {
         column: &str,
         key: &str,
     ) -> StoreResult<Option<StoredIntent>> {
+        match Self::find_product_intent_sql(db, scope, column, key)? {
+            Some(TradeIntentReadback::Contract(intent)) => Ok(Some(*intent)),
+            Some(TradeIntentReadback::CashSpot(_)) => {
+                Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The same immutable plan decoder for Status and the contract-only
+    /// mutation path. Cash records are never reconstructed as contracts.
+    pub(crate) fn find_product_intent_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        column: &str,
+        key: &str,
+    ) -> StoreResult<Option<TradeIntentReadback>> {
         let Some(header) = Self::find_intent_header_sql(db, scope, column, key)? else {
             return Ok(None);
         };
-        let plan = match Self::plan_sql(db, scope, &header.intent_id) {
+        let intent = match Self::plan_sql(db, scope, &header.intent_id) {
             Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED")) => {
                 let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                Self::cash_spot_plan_sql(db, scope, &header)?
+                let plan = Self::cash_spot_plan_sql(db, scope, &header)?
                     .ok_or(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"))?;
-                return Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"));
+                TradeIntentReadback::CashSpot(Box::new(header.with_plan(plan)))
             }
-            result => result?,
+            result => TradeIntentReadback::Contract(Box::new(header.with_plan(result?))),
         };
-        Ok(Some(header.with_plan(plan)))
+        Ok(Some(intent))
     }
 
     pub(super) fn find_intent_header_sql(

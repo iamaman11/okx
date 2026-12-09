@@ -898,6 +898,20 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
     assert_eq!(saved.plan_hash, intent.plan_hash);
     assert_eq!(saved.state, IntentState::Prepared);
     assert_eq!(saved.exchange_order_id, None);
+    for lookup in [
+        crate::TradeIntentLookup::IntentId("cash-intent".into()),
+        crate::TradeIntentLookup::ClientOrderId("cashclient".into()),
+        crate::TradeIntentLookup::IdempotencyKey("cash-request".into()),
+        crate::TradeIntentLookup::Reference("cashclient".into()),
+    ] {
+        let result = AccountStore::lookup_product_intent_sql(&db, scope, &lookup).unwrap();
+        let Some(crate::TradeIntentReadback::CashSpot(readback)) = result else {
+            panic!("expected immutable cash plan");
+        };
+        assert_eq!(readback.plan, intent.plan);
+        assert_eq!(readback.plan_hash, intent.plan_hash);
+        assert_eq!(readback.state, IntentState::Prepared);
+    }
     assert!(
         AccountStore::read_cash_spot_intent_sql(&db, (scope.0, "another"), "cash-request")
             .unwrap()
