@@ -852,7 +852,11 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             assert_eq!(receipt.plan_hash, order.plan_hash);
             assert_eq!(
                 receipt.requested_loss_usd,
-                loss.usd.checked_canonical().unwrap().parse::<Decimal>().unwrap()
+                loss.usd
+                    .checked_canonical()
+                    .unwrap()
+                    .parse::<Decimal>()
+                    .unwrap()
             );
             assert_eq!(
                 receipt.receipt_hash,
