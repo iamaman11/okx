@@ -274,6 +274,17 @@ impl OkxRestClient {
         self.environment
     }
 
+    /// Reuse the native HTTP transport and shared rate budget for public
+    /// observations in the same account environment. No private signing.
+    pub fn public_client(&self) -> OkxPublicClient {
+        OkxPublicClient {
+            http: self.http.clone(),
+            transport: self.transport.clone(),
+            environment: self.environment,
+            rate_budget: self.rate_budget.clone(),
+        }
+    }
+
     pub fn rate_budget(&self) -> RateBudget {
         self.rate_budget.clone()
     }

@@ -68,6 +68,26 @@ impl AccountStore {
                 "STRATEGY_NAV_ECONOMIC_SOURCE_UNVERIFIED",
             ));
         }
+        // A later original account-cash reversal invalidates a previously
+        // reconciled futures strategy projection until it is corrected by
+        // the lifecycle owner. Never renew a COMPLETE strategy NAV over it.
+        if let Some((installation, account)) = scope {
+            let reversed: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM finance_entries s
+                 JOIN finance_entries e ON e.installation_id=s.installation_id
+                 AND e.account_key=s.account_key AND e.economic_event_key=s.economic_event_key
+                 AND e.component='REALIZED_PNL' AND e.allocation_leg='account'
+                 JOIN finance_entries c ON c.installation_id=e.installation_id
+                 AND c.account_key=e.account_key AND c.reverses_entry_id=e.entry_id
+                 WHERE s.installation_id=?1 AND s.account_key=?2
+                 AND s.component='FUTURES_STRATEGY_PNL')",
+                params![installation, account],
+                |row| row.get(0),
+            )?;
+            if reversed {
+                return Err(StoreError::Invalid("FUTURES_STRATEGY_SOURCE_REVERSED"));
+            }
+        }
         let fx = &evidence.conversion.usd_per_currency;
         let convert = |currency: &str, value: Decimal| -> StoreResult<Decimal> {
             let rate = if currency == "USD" {
@@ -128,11 +148,20 @@ impl AccountStore {
             }
             if !matches!(
                 component.as_str(),
-                "FEE" | "FUNDING" | "REALIZED_PNL" | "LIQUIDATION_COST" | "CAMPAIGN_LOSS_USD"
+                "FEE"
+                    | "FUNDING"
+                    | "REALIZED_PNL"
+                    | "LIQUIDATION_COST"
+                    | "CAMPAIGN_LOSS_USD"
+                    | crate::finance::FUTURES_STRATEGY_PNL_COMPONENT
+                    | crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
             ) {
                 return Err(StoreError::Invalid("STRATEGY_NAV_COMPONENT_UNKNOWN"));
             }
-            if component == "CAMPAIGN_LOSS_USD" {
+            if matches!(
+                component.as_str(),
+                "CAMPAIGN_LOSS_USD" | crate::finance::FUTURES_STRATEGY_LOSS_COMPONENT
+            ) {
                 continue;
             }
             let row = result

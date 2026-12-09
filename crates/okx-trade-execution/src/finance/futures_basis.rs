@@ -41,11 +41,100 @@ pub struct FuturesBasisHistory {
     pub fills: Vec<FuturesHistoricalFill>,
 }
 
+/// Distinct venue cash and strategy FIFO PnL for one original reduction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesHistoricalReduction {
+    pub fill_id: String,
+    pub bill_id: String,
+    pub instance_id: String,
+    pub venue_pnl: Decimal,
+    pub strategy_pnl: Decimal,
+}
+
 #[derive(Debug, Clone)]
 pub struct FuturesBasisReplay {
     pub contracts: Decimal,
     pub basis: FuturesVenueBasis,
     pub lots: Vec<PositionLot>,
+    pub reductions: Vec<FuturesHistoricalReduction>,
+    /// Terminal zero-quantity lots, retained for the eventual journal write.
+    pub closed_lots: Vec<PositionLot>,
+}
+
+/// Exact strategy attribution for an original bill, not an extra cash event.
+/// One row per bill and strategy, regardless of the number of underlying lots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesStrategyAttribution {
+    pub bill_id: String,
+    pub instance_id: String,
+    pub pnl: Decimal,
+}
+
+/// Produce the deterministic strategy allocation batch for a single
+/// reconciled reset window. The account cash remains in the original bills.
+pub fn futures_strategy_attribution(
+    lifecycle_bill: &str,
+    reductions: &[FuturesHistoricalReduction],
+    projection: &super::FuturesLifecycleProjection,
+) -> StoreResult<Vec<FuturesStrategyAttribution>> {
+    use std::collections::BTreeMap;
+
+    let invalid = StoreError::Invalid("FUTURES_STRATEGY_ATTRIBUTION_CONFLICT");
+    if lifecycle_bill.is_empty() {
+        return Err(invalid);
+    }
+    let mut bills = BTreeSet::new();
+    let mut fills = BTreeSet::new();
+    let mut prior = Decimal::ZERO;
+    let mut rows = BTreeMap::new();
+    for reduction in reductions {
+        if reduction.bill_id.is_empty()
+            || reduction.bill_id == lifecycle_bill
+            || !bills.insert(reduction.bill_id.as_str())
+            || reduction.fill_id.is_empty()
+            || !fills.insert(reduction.fill_id.as_str())
+            || reduction.instance_id.is_empty()
+        {
+            return Err(invalid);
+        }
+        prior = exact_add(
+            prior,
+            exact_sub(reduction.strategy_pnl, reduction.venue_pnl)?,
+        )?;
+        rows.insert(
+            (reduction.bill_id.clone(), reduction.instance_id.clone()),
+            reduction.strategy_pnl,
+        );
+    }
+    let mut lot_ids = BTreeSet::new();
+    let mut settled = Decimal::ZERO;
+    for lot in &projection.lots {
+        if lot.lot_id.is_empty()
+            || !lot_ids.insert(lot.lot_id.as_str())
+            || lot.instance_id.is_empty()
+        {
+            return Err(invalid);
+        }
+        settled = exact_add(settled, lot.settled_pnl)?;
+        let amount = rows
+            .entry((lifecycle_bill.to_owned(), lot.instance_id.clone()))
+            .or_insert(Decimal::ZERO);
+        *amount = exact_add(*amount, lot.settled_pnl)?;
+    }
+    if settled != projection.strategy_pnl
+        || prior != projection.reconciled_prior_difference
+        || exact_add(prior, settled)? != projection.venue_pnl
+    {
+        return Err(invalid);
+    }
+    Ok(rows
+        .into_iter()
+        .map(|((bill_id, instance_id), pnl)| FuturesStrategyAttribution {
+            bill_id,
+            instance_id,
+            pnl,
+        })
+        .collect())
 }
 
 // Decimal checked multiplication/addition may round at its representable
@@ -132,6 +221,8 @@ pub fn replay_linear_futures_basis(
     }
     let mut owned_notional = entry_notional;
     let mut previous = history.anchor_at_ms;
+    let mut historical_reductions = Vec::new();
+    let mut closed_lots = Vec::new();
     for fill in &history.fills {
         if fill.fill_id.is_empty()
             || !fill_ids.insert(fill.fill_id.as_str())
@@ -217,10 +308,24 @@ pub fn replay_linear_futures_basis(
                         notional(reduction.quantity, history.contract_value, lot.unit_cost)?,
                     )?;
                 }
-                lots.retain(|lot| lot.signed_qty != Decimal::ZERO);
+                lots.retain(|lot| {
+                    if lot.signed_qty == Decimal::ZERO {
+                        closed_lots.push(lot.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
                 contracts = exact_sub(contracts, fill.contracts)?;
                 entry_notional = exact_sub(entry_notional, released)?;
                 difference = exact_add(difference, exact_sub(strategy_pnl, reported_venue_pnl)?)?;
+                historical_reductions.push(FuturesHistoricalReduction {
+                    fill_id: fill.fill_id.clone(),
+                    bill_id: fill.bill_id.clone(),
+                    instance_id: fill.instance_id.clone(),
+                    venue_pnl: reported_venue_pnl,
+                    strategy_pnl,
+                });
                 if contracts == Decimal::ZERO
                     && (entry_notional != Decimal::ZERO || difference != Decimal::ZERO)
                 {
@@ -259,6 +364,7 @@ pub fn replay_linear_futures_basis(
         ));
     }
     lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
+    closed_lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
     Ok(FuturesBasisReplay {
         contracts,
         basis: FuturesVenueBasis {
@@ -266,6 +372,8 @@ pub fn replay_linear_futures_basis(
             prior_strategy_minus_venue_pnl: difference,
         },
         lots,
+        reductions: historical_reductions,
+        closed_lots,
     })
 }
 
@@ -322,7 +430,21 @@ mod tests {
                 replay.basis.prior_strategy_minus_venue_pnl,
                 Decimal::from(10) * side.direction()
             );
+            assert_eq!(
+                replay.reductions,
+                vec![FuturesHistoricalReduction {
+                    fill_id: "c".into(),
+                    bill_id: "bill:c".into(),
+                    instance_id: "strategy-a".into(),
+                    venue_pnl: Decimal::from(20) * side.direction(),
+                    strategy_pnl: Decimal::from(30) * side.direction(),
+                }]
+            );
             assert_eq!(replay.lots.len(), 1);
+            assert_eq!(replay.closed_lots.len(), 1);
+            assert_eq!(replay.closed_lots[0].lot_id, "lot:a");
+            assert_eq!(replay.closed_lots[0].signed_qty, Decimal::ZERO);
+            assert_eq!(replay.closed_lots[0].unit_cost, Decimal::from(100));
             assert_eq!(replay.lots[0].instance_id.as_deref(), Some("strategy-b"));
             let projected = project_linear_futures_lifecycle(
                 &replay.lots,
@@ -339,6 +461,24 @@ mod tests {
                 &replay.basis,
             )
             .unwrap();
+            assert_eq!(
+                futures_strategy_attribution("settle", &replay.reductions, &projected).unwrap(),
+                vec![
+                    FuturesStrategyAttribution {
+                        bill_id: "bill:c".into(),
+                        instance_id: "strategy-a".into(),
+                        pnl: Decimal::from(30) * side.direction(),
+                    },
+                    FuturesStrategyAttribution {
+                        bill_id: "settle".into(),
+                        instance_id: "strategy-b".into(),
+                        pnl: Decimal::from(20) * side.direction(),
+                    },
+                ]
+            );
+            let mut bad = projected.clone();
+            bad.reconciled_prior_difference = Decimal::ZERO;
+            assert!(futures_strategy_attribution("settle", &replay.reductions, &bad).is_err());
             assert_eq!(projected.strategy_pnl, Decimal::from(20) * side.direction());
             assert_eq!(
                 projected.reconciled_prior_difference,

@@ -35,6 +35,7 @@ mod authority_reads;
 pub use authority_reads::{AccountPolicySnapshot, CentralReceiptView};
 #[path = "account_financial_admission.rs"]
 mod financial_admission;
+pub(crate) use self::sql::finance_installation::CURRENT_SCHEMA_VERSION;
 pub use self::sql::finance_installation::{FinanceInstallationReceipt, NewFinanceInstallation};
 pub use financial_admission::{
     FinancialAdmissionRequest, StrategyFinancialAdmissionLimits, instance_nav_gate,
@@ -50,12 +51,13 @@ pub use census_reads::{
 
 #[path = "account_captured_fills.rs"]
 mod captured_fills;
-pub use captured_fills::{CapturedFill, CapturedFillPage};
+pub use captured_fills::{CapturedFill, CapturedFillPage, FuturesFillSource};
 
 #[path = "account_captured_bills.rs"]
 mod captured_bills;
 pub use captured_bills::{
-    CapturedBill, CapturedBillPage, FuturesBillSource, captured_bill_pnl,
+    CapturedBill, CapturedBillPage, FuturesBillSource, FuturesDeliverySource,
+    FuturesLifecycleAddress, FuturesLifecycleBatch, FuturesLifecycleCandidate, captured_bill_pnl,
     captured_bill_residual_component,
 };
 
@@ -466,7 +468,7 @@ pub struct StrategyDefinitionVersion {
     pub parameters_digest: String,
     pub created_at: i64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinanceEntry {
     pub entry_id: String,
     pub economic_event_key: String,
@@ -644,7 +646,7 @@ pub struct Allocation {
     pub currency: String,
     pub time: i64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredLot {
     pub lot_id: String,
     pub instance_id: Option<String>,

@@ -2788,6 +2788,38 @@ mod tests {
             ),
             Err("ENTRY_FEE_SOURCE_STALE".into())
         );
+        // Fresh tariff and FX cannot extend the original reserved quote.
+        let refreshed_at = t + crate::config::ACCOUNT_MAX_AGE_MS + 1;
+        let fresh_stamp = jiff::Timestamp::from_millisecond(refreshed_at)
+            .unwrap()
+            .to_string();
+        let refreshed_fee = FeeScheduleSnapshot::from_input(FeeScheduleInput {
+            instrument_id: fee.instrument_id.clone(),
+            reference_generation: fee.reference_generation.clone(),
+            source_received_at: fresh_stamp,
+            exchange_timestamp_ms: refreshed_at.to_string(),
+            level: fee.level.clone(),
+            maker_rate: fee.maker_rate.clone(),
+            taker_rate: fee.taker_rate.clone(),
+            exact_for_instrument: true,
+        })
+        .unwrap();
+        let refreshed_fx = UsdConversion {
+            observed_at_ms: refreshed_at as u64,
+            ..fx.clone()
+        };
+        assert_eq!(refreshed_fee.fee_generation, quote.fee_generation);
+        assert_eq!(
+            verify_post_held_entry_sources(
+                &quote,
+                &refreshed_fee,
+                "reference-1",
+                Decimal::ONE,
+                &refreshed_fx,
+                refreshed_at
+            ),
+            Err("POST_ENTRY_QUOTE_EXPIRED".into())
+        );
         let invalid_provenance = UsdConversion {
             source_digest: "invalid".into(),
             ..fx.clone()

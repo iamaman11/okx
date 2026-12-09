@@ -493,10 +493,10 @@ pub(crate) async fn capture_account_sources_traced(
     let source = snapshot.source_received_at.clone();
     let version = format!("{generation}:{}", snapshot.account_generation);
     let nav_started = Instant::now();
-    let (owner, account) = execution.store.scope();
     native_nav::reconcile(
-        owner,
-        account,
+        execution,
+        private_ws,
+        capture_until,
         AccountNavSnapshot {
             as_of: now,
             generation,
@@ -600,7 +600,14 @@ async fn capture_fills(
         if r.fee_currency.is_empty() {
             return Err(StoreError::Invalid("FILL_FEE_CURRENCY_UNAVAILABLE").into());
         }
+        let futures_source =
+            (partition == "FUTURES").then_some(okx_trade_execution::FuturesFillSource {
+                reported_fill_pnl: r.fill_pnl,
+                reported_fill_time_ms: r.fill_time_ms,
+                reported_timestamp_ms: r.timestamp_ms,
+            });
         parsed.push(okx_trade_execution::CapturedFill {
+            futures_source,
             client_order_id: r.client_order_id,
             bill_id: r.bill_id,
             instrument_type: r.instrument_type,
@@ -701,20 +708,20 @@ async fn capture_bills(
         if time < t0 {
             continue;
         }
+        // Retain every original FUTURES bill, even when its economic
+        // classification is not yet supported by the history replay.
         let futures_source =
-            matches!(row.bill_sub_type.as_str(), "355" | "112" | "113").then(|| {
-                okx_trade_execution::FuturesBillSource {
-                    instrument_type: row.instrument_type,
-                    margin_mode: row.margin_mode,
-                    reported_size: row.sz,
-                    reported_price: row.px,
-                    reported_pnl: row.pnl.clone(),
-                    reported_fee: row.fee.clone(),
-                    reported_balance_change: row.balance_change.clone(),
-                    reported_position_balance_change: row.position_balance_change,
-                    reported_position_balance: row.position_balance,
-                    reported_balance: row.bal,
-                }
+            (row.instrument_type == "FUTURES").then(|| okx_trade_execution::FuturesBillSource {
+                instrument_type: row.instrument_type,
+                margin_mode: row.margin_mode,
+                reported_size: row.sz,
+                reported_price: row.px,
+                reported_pnl: row.pnl.clone(),
+                reported_fee: row.fee.clone(),
+                reported_balance_change: row.balance_change.clone(),
+                reported_position_balance_change: row.position_balance_change,
+                reported_position_balance: row.position_balance,
+                reported_balance: row.bal,
             });
         parsed.push(okx_trade_execution::CapturedBill {
             bill_id: row.bill_id,

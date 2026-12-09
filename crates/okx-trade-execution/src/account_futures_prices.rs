@@ -89,78 +89,148 @@ impl FuturesEventPriceSource {
     // original public bytes. This is not a second network client, event
     // discovery, accounting calculation or assertion of account ownership.
     fn verify(&self) -> StoreResult<()> {
-        let invalid = StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID");
-        let (family, expiry) = self
-            .instrument_id
-            .rsplit_once('-')
-            .ok_or(StoreError::Invalid("FUTURES_PRICE_INSTRUMENT_UNSUPPORTED"))?;
-        let base = family.strip_suffix("-USDT").unwrap_or_default();
-        if base.is_empty()
-            || !base
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            || expiry.len() != 6
-            || !expiry.bytes().all(|b| b.is_ascii_digit())
-            || self.event_at_ms <= 0
-            || self.price <= Decimal::ZERO
-            || !(200..300).contains(&self.http_status)
+        if !(200..300).contains(&self.http_status)
             || self.transport_send_invocations != 1
-            || self.raw_response.is_empty()
-            || self.raw_response.len() > 32 * 1024 * 1024
             || self.response_body_bytes != self.raw_response.len() as u64
         {
-            return Err(invalid);
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"));
         }
-        let response: PriceEnvelope = serde_json::from_slice(&self.raw_response)
-            .map_err(|_| StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
-        if response.code != "0" || response.data.len() > 100 {
-            return Err(invalid);
-        }
-        let mut matched = false;
-        for group in response.data {
-            let at = group
-                .ts
-                .parse::<i64>()
-                .ok()
-                .filter(|at| *at > 0 && *at <= self.event_at_ms)
-                .ok_or(StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
-            if at != self.event_at_ms {
-                continue;
-            }
-            for detail in group.details {
-                let (id, price, valid_kind) = match self.kind {
-                    FuturesEventPriceKind::DailySettlement => {
-                        (detail.settlement_id, detail.settlement_price, true)
-                    }
-                    FuturesEventPriceKind::Delivery => (
-                        detail.delivery_id,
-                        detail.delivery_price,
-                        detail.delivery_kind.as_deref() == Some("delivery"),
-                    ),
-                };
-                if id.as_deref() != Some(self.instrument_id.as_str()) {
-                    continue;
-                }
-                if matched
-                    || !valid_kind
-                    || price
-                        .as_deref()
-                        .and_then(|p| Decimal::from_str_exact(p).ok())
-                        != Some(self.price)
-                {
-                    return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_CONFLICT"));
-                }
-                matched = true;
-            }
-        }
-        if !matched {
-            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND"));
-        }
-        Ok(())
+        verify_price_payload(
+            &self.instrument_id,
+            self.kind,
+            self.event_at_ms,
+            self.price,
+            &self.raw_response,
+        )
     }
 }
 
+fn verify_price_payload(
+    instrument: &str,
+    kind: FuturesEventPriceKind,
+    event_at_ms: i64,
+    expected_price: Decimal,
+    raw: &[u8],
+) -> StoreResult<()> {
+    let invalid = StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID");
+    let (family, expiry) = instrument
+        .rsplit_once('-')
+        .ok_or(StoreError::Invalid("FUTURES_PRICE_INSTRUMENT_UNSUPPORTED"))?;
+    let base = family.strip_suffix("-USDT").unwrap_or_default();
+    if base.is_empty()
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        || expiry.len() != 6
+        || !expiry.bytes().all(|b| b.is_ascii_digit())
+        || event_at_ms <= 0
+        || expected_price <= Decimal::ZERO
+        || raw.is_empty()
+        || raw.len() > 32 * 1024 * 1024
+    {
+        return Err(invalid);
+    }
+    let response: PriceEnvelope = serde_json::from_slice(raw)
+        .map_err(|_| StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
+    if response.code != "0" || response.data.len() > 100 {
+        return Err(invalid);
+    }
+    let mut matched = false;
+    for group in response.data {
+        let at = group
+            .ts
+            .parse::<i64>()
+            .ok()
+            .filter(|at| *at > 0 && *at <= event_at_ms)
+            .ok_or(StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
+        if at != event_at_ms {
+            continue;
+        }
+        for detail in group.details {
+            let (id, price, valid_kind) = match kind {
+                FuturesEventPriceKind::DailySettlement => {
+                    (detail.settlement_id, detail.settlement_price, true)
+                }
+                FuturesEventPriceKind::Delivery => (
+                    detail.delivery_id,
+                    detail.delivery_price,
+                    detail.delivery_kind.as_deref() == Some("delivery"),
+                ),
+            };
+            if id.as_deref() != Some(instrument) {
+                continue;
+            }
+            if matched
+                || !valid_kind
+                || price
+                    .as_deref()
+                    .and_then(|p| Decimal::from_str_exact(p).ok())
+                    != Some(expected_price)
+            {
+                return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_CONFLICT"));
+            }
+            matched = true;
+        }
+    }
+    if !matched {
+        return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND"));
+    }
+    Ok(())
+}
+
 impl AccountStore {
+    /// Read the original public fact, bound to this account's environment.
+    /// The caller still has to establish the private lifecycle event and
+    /// historical position. Never substitute a current or nearest price.
+    pub(crate) fn futures_event_price_sql(
+        db: &rusqlite::Connection,
+        installation: &str,
+        account: &str,
+        region: FuturesSourceRegion,
+        instrument: &str,
+        kind: FuturesEventPriceKind,
+        event_at_ms: i64,
+    ) -> StoreResult<FuturesEventPriceReceipt> {
+        Self::verify_source_account_sql(db, installation, account)?;
+        let demo = match account.split(':').nth(1) {
+            Some("real") => false,
+            Some("demo") => true,
+            _ => return Err(StoreError::Invalid("ACCOUNT_IDENTITY_MISMATCH")),
+        };
+        let (price, digest, raw, status): (String, String, Vec<u8>, u16) = db
+            .query_row(
+                "SELECT price,raw_sha256,raw_response,http_status
+                 FROM futures_event_prices
+                 WHERE installation_id=?1 AND region=?2 AND demo=?3 AND instrument_id=?4
+                 AND kind=?5 AND event_at_ms=?6",
+                rusqlite::params![
+                    installation,
+                    region.wire(),
+                    i64::from(demo),
+                    instrument,
+                    kind.wire(),
+                    event_at_ms
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND"))?;
+        if format!("{:x}", Sha256::digest(&raw)) != digest {
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DIGEST_CONFLICT"));
+        }
+        let price = Decimal::from_str_exact(&price)
+            .map_err(|_| StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
+        if !(200..300).contains(&status) {
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"));
+        }
+        verify_price_payload(instrument, kind, event_at_ms, price, &raw)?;
+        Ok(FuturesEventPriceReceipt {
+            price: price.normalize(),
+            raw_sha256: digest,
+            replayed: true,
+        })
+    }
+
     pub(crate) fn record_futures_event_price_sql(
         tx: &rusqlite::Transaction<'_>,
         installation: &str,
@@ -169,8 +239,8 @@ impl AccountStore {
     ) -> StoreResult<FuturesEventPriceReceipt> {
         let native: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='finance_installation' AND type='table')
-             AND (SELECT user_version FROM pragma_user_version)=9",
-            [],
+             AND (SELECT user_version FROM pragma_user_version)=?1",
+            [super::CURRENT_SCHEMA_VERSION],
             |r| r.get(0),
         )?;
         if !native {

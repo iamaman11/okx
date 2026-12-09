@@ -134,7 +134,10 @@ fn risk_book_contract_pending_fills_fifo_pnl_account_scope_and_atomic_replay() {
     assert!(apply("missing", 1000).is_err());
     assert!(matches!(
         apply("fifo-A", 0).unwrap(),
-        UnifiedFinanceWriteReceipt::FillsProjected { count: 0 }
+        UnifiedFinanceWriteReceipt::FillsProjected {
+            count: 0,
+            futures_pending: false,
+        }
     ));
     // A later over-close must roll back earlier lots, PnL and pending ACKs.
     tx.execute_batch("SAVEPOINT bad_close").unwrap();
@@ -183,7 +186,10 @@ fn risk_book_contract_pending_fills_fifo_pnl_account_scope_and_atomic_replay() {
         .unwrap();
     assert!(matches!(
         apply("fifo-A", 1000).unwrap(),
-        UnifiedFinanceWriteReceipt::FillsProjected { count: 3 }
+        UnifiedFinanceWriteReceipt::FillsProjected {
+            count: 3,
+            futures_pending: false,
+        }
     ));
     let lots =
         AccountStore::active_lots_sql(&tx, Some(("installation", "fifo-A")), "BTC-USDT-SWAP")
@@ -201,15 +207,24 @@ fn risk_book_contract_pending_fills_fifo_pnl_account_scope_and_atomic_replay() {
     assert_eq!(decimal(pnl).unwrap(), Decimal::from(30));
     assert!(matches!(
         apply("fifo-A", 1000).unwrap(),
-        UnifiedFinanceWriteReceipt::FillsProjected { count: 0 }
+        UnifiedFinanceWriteReceipt::FillsProjected {
+            count: 0,
+            futures_pending: false,
+        }
     ));
     assert!(matches!(
         apply("fifo-B", 1).unwrap(),
-        UnifiedFinanceWriteReceipt::FillsProjected { count: 1 }
+        UnifiedFinanceWriteReceipt::FillsProjected {
+            count: 1,
+            futures_pending: false,
+        }
     ));
     assert!(matches!(
         apply("fifo-B", 1000).unwrap(),
-        UnifiedFinanceWriteReceipt::FillsProjected { count: 2 }
+        UnifiedFinanceWriteReceipt::FillsProjected {
+            count: 2,
+            futures_pending: false,
+        }
     ));
     tx.commit().unwrap();
     drop(db);

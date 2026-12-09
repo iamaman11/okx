@@ -1,6 +1,40 @@
 //! Original fill-to-lot/FIFO projection; all reads share the caller's SQL transaction.
 use super::super::*;
+
+// Native product evidence takes precedence. The dated-symbol check also
+// protects migrated fills that do not yet carry the original receipt.
+const FUTURES_PREDICATE: &str = "(f.instrument_id GLOB '*-[0-9][0-9][0-9][0-9][0-9][0-9]'
+      OR EXISTS(SELECT 1 FROM futures_fill_sources s
+          WHERE s.installation_id=f.installation_id AND s.account_key=f.account_key
+          AND s.fill_id=f.fill_id))";
+
+fn native_futures_receipts(db: &Connection) -> StoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+         WHERE name='futures_fill_sources' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 impl AccountStore {
+    pub(crate) fn pending_futures_projection_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+    ) -> StoreResult<bool> {
+        Self::verify_source_account_sql(db, installation, account)?;
+        if !native_futures_receipts(db)? {
+            return Ok(false);
+        }
+        let query = format!(
+            "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND {FUTURES_PREDICATE})"
+        );
+        Ok(db.query_row(&query, params![installation, account], |row| row.get(0))?)
+    }
+
     pub(crate) fn project_attributed_fill_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
@@ -19,6 +53,29 @@ impl AccountStore {
             }
             original
         };
+        // The ordinary FIFO projector is not a FUTURES lifecycle calculator.
+        // Even old rows lacking the v10 source receipt must not fall through
+        // to an inferred open/reduce or a second realized monetary event.
+        let dated_contract = fill
+            .instrument_id
+            .rsplit_once('-')
+            .is_some_and(|(_, expiry)| {
+                expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
+            });
+        let native_futures = if let Some((installation, account)) = scope {
+            native_futures_receipts(db)?
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM futures_fill_sources
+                     WHERE installation_id=?1 AND account_key=?2 AND fill_id=?3)",
+                    params![installation, account, fill.fill_id],
+                    |row| row.get::<_, bool>(0),
+                )?
+        } else {
+            false
+        };
+        if dated_contract || native_futures {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+        }
         let existing:bool=db.query_row(match scope { None => "SELECT EXISTS(SELECT 1 FROM fills WHERE instrument_id=?1 AND trade_id=?2 AND exchange_order_id=?3)", Some(_) => "SELECT EXISTS(SELECT 1 FROM fills WHERE instrument_id=?1 AND trade_id=?2 AND exchange_order_id=?3 AND installation_id=?4 AND account_key=?5)" },params_from_iter(values(vec![fill.instrument_id.clone().into(),fill.trade_id.clone().into(),fill.exchange_order_id.clone().into()])),|r|r.get(0))?;
         let pending: bool = db.query_row(
             match scope { None => "SELECT EXISTS(SELECT 1 FROM fill_projection_pending WHERE fill_id=?1)", Some(_) => "SELECT EXISTS(SELECT 1 FROM fill_projection_pending WHERE fill_id=?1 AND installation_id=?2 AND account_key=?3)" },
@@ -240,8 +297,33 @@ impl AccountStore {
             values.push(installation.to_owned().into());
             values.push(account.to_owned().into());
         }
+        // A pending FUTURES event cannot starve independent ordinary fills,
+        // even when the oldest pending row or the entire first page is FUTURES.
+        // Old offline fixture layouts do not contain native source receipts.
+        let scoped_query = if scope.is_some() {
+            let filter = if native_futures_receipts(db)? {
+                format!(" AND NOT {FUTURES_PREDICATE}")
+            } else {
+                String::new()
+            };
+            format!(
+                "SELECT f.fill_id,f.instrument_id,f.trade_id,f.exchange_order_id,f.intent_id,
+                        f.time,f.qty,f.price,f.fee,f.currency,p.side
+                 FROM fill_projection_pending p CROSS JOIN fills f
+                 ON f.installation_id=p.installation_id AND f.account_key=p.account_key
+                 AND f.fill_id=p.fill_id
+                 WHERE p.installation_id=?2 AND p.account_key=?3{filter}
+                 ORDER BY f.time,f.fill_id LIMIT ?1"
+            )
+        } else {
+            String::new()
+        };
         let rows = {
-            let mut s = db.prepare(match scope {None=>super::finance::PENDING_FILL_PROJECTION_SQL,Some(_)=>"SELECT f.fill_id,f.instrument_id,f.trade_id,f.exchange_order_id,f.intent_id,f.time,f.qty,f.price,f.fee,f.currency,p.side FROM fill_projection_pending p CROSS JOIN fills f ON f.installation_id=p.installation_id AND f.account_key=p.account_key AND f.fill_id=p.fill_id WHERE p.installation_id=?2 AND p.account_key=?3 ORDER BY f.time,f.fill_id LIMIT ?1"})?;
+            let mut s = db.prepare(if scope.is_some() {
+                &scoped_query
+            } else {
+                super::finance::PENDING_FILL_PROJECTION_SQL
+            })?;
             let started = std::time::Instant::now();
             let result = s
                 .query_map(rusqlite::params_from_iter(values), |r| {

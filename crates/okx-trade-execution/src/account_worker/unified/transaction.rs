@@ -148,7 +148,12 @@ fn apply_original_unified_finance_inner(
                     AccountStore::project_attributed_fill_sql(tx, scope, fill, effect, None)?;
                 AccountStore::ingest_unified_source_page_sql(tx, installation, &account, &page)?;
             }
-            Ok(UnifiedFinanceWriteReceipt::FillsProjected { count })
+            let futures_pending =
+                AccountStore::pending_futures_projection_sql(tx, installation, &account)?;
+            Ok(UnifiedFinanceWriteReceipt::FillsProjected {
+                count,
+                futures_pending,
+            })
         }
         UnifiedFinanceWrite::AttributePendingFunding {
             account,
@@ -209,6 +214,23 @@ fn apply_original_unified_finance_inner(
                 count: events.len(),
             })
         }
+        UnifiedFinanceWrite::ReconcileFuturesDelivery {
+            account,
+            region,
+            side,
+            events,
+            evidence,
+        } => {
+            let projected_fills = AccountStore::reconcile_futures_delivery_sql(
+                tx,
+                (installation, &account),
+                region,
+                side,
+                &events,
+                &evidence,
+            )?;
+            Ok(UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills })
+        }
         UnifiedFinanceWrite::RecordFuturesEventPrice { account, source } => {
             let receipt =
                 AccountStore::record_futures_event_price_sql(tx, installation, &account, &source)?;
@@ -244,15 +266,19 @@ fn apply_original_unified_finance_inner(
         } => {
             let page =
                 AccountStore::bind_captured_fills_sql(tx, Some((installation, &account)), &input)?;
-            apply_original_unified_finance_inner(
+            let receipt = apply_original_unified_finance_inner(
                 tx,
                 installation,
                 UnifiedFinanceWrite::IngestSourcePageUsd {
-                    account,
+                    account: account.clone(),
                     page,
                     conversion,
                 },
-            )
+            )?;
+            if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
+                AccountStore::record_futures_fill_sources_sql(tx, installation, &account, &input)?;
+            }
+            Ok(receipt)
         }
         UnifiedFinanceWrite::IngestSourcePageUsd {
             account,

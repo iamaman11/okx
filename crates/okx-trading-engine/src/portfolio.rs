@@ -564,6 +564,13 @@ pub(crate) async fn portfolio(
             .collect::<Vec<_>>();
         all.extend(attribution.into_iter().map(
             |((account, environment, instance, currency, component), amount)| {
+                let view = if okx_trade_execution::finance::FinanceComponentScope::of(&component)
+                    == okx_trade_execution::finance::FinanceComponentScope::StrategyOnly
+                {
+                    "strategy_only"
+                } else {
+                    "detail_of_environment_component"
+                };
                 SummaryRow::AccountComponent(AccountComponentRow {
                     kind: "account_component",
                     account_name: account_names.get(&account).cloned(),
@@ -573,7 +580,7 @@ pub(crate) async fn portfolio(
                     currency,
                     component,
                     amount: amount.normalize().to_string(),
-                    view: "detail_of_environment_component",
+                    view,
                     additive_with_rollup: false,
                 })
             },
@@ -664,10 +671,20 @@ fn accumulate_finance(
     details: &mut AccountDetails,
 ) -> Result<(), String> {
     for ((instance, currency, component), amount) in scoped {
-        let sum = totals
-            .entry((environment.to_owned(), currency.clone(), component.clone()))
-            .or_default();
-        *sum = sum.checked_add(amount).ok_or("MONEY_OVERFLOW")?;
+        use okx_trade_execution::finance::FinanceComponentScope;
+        match FinanceComponentScope::of(&component) {
+            FinanceComponentScope::Account => {
+                let sum = totals
+                    .entry((environment.to_owned(), currency.clone(), component.clone()))
+                    .or_default();
+                *sum = sum.checked_add(amount).ok_or("MONEY_OVERFLOW")?;
+            }
+            FinanceComponentScope::StrategyOnly => {
+                if instance.as_deref().is_none_or(str::is_empty) {
+                    return Err("STRATEGY_FINANCE_OWNER_REQUIRED".into());
+                }
+            }
+        }
         details.insert(
             (
                 account.to_owned(),
@@ -779,6 +796,46 @@ mod tests {
     use okx_trade_execution::{
         AccountMeta, AccountStore, Bill, FinanceEntry, IngestPage, OpeningSnapshot,
     };
+    #[test]
+    fn futures_strategy_attribution_does_not_inflate_account_cash() {
+        let component = okx_trade_execution::finance::FUTURES_STRATEGY_PNL_COMPONENT;
+        let scoped = [
+            (
+                (None, "USDT".into(), "REALIZED_PNL".into()),
+                Decimal::from(20),
+            ),
+            (
+                (Some("a".into()), "USDT".into(), component.into()),
+                Decimal::from(30),
+            ),
+            (
+                (Some("b".into()), "USDT".into(), component.into()),
+                Decimal::from(-10),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let mut totals = EnvironmentTotals::new();
+        let mut details = AccountDetails::new();
+        accumulate_finance("account-a", "real", scoped, &mut totals, &mut details).unwrap();
+        assert_eq!(totals.len(), 1);
+        assert_eq!(
+            totals[&("real".into(), "USDT".into(), "REALIZED_PNL".into())],
+            Decimal::from(20)
+        );
+        assert_eq!(details.len(), 3);
+        assert_eq!(
+            details[&(
+                "account-a".into(),
+                "real".into(),
+                Some("a".into()),
+                "USDT".into(),
+                component.into(),
+            )],
+            Decimal::from(30)
+        );
+    }
+
     #[test]
     fn sql_interruption_phase_preserves_other_storage_errors() {
         let interrupted = okx_trade_execution::StoreError::Sql(rusqlite::Error::SqliteFailure(

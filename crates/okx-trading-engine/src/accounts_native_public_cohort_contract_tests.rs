@@ -640,84 +640,9 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
 
-    // A has not yet acquired its post-HELD witness. The original signed
-    // observations must be read after B's decision, with real receipt times.
-    let b_denied = fixture
-        .owner
-        .lookup_intent(
-            key_b.clone(),
-            TradeIntentLookup::IdempotencyKey("native_opening_required_001".into()),
-            deadline(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    // Exclude the fixture's independent background capture from the exact
-    // zero-private-request diagnostic witness, not from either Execute.
-    let diagnostic_capture_a =
-        tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
-            .await
-            .expect("A diagnostic capture boundary");
-    let diagnostic_capture_b =
-        tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
-            .await
-            .expect("B diagnostic capture boundary");
-    let reads_before_diagnostic = fixture.feed.requests.lock().unwrap().clone();
-    let reference = format!("intent:{}", b_denied.intent_id);
-    let started = Instant::now();
-    let explanation = loop {
-        let observed = crate::diagnostics::native_intent::read(
-            &b,
-            fixture.owner.installation_id(),
-            &reference,
-        )
-        .await;
-        let observed = serde_json::to_value(observed).unwrap();
-        if observed["state"] != "NOT_EVALUATED" {
-            break observed;
-        }
-        // The read-only API explicitly permits a finite queue/storage miss
-        // while the independent financial owner is busy. Never mistake this
-        // for a rejected trade, and retry only its documented transient codes.
-        assert!(
-            matches!(
-                observed["reason_code"].as_str(),
-                Some(
-                    "UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT"
-                        | "ACCOUNT_QUEUE_DEADLINE"
-                        | "ACCOUNT_STORAGE_DEADLINE"
-                        | "ACCOUNT_STORAGE_BACKPRESSURE"
-                )
-            ),
-            "non-retryable diagnostic failure: {observed}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "durable denial was not observable within bounded retries: {observed}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    assert_eq!(explanation["state"], "REJECTED");
-    assert_eq!(
-        explanation["reason_code"],
-        "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED"
-    );
-    assert_eq!(explanation["owner"], "execution.unified_finance");
-    assert_eq!(explanation["send_state"], "NOT_STARTED_IN_SQL");
-    assert_eq!(
-        explanation["durable_receipt"]["state"],
-        "NOT_FOUND_IN_ACCOUNT_SQL"
-    );
-    assert_eq!(
-        fixture.feed.requests.lock().unwrap().as_slice(),
-        reads_before_diagnostic
-    );
-    assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
-    drop(diagnostic_capture_b);
-    drop(diagnostic_capture_a);
-    // The read-only diagnostic is complete. Refresh the actual source
-    // evidence once for A's independent post-HELD decision, without touching
-    // either reservation or extending A's original command deadline.
+    // Refresh actual source evidence for A's independent post-HELD decision.
+    // B's read-only diagnostics run after A completes, not inside A's original
+    // immutable quote lifetime. No reservation or deadline is changed.
     refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at);
@@ -776,7 +701,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             .owner
             .reservation_receipt(
                 key_b,
-                stored_b.intent_id,
+                stored_b.intent_id.clone(),
                 CentralReceiptView::Retained,
                 deadline()
             )
@@ -798,6 +723,75 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         fixture.feed.outbound_posts.lock().unwrap()[0].0,
         "fixture-executor-a"
     );
+    // B's durable denial must remain readable after A's independent POST.
+    // Diagnostics are not on the critical path of the five-second quote.
+    // Exclude the fixture's independent background capture from the exact
+    // zero-private-request diagnostic witness, not from either Execute.
+    let diagnostic_capture_a =
+        tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
+            .await
+            .expect("A diagnostic capture boundary");
+    let diagnostic_capture_b =
+        tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
+            .await
+            .expect("B diagnostic capture boundary");
+    let reads_before_diagnostic = fixture.feed.requests.lock().unwrap().clone();
+    let posts_before_diagnostic = fixture.feed.outbound_posts.lock().unwrap().clone();
+    let reference = format!("intent:{}", stored_b.intent_id);
+    let started = Instant::now();
+    let explanation = loop {
+        let observed = crate::diagnostics::native_intent::read(
+            &b,
+            fixture.owner.installation_id(),
+            &reference,
+        )
+        .await;
+        let observed = serde_json::to_value(observed).unwrap();
+        if observed["state"] != "NOT_EVALUATED" {
+            break observed;
+        }
+        // The read-only API explicitly permits a finite queue/storage miss
+        // while the independent financial owner is busy. Never mistake this
+        // for a rejected trade, and retry only its documented transient codes.
+        assert!(
+            matches!(
+                observed["reason_code"].as_str(),
+                Some(
+                    "UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT"
+                        | "ACCOUNT_QUEUE_DEADLINE"
+                        | "ACCOUNT_STORAGE_DEADLINE"
+                        | "ACCOUNT_STORAGE_BACKPRESSURE"
+                )
+            ),
+            "non-retryable diagnostic failure: {observed}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "durable denial was not observable within bounded retries: {observed}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(explanation["state"], "REJECTED");
+    assert_eq!(
+        explanation["reason_code"],
+        "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED"
+    );
+    assert_eq!(explanation["owner"], "execution.unified_finance");
+    assert_eq!(explanation["send_state"], "NOT_STARTED_IN_SQL");
+    assert_eq!(
+        explanation["durable_receipt"]["state"],
+        "NOT_FOUND_IN_ACCOUNT_SQL"
+    );
+    assert_eq!(
+        fixture.feed.requests.lock().unwrap().as_slice(),
+        reads_before_diagnostic
+    );
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().as_slice(),
+        posts_before_diagnostic.as_slice()
+    );
+    drop(diagnostic_capture_b);
+    drop(diagnostic_capture_a);
     let retained = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())

@@ -1,4 +1,5 @@
 //! Parsed bill facts; classifications and ownership stay with the SQL owner.
+use super::captured_fills::FuturesHistoryAnchor;
 use super::*;
 #[derive(Debug, Clone)]
 pub struct CapturedBill {
@@ -70,6 +71,25 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
     matches!(bill.bill_sub_type.as_str(), "355" | "112" | "113")
 }
 
+// A dated symbol is a rejection signal, never proof of product mechanics.
+fn dated_bill(bill: &CapturedBill) -> bool {
+    bill.instrument_id
+        .rsplit_once('-')
+        .is_some_and(|(_, expiry)| expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn futures_bill_owner(bill: &CapturedBill, component: &str, owner: Option<&str>) -> Option<String> {
+    let futures = bill
+        .futures_source
+        .as_ref()
+        .is_some_and(|source| source.instrument_type == "FUTURES");
+    if futures && component == "REALIZED_PNL" {
+        None
+    } else {
+        owner.map(str::to_owned)
+    }
+}
+
 fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
     if raw.is_empty() {
         return Ok(None);
@@ -81,8 +101,9 @@ fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
 
 impl FuturesBillSource {
     fn verify(&self, bill: &CapturedBill) -> StoreResult<()> {
-        if !lifecycle_bill(bill)
-            || self.instrument_type != "FUTURES"
+        // Retention does not classify an unknown economic event. Its
+        // instrument association must survive to the replay's reverse check.
+        if self.instrument_type != "FUTURES"
             || bill.instrument_id.is_empty()
             || bill.bill_id.is_empty()
             || (bill.bill_sub_type == "355"
@@ -101,8 +122,203 @@ impl FuturesBillSource {
     }
 }
 
+/// Locally reconstructed lifecycle arithmetic, not an independent venue
+/// position attestation or permission to mutate the financial journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleCandidate {
+    pub bill_id: String,
+    pub bill_posted_at_ms: i64,
+    pub event: crate::finance::LinearFuturesLifecycle,
+    pub price_source: FuturesEventPriceReceipt,
+    pub projection: crate::finance::FuturesLifecycleProjection,
+    pub prior_reductions: Vec<crate::finance::FuturesHistoricalReduction>,
+    pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
+    /// Complete terminal lot changes for this window; not an authorized write.
+    pub projected_lots: Vec<StoredLot>,
+    pub projected_fill_ids: Vec<String>,
+}
+
+/// A single, deterministic candidate batch for the existing financial owner.
+/// Intermediate daily costs remain in events for audit; only final lot state
+/// is carried to the prospective atomic write. This is not a write receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleBatch {
+    pub events: Vec<FuturesLifecycleCandidate>,
+    pub projected_lots: Vec<StoredLot>,
+    pub projected_fill_ids: Vec<String>,
+    pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
+    /// Prepared strategy-only journal rows; not yet authorized for insertion.
+    pub strategy_entries: Vec<FinanceEntry>,
+}
+
+impl FuturesLifecycleBatch {
+    /// Prepared losses for the strategy scope only. The existing account
+    /// cash entry remains the sole source of campaign-level loss.
+    pub fn strategy_loss_candidates(
+        &self,
+        conversion: &UsdConversionEvidence,
+    ) -> StoreResult<Vec<FinanceEntry>> {
+        let mut losses = Vec::new();
+        for entry in &self.strategy_entries {
+            if let Some(loss) = crate::finance::futures_strategy_loss_candidate(entry, conversion)?
+            {
+                losses.push(loss);
+            }
+        }
+        Ok(losses)
+    }
+
+    fn from_events(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        events: Vec<FuturesLifecycleCandidate>,
+    ) -> StoreResult<Self> {
+        use sha2::{Digest, Sha256};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut lots = BTreeMap::<String, StoredLot>::new();
+        let mut fills = BTreeSet::new();
+        let mut allocations = BTreeMap::new();
+        let invalid = StoreError::Invalid("FUTURES_LIFECYCLE_BATCH_CONFLICT");
+        for event in &events {
+            for lot in &event.projected_lots {
+                if let Some(previous) = lots.get(&lot.lot_id)
+                    && (previous.instance_id != lot.instance_id
+                        || previous.intent_id != lot.intent_id
+                        || previous.fill_id != lot.fill_id
+                        || previous.instrument_id != lot.instrument_id
+                        || previous.side != lot.side
+                        || previous.opened_at != lot.opened_at
+                        || lot.remaining_qty > previous.remaining_qty)
+                {
+                    return Err(invalid);
+                }
+                lots.insert(lot.lot_id.clone(), lot.clone());
+            }
+            for fill_id in &event.projected_fill_ids {
+                if fill_id.is_empty() || !fills.insert(fill_id.clone()) {
+                    return Err(invalid);
+                }
+            }
+            for allocation in &event.strategy_attribution {
+                let key = (allocation.bill_id.clone(), allocation.instance_id.clone());
+                if allocations.insert(key, allocation.clone()).is_some() {
+                    return Err(invalid);
+                }
+            }
+        }
+        let strategy_attribution: Vec<_> = allocations.into_values().collect();
+        let mut strategy_entries = Vec::with_capacity(strategy_attribution.len());
+        for allocation in &strategy_attribution {
+            let time: i64 = db.query_row(
+                "SELECT time FROM bills
+                 WHERE installation_id=?1 AND account_key=?2 AND bill_id=?3",
+                params![installation, account, allocation.bill_id],
+                |row| row.get(0),
+            )?;
+            let identity = serde_json::to_vec(&(&allocation.bill_id, &allocation.instance_id))
+                .map_err(|_| StoreError::Invalid("FUTURES_LIFECYCLE_BATCH_CONFLICT"))?;
+            let digest = Sha256::digest(identity);
+            let key = format!("bill:{}", allocation.bill_id);
+            strategy_entries.push(FinanceEntry {
+                entry_id: format!("futures-strategy-pnl:{digest:x}"),
+                economic_event_key: key.clone(),
+                component: crate::finance::FUTURES_STRATEGY_PNL_COMPONENT.into(),
+                allocation_leg: allocation.instance_id.clone(),
+                amount: allocation.pnl,
+                currency: "USDT".into(),
+                instance_id: Some(allocation.instance_id.clone()),
+                source_ref: key,
+                time,
+                reverses_entry_id: None,
+            });
+        }
+        Ok(Self {
+            events,
+            projected_lots: lots.into_values().collect(),
+            projected_fill_ids: fills.into_iter().collect(),
+            strategy_attribution,
+            strategy_entries,
+        })
+    }
+}
+
+/// Address of an original lifecycle bill and its independent public event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesLifecycleAddress {
+    pub bill_id: String,
+    pub event_at_ms: i64,
+}
+
+/// Original lifecycle bill addresses selected by the native collector.
+/// The posting timestamp is NOT a public settlement timestamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesDeliverySource {
+    pub instrument_id: String,
+    pub side: crate::finance::FuturesPositionSide,
+    pub bills: Vec<(String, FuturesEventPriceKind, i64)>,
+}
+
+struct FuturesLifecycleBill {
+    instrument: String,
+    kind: String,
+    currency: String,
+    posted_at: i64,
+    margin_mode: String,
+    size: String,
+    price: String,
+    pnl: String,
+    fee: String,
+    balance_change: String,
+    position_balance_change: String,
+    ledger_amount: String,
+}
+
+impl FuturesLifecycleBill {
+    fn verify(
+        &self,
+        event_at_ms: i64,
+        side: crate::finance::FuturesPositionSide,
+    ) -> StoreResult<(FuturesEventPriceKind, Decimal, Decimal)> {
+        use crate::finance::FuturesPositionSide as Side;
+        let kind = match (self.kind.as_str(), side) {
+            ("34:355", _) => FuturesEventPriceKind::DailySettlement,
+            ("3:112", Side::Long) | ("3:113", Side::Short) => FuturesEventPriceKind::Delivery,
+            _ => return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_KIND_CONFLICT")),
+        };
+        if self.instrument.is_empty()
+            || self.currency != "USDT"
+            || self.margin_mode != "cross"
+            || event_at_ms <= 0
+            || self.posted_at < event_at_ms
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_SCOPE_CONFLICT"));
+        }
+        let size = exact_optional_decimal(&self.size)?
+            .filter(|qty| *qty > Decimal::ZERO)
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_SIZE_UNPROVEN"))?;
+        let pnl = exact_optional_decimal(&self.pnl)?
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_PNL_UNPROVEN"))?;
+        if exact_optional_decimal(&self.fee)? != Some(Decimal::ZERO) {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_FEE_UNPROVEN"));
+        }
+        // For the supported fee-free USDT cross lifecycle, the reported
+        // PnL must match the independent account balance movement and its
+        // original ledger bill. Position-level balance is monetary, not
+        // contract quantity; never substitute it for size or side evidence.
+        if exact_optional_decimal(&self.balance_change)? != Some(pnl)
+            || exact_optional_decimal(&self.ledger_amount)? != Some(pnl)
+            || exact_optional_decimal(&self.position_balance_change)?
+                .is_some_and(|change| change != Decimal::ZERO)
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_CASH_UNRECONCILED"));
+        }
+        Ok((kind, size, pnl))
+    }
+}
+
 impl AccountStore {
-    /// Native v9 source receipt belongs to the SAME command savepoint as
+    /// Native futures source receipt belongs to the SAME command savepoint as
     /// its bill, accounting entries and history cursor. No second commit.
     pub(crate) fn record_futures_bill_sources_sql(
         tx: &rusqlite::Transaction<'_>,
@@ -113,7 +329,7 @@ impl AccountStore {
         if !input
             .rows
             .iter()
-            .any(|b| lifecycle_bill(b) || b.futures_source.is_some())
+            .any(|b| lifecycle_bill(b) || dated_bill(b) || b.futures_source.is_some())
         {
             return Ok(());
         }
@@ -134,7 +350,7 @@ impl AccountStore {
             Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
         for bill in input.rows.iter().filter(|b| b.time >= initialized_at) {
             let Some(source) = bill.futures_source.as_ref() else {
-                if lifecycle_bill(bill) {
+                if lifecycle_bill(bill) || dated_bill(bill) {
                     return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"));
                 }
                 continue;
@@ -179,6 +395,642 @@ impl AccountStore {
                     "IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Resolve a single explicitly addressed lifecycle bill and public event
+    /// price in one snapshot. No caller-supplied quantity, cost basis or PnL.
+    /// A delayed posting is not proof of the event time: this result remains
+    /// a candidate until independent event-time position evidence is bound.
+    pub(crate) fn futures_lifecycle_candidate_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        region: FuturesSourceRegion,
+        bill_id: &str,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+    ) -> StoreResult<FuturesLifecycleCandidate> {
+        Self::futures_lifecycle_step_sql(
+            db,
+            (installation, account),
+            region,
+            &FuturesLifecycleAddress {
+                bill_id: bill_id.into(),
+                event_at_ms,
+            },
+            side,
+            None,
+        )
+        .map(|(candidate, _)| candidate)
+    }
+
+    /// All reset anchors are derived from the previous calculation, never
+    /// accepted as externally supplied lots or written as durable authority.
+    pub(crate) fn futures_lifecycle_sequence_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        region: FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: &[FuturesLifecycleAddress],
+    ) -> StoreResult<FuturesLifecycleBatch> {
+        if events.is_empty() {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"));
+        }
+        let mut results: Vec<FuturesLifecycleCandidate> = Vec::with_capacity(events.len());
+        let mut anchor = None;
+        for address in events {
+            if let Some(previous) = results.last()
+                && (previous.event.kind == crate::finance::FuturesLifecycleKind::Delivery
+                    || previous.bill_posted_at_ms >= address.event_at_ms
+                    || previous.bill_id == address.bill_id)
+            {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+            }
+            let (candidate, next) = Self::futures_lifecycle_step_sql(
+                db,
+                scope,
+                region,
+                address,
+                side,
+                anchor.as_ref(),
+            )?;
+            if results.last().is_some_and(|previous| {
+                previous.event.instrument_id != candidate.event.instrument_id
+            }) {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+            }
+            results.push(candidate);
+            anchor = Some(next);
+        }
+        FuturesLifecycleBatch::from_events(db, scope, results)
+    }
+
+    /// Locate a delivered contract that still has unprocessed executions.
+    pub(crate) fn pending_futures_delivery_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+    ) -> StoreResult<Option<FuturesDeliverySource>> {
+        use crate::finance::FuturesPositionSide;
+        Self::verify_source_account_sql(db, installation, account)?;
+        let delivery: Option<(String, String)> = db
+            .query_row(
+                "SELECT s.instrument_id,b.kind
+                 FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2
+                 AND b.kind IN ('3:112','3:113')
+                 AND (s.instrument_id GLOB 'BTC-USDT-*' OR s.instrument_id GLOB 'ETH-USDT-*')
+                 AND EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+                     USING(installation_id,account_key,fill_id)
+                     WHERE p.installation_id=s.installation_id AND p.account_key=s.account_key
+                     AND f.instrument_id=s.instrument_id)
+                 ORDER BY b.time,b.bill_id LIMIT 1",
+                params![installation, account],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((instrument_id, kind)) = delivery else {
+            return Ok(None);
+        };
+        let side = match kind.as_str() {
+            "3:112" => FuturesPositionSide::Long,
+            "3:113" => FuturesPositionSide::Short,
+            _ => return Err(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_KIND_CONFLICT")),
+        };
+        let raw = db
+            .prepare(
+                "SELECT b.bill_id,b.kind,b.time FROM futures_bill_sources s
+                 JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
+                 AND b.kind IN ('34:355','3:112','3:113')
+                 ORDER BY b.time,b.bill_id LIMIT 101",
+            )?
+            .query_map(params![installation, account, instrument_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if raw.len() > 100
+            || raw.last().is_none_or(|(_, k, _)| k != &kind)
+            || raw.iter().filter(|(_, k, _)| k != "34:355").count() != 1
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_CONFLICT"));
+        }
+        let bills = raw
+            .into_iter()
+            .map(|(id, k, at)| {
+                let event_kind = if k == "34:355" {
+                    FuturesEventPriceKind::DailySettlement
+                } else {
+                    FuturesEventPriceKind::Delivery
+                };
+                (id, event_kind, at)
+            })
+            .collect();
+        Ok(Some(FuturesDeliverySource {
+            instrument_id,
+            side,
+            bills,
+        }))
+    }
+
+    /// Finalize a completely delivered, one-sided contract from the original
+    /// immutable history and a separately observed flat account position.
+    /// No arbitrary financial rows, lot quantities or fill ACKs are accepted.
+    /// The caller is the trusted native source producer, as for strategy NAV.
+    pub(crate) fn reconcile_futures_delivery_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        region: FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: &[FuturesLifecycleAddress],
+        evidence: &StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        use crate::finance::FuturesLifecycleKind;
+        let (installation, account) = scope;
+        let state = Self::source_capture_state_sql(tx, Some(scope))?;
+        let batch = Self::futures_lifecycle_sequence_sql(tx, scope, region, side, events)?;
+        let last = batch
+            .events
+            .last()
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_SEQUENCE_EMPTY"))?;
+        let instrument = &last.event.instrument_id;
+        if last.event.kind != FuturesLifecycleKind::Delivery
+            || batch
+                .projected_lots
+                .iter()
+                .any(|lot| lot.remaining_qty != Decimal::ZERO)
+        {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_DELIVERY_REQUIRED"));
+        }
+        if evidence.account_key != account
+            || evidence.as_of <= last.bill_posted_at_ms
+            || evidence.as_of != evidence.conversion.observed_at
+            || evidence.account_nav_source.is_empty()
+            || evidence.conversion.source_digest.is_empty()
+            || evidence.venue_positions.len() > 256
+            || evidence.venue_positions.iter().any(|position| {
+                position.instrument_id == *instrument && position.signed_contracts != Decimal::ZERO
+            })
+        {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"));
+        }
+        super::captured_fills::futures_history_frontier(&state, evidence.as_of)?;
+        let generation = state
+            .cursors
+            .futures
+            .as_ref()
+            .ok_or(StoreError::Invalid("FUTURES_HISTORY_COVERAGE_UNPROVEN"))?
+            .generation;
+        let snapshot_matches: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM source_cursors c JOIN nav_points n
+             USING(installation_id,account_key)
+             WHERE c.installation_id=?1 AND c.account_key=?2
+             AND c.source='account_snapshot' AND c.stream_partition='account'
+             AND c.generation=?3 AND c.watermark=?4 AND c.cursor='' AND c.coverage_gaps=''
+             AND n.scope_id='account' AND n.currency='USD' AND n.coverage='COMPLETE'
+             AND n.time=?4 AND n.mark_source=?5)
+             AND NOT EXISTS(SELECT 1 FROM source_cursors c
+             WHERE c.installation_id=?1 AND c.account_key=?2
+             AND c.source='account_snapshot' AND c.stream_partition='account'
+             AND c.watermark>?4)",
+            params![
+                installation,
+                account,
+                generation,
+                evidence.as_of,
+                evidence.account_nav_source
+            ],
+            |row| row.get(0),
+        )?;
+        if !snapshot_matches {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_SNAPSHOT_UNPROVEN"));
+        }
+        // One-sided terminal support: every captured fill of the instrument
+        // must be present in the replay. A later or opposite-side execution
+        // cannot be silently acknowledged or overwritten.
+        let fills = tx
+            .prepare(
+                "SELECT fill_id FROM fills WHERE installation_id=?1 AND account_key=?2
+                 AND instrument_id=?3 ORDER BY fill_id",
+            )?
+            .query_map(params![installation, account, instrument], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if fills != batch.projected_fill_ids {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_HISTORY_UNPROJECTED"));
+        }
+        let later_bill: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bills b
+             LEFT JOIN futures_bill_sources s USING(installation_id,account_key,bill_id)
+             LEFT JOIN bill_order_sources o USING(installation_id,account_key,bill_id)
+             WHERE b.installation_id=?1 AND b.account_key=?2
+             AND (s.instrument_id=?3 OR o.instrument_id=?3)
+             AND b.time>=?4 AND b.bill_id<>?5)",
+            params![
+                installation,
+                account,
+                instrument,
+                last.bill_posted_at_ms,
+                last.bill_id
+            ],
+            |row| row.get(0),
+        )?;
+        if later_bill || !Self::finance_proof_sealed_sql(tx, Some(scope))? {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_SOURCE_CONFLICT"));
+        }
+        // Reject prior generic lot mutations, unexpected ACKs, or a partial
+        // write. Exact replay of the already committed terminal state is OK.
+        let existing_lots = tx
+            .prepare(
+                "SELECT lot_id,instance_id,intent_id,fill_id,instrument_id,side,
+                        remaining_qty,cost,opened_at
+                 FROM position_lots WHERE installation_id=?1 AND account_key=?2
+                 AND instrument_id=?3 ORDER BY lot_id",
+            )?
+            .query_map(params![installation, account, instrument], |row| {
+                Ok((
+                    StoredLot {
+                        lot_id: row.get(0)?,
+                        instance_id: row.get(1)?,
+                        intent_id: row.get(2)?,
+                        fill_id: row.get(3)?,
+                        instrument_id: row.get(4)?,
+                        side: row.get(5)?,
+                        remaining_qty: Decimal::ZERO,
+                        cost: Decimal::ZERO,
+                        opened_at: row.get(8)?,
+                    },
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })?
+            .map(|row| {
+                let (mut lot, qty, cost) = row?;
+                lot.remaining_qty = exact_optional_decimal(&qty)?
+                    .ok_or(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"))?;
+                lot.cost = exact_optional_decimal(&cost)?
+                    .ok_or(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"))?;
+                Ok(lot)
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let pending: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?3",
+            params![installation, account, instrument],
+            |row| row.get(0),
+        )?;
+        let entries = batch
+            .strategy_entries
+            .iter()
+            .cloned()
+            .chain(batch.strategy_loss_candidates(&evidence.conversion)?)
+            .collect::<Vec<_>>();
+        let replay = !existing_lots.is_empty();
+        if (replay && (existing_lots != batch.projected_lots || pending != 0))
+            || (!replay && pending != i64::try_from(fills.len()).unwrap_or(i64::MAX))
+        {
+            return Err(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"));
+        }
+        // Existing strategy rows must all match the prepared set exactly;
+        // otherwise an earlier partial or foreign write cannot be repaired
+        // by overwriting an immutable entry. The normal writer also checks
+        // the canonical identity, amount, source and posting time.
+        for entry in &entries {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM finance_entries
+                 WHERE installation_id=?1 AND account_key=?2
+                 AND economic_event_key=?3 AND component=?4 AND allocation_leg=?5)",
+                params![
+                    installation,
+                    account,
+                    entry.economic_event_key,
+                    entry.component,
+                    entry.allocation_leg
+                ],
+                |row| row.get(0),
+            )?;
+            if exists != replay {
+                return Err(StoreError::Invalid("FUTURES_TERMINAL_JOURNAL_CONFLICT"));
+            }
+        }
+        let before = Self::finance_rowid_sql(tx, Some(scope))?;
+        Self::record_reconciled_futures_strategy_entries_sql(tx, scope, &entries)?;
+        Self::record_position_lots_sql(tx, Some(scope), &batch.projected_lots)?;
+        Self::acknowledge_projected_fills_sql(tx, Some(scope), &batch.projected_fill_ids)?;
+        Self::advance_finance_provenance_sql(tx, Some(scope), before)?;
+        Ok(if replay { 0 } else { fills.len() })
+    }
+
+    fn futures_lifecycle_step_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        region: FuturesSourceRegion,
+        address: &FuturesLifecycleAddress,
+        side: crate::finance::FuturesPositionSide,
+        reset: Option<&FuturesHistoryAnchor>,
+    ) -> StoreResult<(FuturesLifecycleCandidate, FuturesHistoryAnchor)> {
+        let bill_id = address.bill_id.as_str();
+        let event_at_ms = address.event_at_ms;
+        use crate::finance::{
+            FuturesLifecycleKind, FuturesPositionSide, LinearFuturesLifecycle,
+            project_linear_futures_lifecycle, replay_linear_futures_basis,
+        };
+        Self::verify_source_account_sql(db, installation, account)?;
+        let bill = db
+            .query_row(
+                "SELECT s.instrument_id,b.kind,b.currency,b.time,s.margin_mode,
+                        s.reported_size,s.reported_price,s.reported_pnl,s.reported_fee,
+                        s.reported_balance_change,s.reported_position_balance_change,b.amount
+                 FROM futures_bill_sources s JOIN bills b USING(installation_id,account_key,bill_id)
+                 WHERE s.installation_id=?1 AND s.account_key=?2 AND s.bill_id=?3",
+                params![installation, account, bill_id],
+                |r| {
+                    Ok(FuturesLifecycleBill {
+                        instrument: r.get(0)?,
+                        kind: r.get(1)?,
+                        currency: r.get(2)?,
+                        posted_at: r.get(3)?,
+                        margin_mode: r.get(4)?,
+                        size: r.get(5)?,
+                        price: r.get(6)?,
+                        pnl: r.get(7)?,
+                        fee: r.get(8)?,
+                        balance_change: r.get(9)?,
+                        position_balance_change: r.get(10)?,
+                        ledger_amount: r.get(11)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_BILL_UNAVAILABLE"))?;
+        let (kind, contracts, reported_pnl) = bill.verify(event_at_ms, side)?;
+        let price_source = Self::futures_event_price_sql(
+            db,
+            installation,
+            account,
+            region,
+            &bill.instrument,
+            kind,
+            event_at_ms,
+        )?;
+        let reported_price = exact_optional_decimal(&bill.price)?;
+        if reported_price.is_some_and(|price| price != price_source.price)
+            || (kind == FuturesEventPriceKind::Delivery && reported_price.is_none())
+        {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PRICE_CONFLICT"));
+        }
+        // Both streams must cover the later posting as well as the event.
+        // Reject intervening executions and other instrument bills rather
+        // than guessing which position the balance update describes.
+        let state = Self::source_capture_state_sql(db, Some((installation, account)))?;
+        super::captured_fills::futures_history_frontier(&state, bill.posted_at)?;
+        let ambiguous: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1 AND account_key=?2
+                 AND instrument_id=?3 AND time BETWEEN ?4 AND ?5)
+             OR EXISTS(SELECT 1 FROM bills b
+                 LEFT JOIN futures_bill_sources s USING(installation_id,account_key,bill_id)
+                 LEFT JOIN bill_order_sources o USING(installation_id,account_key,bill_id)
+                 WHERE b.installation_id=?1 AND b.account_key=?2
+                 AND (s.instrument_id=?3 OR o.instrument_id=?3)
+                 AND b.time BETWEEN ?4 AND ?5 AND b.bill_id<>?6)",
+            params![
+                installation,
+                account,
+                bill.instrument,
+                event_at_ms,
+                bill.posted_at,
+                bill_id
+            ],
+            |r| r.get(0),
+        )?;
+        if ambiguous {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_AMBIGUOUS"));
+        }
+        let history = Self::futures_basis_history_window_sql(
+            db,
+            (installation, account),
+            &bill.instrument,
+            side,
+            event_at_ms,
+            reset,
+        )?;
+        let replay = replay_linear_futures_basis(&history)?;
+        // Daily settlement bills carry no long/short identity. A two-sided
+        // position cannot be assigned by matching the PnL or quantity.
+        if kind == FuturesEventPriceKind::DailySettlement {
+            let other_side = match side {
+                FuturesPositionSide::Long => FuturesPositionSide::Short,
+                FuturesPositionSide::Short => FuturesPositionSide::Long,
+            };
+            let other_reset = reset.map(|r| FuturesHistoryAnchor {
+                at_ms: r.at_ms,
+                previous_bill_id: r.previous_bill_id.clone(),
+                contract_value: r.contract_value,
+                lots: Vec::new(),
+            });
+            let other = Self::futures_basis_history_window_sql(
+                db,
+                (installation, account),
+                &bill.instrument,
+                other_side,
+                event_at_ms,
+                other_reset.as_ref(),
+            )?;
+            if replay_linear_futures_basis(&other)?.contracts != Decimal::ZERO {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_SIDE_AMBIGUOUS"));
+            }
+            if !other.fills.is_empty() {
+                return Err(StoreError::Invalid(
+                    "FUTURES_LIFECYCLE_OPPOSITE_HISTORY_UNPROJECTED",
+                ));
+            }
+        }
+        if replay.contracts != contracts {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_QUANTITY_MISMATCH"));
+        }
+        let event = LinearFuturesLifecycle {
+            kind: match kind {
+                FuturesEventPriceKind::DailySettlement => FuturesLifecycleKind::DailySettlement,
+                FuturesEventPriceKind::Delivery => FuturesLifecycleKind::Delivery,
+            },
+            instrument_id: bill.instrument,
+            side,
+            event_at: event_at_ms,
+            contract_value: history.contract_value,
+            contracts,
+            settlement_price: price_source.price,
+            reported_pnl,
+        };
+        let projection = project_linear_futures_lifecycle(&replay.lots, &event, &replay.basis)?;
+        // Cash was already recorded by the original bill ingress. A
+        // calculation may not create another account cash event.
+        Self::verify_futures_cash_sql(db, installation, account, bill_id, reported_pnl)?;
+        for reduction in &replay.reductions {
+            Self::verify_futures_cash_sql(
+                db,
+                installation,
+                account,
+                &reduction.bill_id,
+                reduction.venue_pnl,
+            )?;
+        }
+        let strategy_attribution =
+            crate::finance::futures_strategy_attribution(bill_id, &replay.reductions, &projection)?;
+        // Prepare the exact native lot shape from the verified original
+        // opening fills, including lots exhausted before the lifecycle event.
+        // No caller-supplied owner or intent may enter this projection.
+        let mut projected_lots = Vec::new();
+        for lot in replay.closed_lots.iter().chain(&replay.lots) {
+            let (remaining_qty, cost) = if lot.signed_qty == Decimal::ZERO {
+                (Decimal::ZERO, lot.unit_cost)
+            } else {
+                let projected = projection
+                    .lots
+                    .iter()
+                    .find(|row| row.lot_id == lot.lot_id)
+                    .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_MISSING"))?;
+                (projected.remaining_signed_qty.abs(), projected.unit_cost)
+            };
+            let fill_id = lot
+                .lot_id
+                .strip_prefix("lot:")
+                .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_ID_INVALID"))?;
+            let intent_id: String = db
+                .query_row(
+                    "SELECT f.intent_id FROM fills f
+                     JOIN intents i USING(installation_id,account_key,intent_id)
+                     JOIN decisions d USING(installation_id,account_key,decision_id)
+                     WHERE f.installation_id=?1 AND f.account_key=?2 AND f.fill_id=?3
+                     AND f.instrument_id=?4 AND f.time=?5 AND d.instance_id=?6",
+                    params![
+                        installation,
+                        account,
+                        fill_id,
+                        lot.instrument_id,
+                        lot.opened_at,
+                        lot.instance_id
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_SOURCE_MISSING"))?;
+            projected_lots.push(StoredLot {
+                lot_id: lot.lot_id.clone(),
+                instance_id: lot.instance_id.clone(),
+                intent_id: Some(intent_id),
+                fill_id: Some(fill_id.into()),
+                instrument_id: lot.instrument_id.clone(),
+                side: match side {
+                    FuturesPositionSide::Long => "long".into(),
+                    FuturesPositionSide::Short => "short".into(),
+                },
+                remaining_qty,
+                cost,
+                opened_at: lot.opened_at,
+            });
+        }
+        projected_lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
+        let projected_fill_ids = history
+            .fills
+            .iter()
+            .map(|fill| fill.fill_id.clone())
+            .collect();
+        // E6 already reconciled the entire side. Preserve original lot IDs,
+        // owners and opening times; only the proven daily reset cost changes.
+        let lots = if event.kind == FuturesLifecycleKind::DailySettlement {
+            replay
+                .lots
+                .into_iter()
+                .map(|mut lot| {
+                    lot.unit_cost = event.settlement_price;
+                    lot
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let next = FuturesHistoryAnchor {
+            at_ms: event_at_ms,
+            previous_bill_id: Some(bill_id.into()),
+            contract_value: Some(history.contract_value),
+            lots,
+        };
+        Ok((
+            FuturesLifecycleCandidate {
+                bill_id: bill_id.into(),
+                bill_posted_at_ms: bill.posted_at,
+                event,
+                price_source,
+                projection,
+                prior_reductions: replay.reductions,
+                strategy_attribution,
+                projected_lots,
+                projected_fill_ids,
+            },
+            next,
+        ))
+    }
+
+    /// Verify the original account cash leg without relying on a strategy
+    /// attribution or on the aggregate money total. Zero is not a missing
+    /// nonzero event. Previously misattributed immutable rows fail closed.
+    fn verify_futures_cash_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        bill_id: &str,
+        expected: Decimal,
+    ) -> StoreResult<()> {
+        let key = format!("bill:{bill_id}");
+        let mut stmt = db.prepare(
+            "SELECT e.amount,e.currency,e.instance_id,e.source_ref,e.time,b.time,
+                    e.allocation_leg,e.reverses_entry_id,
+                    EXISTS(SELECT 1 FROM finance_entries correction
+                        WHERE correction.installation_id=e.installation_id
+                        AND correction.account_key=e.account_key
+                        AND correction.reverses_entry_id=e.entry_id)
+             FROM finance_entries e JOIN bills b
+               ON b.installation_id=e.installation_id AND b.account_key=e.account_key
+             WHERE e.installation_id=?1 AND e.account_key=?2 AND b.bill_id=?3
+             AND e.economic_event_key=?4 AND e.component='REALIZED_PNL'",
+        )?;
+        let mut rows = stmt.query(params![installation, account, bill_id, key])?;
+        if expected == Decimal::ZERO {
+            if rows.next()?.is_none() {
+                return Ok(());
+            }
+            return Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"));
+        }
+        let row = rows
+            .next()?
+            .ok_or(StoreError::Invalid("FUTURES_CASH_EVENT_MISSING"))?;
+        let amount: String = row.get(0)?;
+        let currency: String = row.get(1)?;
+        let instance: Option<String> = row.get(2)?;
+        let source: String = row.get(3)?;
+        let time: i64 = row.get(4)?;
+        let bill_time: i64 = row.get(5)?;
+        let leg: String = row.get(6)?;
+        let reversal: Option<String> = row.get(7)?;
+        let reversed: bool = row.get(8)?;
+        if exact_optional_decimal(&amount)? != Some(expected)
+            || currency != "USDT"
+            || instance.is_some()
+            || source != key
+            || time != bill_time
+            || leg != "account"
+            || reversal.is_some()
+            || reversed
+            || rows.next()?.is_some()
+        {
+            return Err(StoreError::Invalid("FUTURES_CASH_EVENT_CONFLICT"));
         }
         Ok(())
     }
@@ -323,7 +1175,9 @@ impl AccountStore {
                     allocation_leg: "account".into(),
                     amount: value,
                     currency: b.currency.clone(),
-                    instance_id: instance.clone(),
+                    // Venue FUTURES realized PnL is account cash, not
+                    // the owning strategy's FIFO PnL. Fees retain ownership.
+                    instance_id: futures_bill_owner(b, component, instance.as_deref()),
                     source_ref: key.clone(),
                     time,
                     reverses_entry_id: None,
@@ -348,5 +1202,91 @@ impl AccountStore {
             }
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod futures_lifecycle_bill_tests {
+    use super::*;
+    use crate::finance::FuturesPositionSide;
+
+    fn bill() -> FuturesLifecycleBill {
+        FuturesLifecycleBill {
+            instrument: "BTC-USDT-261225".into(),
+            kind: "34:355".into(),
+            currency: "USDT".into(),
+            posted_at: 151,
+            margin_mode: "cross".into(),
+            size: "2.0".into(),
+            price: String::new(),
+            pnl: "-1.2500".into(),
+            fee: "0".into(),
+            balance_change: "-1.25".into(),
+            position_balance_change: "0".into(),
+            ledger_amount: "-1.25".into(),
+        }
+    }
+
+    #[test]
+    fn lifecycle_bill_preserves_separate_posting_time_and_exact_reported_values() {
+        let mut original = bill();
+        assert_eq!(
+            original.verify(150, FuturesPositionSide::Long).unwrap(),
+            (
+                FuturesEventPriceKind::DailySettlement,
+                Decimal::from(2),
+                Decimal::new(-125, 2)
+            )
+        );
+        assert!(original.verify(152, FuturesPositionSide::Long).is_err());
+        original.kind = "3:112".into();
+        assert!(original.verify(150, FuturesPositionSide::Short).is_err());
+        assert_eq!(
+            original.verify(150, FuturesPositionSide::Long).unwrap().0,
+            FuturesEventPriceKind::Delivery
+        );
+    }
+
+    #[test]
+    fn lifecycle_cash_requires_original_balance_change_without_inventing_position_size() {
+        let changes: [fn(&mut FuturesLifecycleBill); 4] = [
+            |b| b.balance_change.clear(),
+            |b| b.balance_change = "-1.24".into(),
+            |b| b.ledger_amount = "-1.24".into(),
+            |b| b.position_balance_change = "-1.25".into(),
+        ];
+        for change in changes {
+            let mut original = bill();
+            change(&mut original);
+            assert!(matches!(
+                original.verify(150, FuturesPositionSide::Long),
+                Err(StoreError::Invalid("FUTURES_LIFECYCLE_CASH_UNRECONCILED"))
+            ));
+        }
+        let mut zero = bill();
+        zero.pnl = "0".into();
+        zero.balance_change = "0.000".into();
+        zero.ledger_amount = "0".into();
+        assert_eq!(
+            zero.verify(150, FuturesPositionSide::Long).unwrap().2,
+            Decimal::ZERO
+        );
+    }
+
+    #[test]
+    fn lifecycle_bill_does_not_infer_missing_money_quantity_or_margin_mode() {
+        let changes: [fn(&mut FuturesLifecycleBill); 6] = [
+            |b| b.pnl.clear(),
+            |b| b.size.clear(),
+            |b| b.size = "-2".into(),
+            |b| b.fee.clear(),
+            |b| b.currency = "BTC".into(),
+            |b| b.margin_mode = "isolated".into(),
+        ];
+        for change in changes {
+            let mut original = bill();
+            change(&mut original);
+            assert!(original.verify(150, FuturesPositionSide::Long).is_err());
+        }
     }
 }

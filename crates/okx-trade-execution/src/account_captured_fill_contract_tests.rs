@@ -21,6 +21,7 @@ fn captured(order: &str, trade: &str) -> CapturedFillPage {
             instrument_type: "SWAP".into(),
             sub_type: "3".into(),
             position_side: "long".into(),
+            futures_source: None,
             fill: Fill {
                 fill_id: format!("BTC-USDT-SWAP:{trade}:{order}"),
                 instrument_id: "BTC-USDT-SWAP".into(),

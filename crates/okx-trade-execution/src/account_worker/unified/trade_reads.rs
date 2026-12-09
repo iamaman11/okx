@@ -64,4 +64,153 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Read one source-bound fill, not a complete history or an admission grant.
+    pub async fn futures_history_fill(
+        &self,
+        account: String,
+        fill_id: String,
+        deadline: Instant,
+    ) -> StoreResult<crate::finance::FuturesHistoricalFill> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let fill = AccountStore::bind_futures_history_fill_sql(
+                &tx,
+                &installation,
+                &account,
+                &fill_id,
+            )?;
+            tx.commit()?;
+            Ok(fill)
+        })
+        .await
+    }
+
+    /// Compute the existing E6 arithmetic over the locally covered opening
+    /// history. This candidate is NOT a reconciled position or trading grant.
+    pub async fn futures_basis_candidate(
+        &self,
+        account: String,
+        instrument: String,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::finance::FuturesBasisReplay> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let history = AccountStore::futures_basis_history_candidate_sql(
+                &tx,
+                &installation,
+                &account,
+                &instrument,
+                side,
+                event_at_ms,
+            )?;
+            let result = crate::finance::replay_linear_futures_basis(&history)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Read one independently retained public event-price fact.
+    pub async fn futures_event_price(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        instrument: String,
+        kind: crate::FuturesEventPriceKind,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::FuturesEventPriceReceipt> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let receipt = AccountStore::futures_event_price_sql(
+                &tx,
+                &installation,
+                &account,
+                region,
+                &instrument,
+                kind,
+                event_at_ms,
+            )?;
+            tx.commit()?;
+            Ok(receipt)
+        })
+        .await
+    }
+
+    /// Read a lifecycle calculation candidate. No ledger or position mutation.
+    pub async fn futures_lifecycle_candidate(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        bill_id: String,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::FuturesLifecycleCandidate> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::futures_lifecycle_candidate_sql(
+                &tx,
+                &installation,
+                &account,
+                region,
+                &bill_id,
+                side,
+                event_at_ms,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Locate a terminal contract in the original pending fill/bill history.
+    pub async fn pending_futures_delivery(
+        &self,
+        account: String,
+        deadline: Instant,
+    ) -> StoreResult<Option<crate::FuturesDeliverySource>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result =
+                AccountStore::pending_futures_delivery_sql(&tx, (&installation, &account))?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Replay successive lifecycle events from the original account opening.
+    /// No externally supplied reset anchor and no financial writes.
+    pub async fn futures_lifecycle_sequence_candidate(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: Vec<crate::FuturesLifecycleAddress>,
+        deadline: Instant,
+    ) -> StoreResult<crate::FuturesLifecycleBatch> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::futures_lifecycle_sequence_sql(
+                &tx,
+                (&installation, &account),
+                region,
+                side,
+                &events,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
 }

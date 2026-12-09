@@ -102,7 +102,6 @@ impl UnifiedFinanceHandle {
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
                 drop(db);
-                let _ = lease.unlock();
                 drop(lease);
                 drop(mode_lease);
                 let _ = terminated_tx.send(true);
@@ -339,13 +338,23 @@ impl UnifiedFinanceHandle {
         }
     }
 
-    /// Read pending facts, project FIFO lots and acknowledge them in one COMMIT.
+    /// Project and acknowledge ordinary FIFO lots in one COMMIT.
+    /// An unresolved FUTURES row leaves its own marker intact and reports
+    /// incomplete projection after that commit; it does not undo other products.
+    /// Repeating the operation cannot reapply an acknowledged ordinary fill.
     pub async fn project_pending_fills(&self, account: String, limit: usize) -> StoreResult<usize> {
         match self
             .apply_financial_write(UnifiedFinanceWrite::ProjectPendingFills { account, limit })
             .await?
         {
-            UnifiedFinanceWriteReceipt::FillsProjected { count } => Ok(count),
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                count,
+                futures_pending: false,
+            } => Ok(count),
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                futures_pending: true,
+                ..
+            } => Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED")),
             _ => Err(StoreError::Invalid(
                 "UNIFIED_FILL_PROJECTION_RECEIPT_UNEXPECTED",
             )),
@@ -371,6 +380,34 @@ impl UnifiedFinanceHandle {
                 Err(StoreError::Invalid(reason))
             }
             _ => Err(StoreError::Invalid("UNIFIED_FUNDING_RECEIPT_UNEXPECTED")),
+        }
+    }
+
+    /// Trusted native collector operation: atomically finalize a covered
+    /// delivered contract. Recomputes all allocations from original sources;
+    /// does not accept a caller-built financial batch or authorize trading.
+    pub async fn reconcile_futures_delivery(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        side: crate::finance::FuturesPositionSide,
+        events: Vec<crate::FuturesLifecycleAddress>,
+        evidence: crate::StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        match self
+            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesDelivery {
+                account,
+                region,
+                side,
+                events,
+                evidence,
+            })
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills } => {
+                Ok(projected_fills)
+            }
+            _ => Err(StoreError::Invalid("FUTURES_DELIVERY_RECEIPT_UNEXPECTED")),
         }
     }
 
