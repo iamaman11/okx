@@ -19,11 +19,7 @@ impl CashSpotIntentPlan {
             return Err(StoreError::Invalid("SPOT_MANUAL_DEFINITION_REQUIRED"));
         }
         let planned_loss_usd = purchase
-            .initial_reservation_estimate(
-                stop_price,
-                max_slippage_bps,
-                effective_entry_cap_usd,
-            )?
+            .initial_reservation_estimate(stop_price, max_slippage_bps, effective_entry_cap_usd)?
             .planned_loss_usd;
         let result = Self {
             purchase,
