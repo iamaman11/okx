@@ -539,7 +539,9 @@ mod tests {
             observed_at_ms: 10_000,
         };
         assert_eq!(
-            SourceAges::check(&sources, 10_000).unwrap().quote_exchange_ms,
+            SourceAges::check(&sources, 10_000)
+                .unwrap()
+                .quote_exchange_ms,
             0
         );
         let quote_max = crate::config::QUOTE_MAX_AGE_MS as i64;
