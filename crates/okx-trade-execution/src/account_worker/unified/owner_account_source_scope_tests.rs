@@ -1369,8 +1369,10 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     assert_eq!(lots.len(), 1);
     assert_eq!(lots[0].remaining_qty, Decimal::from(2));
     assert_eq!(lots[0].cost, Decimal::from(100));
+    let mut before_reset_fills = complete_fills.clone();
+    before_reset_fills.cursor.watermark = 158;
     owner
-        .ingest_captured_fills(key('a'), complete_fills, conversion())
+        .ingest_captured_fills(key('a'), before_reset_fills, conversion())
         .await
         .unwrap();
 
@@ -1389,6 +1391,80 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     source.reported_pnl = "5".into();
     source.reported_balance_change = "5".into();
     page.rows.push(close_bill);
+    let mut before_reset = page.clone();
+    before_reset.cursor.watermark = 158;
+    owner
+        .ingest_captured_bills(key('a'), before_reset, conversion())
+        .await
+        .unwrap();
+    for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
+        let mut complete = cursor("fills", partition);
+        complete.cursor.clear();
+        complete.watermark = 158;
+        owner
+            .ingest_source_page(
+                key('a'),
+                crate::IngestPage {
+                    cursor: Some(complete),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    owner
+        .project_account_nav(
+            key('a'),
+            crate::AccountNavSnapshot {
+                as_of: 158,
+                generation: 1,
+                source_version: "1:sequence-reduced".into(),
+                source_ref: "sequence-reduced-snapshot".into(),
+                equity_usd: Decimal::from(105),
+                balances: vec![("USDT".into(), Decimal::from(105))],
+                complete: true,
+            },
+        )
+        .await
+        .unwrap();
+    let mut fx = conversion();
+    fx.observed_at = 158;
+    let reduced = crate::StrategyValuationEvidence {
+        account_key: key('a'),
+        account_nav_source: "sequence-reduced-snapshot".into(),
+        as_of: 158,
+        conversion: fx,
+        venue_positions: vec![crate::ValuationPosition {
+            instrument_id: INSTRUMENT.into(),
+            signed_contracts: Decimal::ONE,
+            mark_price: Decimal::from(105),
+        }],
+    };
+    assert_eq!(
+        owner
+            .reconcile_futures_openings(key('a'), reduced.clone())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        owner
+            .reconcile_futures_openings(key('a'), reduced)
+            .await
+            .unwrap(),
+        0
+    );
+    let lots = owner
+        .active_lots(key('a'), INSTRUMENT.into(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].remaining_qty, Decimal::ONE);
+    assert_eq!(lots[0].cost, Decimal::from(100));
+    owner
+        .ingest_captured_fills(key('a'), complete_fills, conversion())
+        .await
+        .unwrap();
 
     let mut addresses = Vec::new();
     for (id, at, price, pnl, kind) in [
@@ -1733,7 +1809,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         })
         .await
         .unwrap();
-    assert_eq!(counts, (1, 1, 4, "30".into()));
+    assert_eq!(counts, (1, 0, 4, "30".into()));
     let attributed = owner
         .submit(|db| {
             Ok(db.query_row::<i64, _, _>(
@@ -1834,7 +1910,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         apply(nonflat).await,
         Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
     ));
-    assert_eq!(apply(evidence.clone()).await.unwrap(), 1);
+    assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
     assert_eq!(apply(evidence.clone()).await.unwrap(), 0);
     owner
         .submit(|db| {
