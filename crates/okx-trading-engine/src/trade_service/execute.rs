@@ -995,7 +995,7 @@ impl TradeService {
         let prior = r
             .execution
             .store
-            .lookup_intent(
+            .lookup_product_intent(
                 until,
                 crate::execution_store::IntentLookup::new(
                     okx_trade_execution::TradeIntentLookup::IdempotencyKey(key),
@@ -1005,10 +1005,23 @@ impl TradeService {
             .await
             .map_err(err)?;
         if let Some(i) = prior {
-            if !existing_request_hash_matches(&i.request_hash, &body_hash, &historical_raw_hash) {
+            let (intent_id, request_hash) = match i {
+                okx_trade_execution::TradeIntentReadback::Contract(i) => {
+                    (i.intent_id, i.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpot(i) => {
+                    (i.intent_id, i.request_hash)
+                }
+            };
+            if !existing_request_hash_matches(&request_hash, &body_hash, &historical_raw_hash) {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            return self.replay_bound_intent(r, &i.intent_id, capacity).await;
+            return self.replay_bound_intent(r, &intent_id, capacity).await;
+        }
+        // New cash exposure stays fenced until execution, settlement and
+        // protection are all supported. Existing requests still use Status.
+        if super::cash_spot::cash_pair_address(instrument) {
+            return Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into());
         }
         // If this key is NEW, an unavailable semaphore remains a strict
         // no-send rejection. A concurrent task that created the intent

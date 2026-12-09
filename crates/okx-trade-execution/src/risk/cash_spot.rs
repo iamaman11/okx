@@ -157,6 +157,10 @@ impl CashSpotBuyPlan {
         &self.0.quote_currency
     }
 
+    pub fn order_type(&self) -> CashSpotOrderType {
+        self.0.order_type
+    }
+
     pub fn limit_price(&self) -> Decimal {
         self.0.limit_price
     }

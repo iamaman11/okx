@@ -266,10 +266,56 @@ pub(in crate::trade_service) struct ReconciledStatus {
 }
 
 /// Cash readback: terminal no-send requires the original financial release proof.
+/// Validate the actual bounded cash order, not a derivative position.
+fn verify_cash_order(
+    intent: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(), String> {
+    let plan = &intent.plan.purchase;
+    if order.order_id.is_empty()
+        || order.client_order_id != intent.client_order_id
+        || order.instrument_id != intent.instrument_id
+        || order.side != "buy"
+        || order.trade_mode != "cash"
+        || !matches!(order.position_side.as_str(), "" | "net")
+        || intent
+            .exchange_order_id
+            .as_deref()
+            .is_some_and(|id| id != order.order_id)
+    {
+        return Err("SPOT_ORDER_READBACK_IDENTITY_MISMATCH".into());
+    }
+    let quantity = plan.estimate().gross_base;
+    if dec(&order.size)? != quantity
+        || dec(&order.price)? != plan.limit_price()
+        || order.order_type != plan.order_type().as_str()
+    {
+        return Err("SPOT_ORDER_READBACK_PLAN_MISMATCH".into());
+    }
+    let filled = dec(&order.accumulated_fill_size)?;
+    let state_valid = match order.state.as_str() {
+        "live" => filled == Decimal::ZERO,
+        "partially_filled" => filled > Decimal::ZERO && filled < quantity,
+        "filled" => filled == quantity,
+        "canceled" | "mmp_canceled" => filled >= Decimal::ZERO && filled < quantity,
+        _ => false,
+    };
+    if !state_valid
+        || (filled > Decimal::ZERO
+            && (dec(&order.average_fill_price)? <= Decimal::ZERO
+                || dec(&order.average_fill_price)? > plan.limit_price()))
+    {
+        return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
     send_state: &'static str,
+    venue_order: Option<okx_api::TradeOrderDetails>,
+    venue_readback_reason: Option<String>,
     central_release: CentralRelease,
     financial_complete: bool,
     remaining_exposure: &'static str,
@@ -543,6 +589,37 @@ impl TradeService {
                 };
                 let no_send = before_reserve || reserved_no_send;
                 let financial_complete = no_send && central_release.is_settled();
+                let (venue_order, venue_readback_reason) = if !no_send
+                    && matches!(
+                        intent.state,
+                        IntentState::Posting
+                            | IntentState::Unknown
+                            | IntentState::Acknowledged
+                            | IntentState::PartiallyFilled
+                            | IntentState::Filled
+                            | IntentState::Cancelled
+                    )
+                {
+                    match r
+                        .execution
+                        .trade
+                        .order_by_client_id_until(
+                            &intent.instrument_id,
+                            &intent.client_order_id,
+                            deadline(),
+                        )
+                        .await
+                    {
+                        Ok(order) => match verify_cash_order(&intent, &order) {
+                            Ok(()) => (Some(order), None),
+                            Err(reason) => (None, Some(reason)),
+                        },
+                        Err(_) => (None, Some("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into())),
+                    }
+                } else {
+                    (None, None)
+                };
+                let order_verified = venue_order.is_some();
                 let recovery = if no_send {
                     RecoveryOutcome::from_central_release(&central_release)
                 } else {
@@ -574,9 +651,13 @@ impl TradeService {
                             intent,
                             send_state: if no_send {
                                 "NOT_STARTED"
+                            } else if order_verified {
+                                "VENUE_ORDER_VERIFIED"
                             } else {
                                 "NOT_EVALUATED"
                             },
+                            venue_order,
+                            venue_readback_reason,
                             central_release,
                             financial_complete,
                             remaining_exposure: "not_evaluated",
@@ -585,6 +666,8 @@ impl TradeService {
                         StatusQuality {
                             execution: if no_send {
                                 "not_started"
+                            } else if order_verified {
+                                "verified"
                             } else {
                                 "not_evaluated"
                             },

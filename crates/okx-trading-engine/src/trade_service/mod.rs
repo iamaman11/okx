@@ -1673,12 +1673,16 @@ impl TradeService {
                 TradeRequest::Execute { instrument, .. }
                     if cash_spot::cash_pair_address(instrument) =>
                 {
-                    tracing::warn!(
-                        stage = "product_admission",
-                        reason_code = "CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED",
-                        ready_for_post = false,
-                    );
-                    Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into())
+                    self.execute(
+                        &r,
+                        request,
+                        governance,
+                        invocation
+                            .filter(|v| v.origin == "agent_request.trade")
+                            .map(|v| v.request_id),
+                    )
+                    .await
+                    .map(TradeResult::from_outcome)
                 }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,

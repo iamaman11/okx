@@ -1087,7 +1087,7 @@ async fn risk_book_contract_cash_native_prepare_reserve_release() {
         .unwrap();
     let after = owner.campaign_summary(campaign()).await.unwrap();
     assert_eq!(after.global_reserved_usdt, before.global_reserved_usdt);
-    assert_eq!(after.entry_reserved_usd, before.entry_reserved_usd);
+    assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
     let intent_id = prepared.intent_id;
     let states = owner
         .submit(move |db| {

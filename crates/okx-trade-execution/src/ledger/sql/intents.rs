@@ -2158,9 +2158,25 @@ impl AccountStore {
         evidence: &str,
         now: i64,
     ) -> StoreResult<()> {
-        let original = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        // Validate the full immutable product plan before applying the
+        // shared state transition. Outcome identity is product-independent.
+        let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        let allowed = match original.state {
+        let (original_state, original_exchange_id, risk_increase, request_hash) = match original {
+            TradeIntentReadback::Contract(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+        };
+        let allowed = match original_state {
             IntentState::Posting | IntentState::Unknown => matches!(
                 state,
                 IntentState::Unknown
@@ -2181,13 +2197,12 @@ impl AccountStore {
                 state,
                 IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
             ),
-            _ => original.state == state,
+            _ => original_state == state,
         };
         if !allowed || evidence.is_empty() {
             return Err(StoreError::Invalid("INVALID_INTENT_TRANSITION"));
         }
-        if original
-            .exchange_order_id
+        if original_exchange_id
             .as_deref()
             .is_some_and(|old| Some(old) != exchange_order_id)
         {
@@ -2218,7 +2233,7 @@ impl AccountStore {
         }
         let risk_state = if state == IntentState::Unknown {
             "UNKNOWN"
-        } else if original.risk_increase
+        } else if risk_increase
             && matches!(state, IntentState::Filled | IntentState::PartiallyFilled)
         {
             "OPEN"
@@ -2240,7 +2255,7 @@ impl AccountStore {
         };
         // A v6 increase with no ORIGINAL AccountStore risk receipt must never
         // acknowledge an order while the campaign budget is unproven.
-        if scope.is_some() && original.risk_increase && risk_rows != 1 {
+        if scope.is_some() && risk_increase && risk_rows != 1 {
             return Err(StoreError::Invalid("UNIFIED_OUTCOME_RISK_RECEIPT_MISSING"));
         }
         if state.terminal() {
@@ -2256,7 +2271,7 @@ impl AccountStore {
                         )
                         .optional()?;
                     if let Some((kind, hash, result)) = previous {
-                        if kind != "TERMINAL" || hash != original.request_hash || result != evidence
+                        if kind != "TERMINAL" || hash != request_hash || result != evidence
                         {
                             return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
                         }
@@ -2267,7 +2282,7 @@ impl AccountStore {
                              VALUES(?1,?2,?3,'TERMINAL',?4,?5,?6)",
                             params![
                                 installation, account, operation,
-                                original.request_hash, evidence, now
+                                request_hash, evidence, now
                             ],
                         )?;
                     }
@@ -2276,7 +2291,7 @@ impl AccountStore {
                     tx.execute(
                         "INSERT INTO operation_receipts VALUES(?1,'TERMINAL',?2,?3,?4)
                          ON CONFLICT(operation_id) DO NOTHING",
-                        params![operation, original.request_hash, evidence, now],
+                        params![operation, request_hash, evidence, now],
                     )?;
                 }
             }
