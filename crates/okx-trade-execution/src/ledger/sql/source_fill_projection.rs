@@ -106,8 +106,26 @@ impl AccountStore {
             if let Some(id) = &fill.intent_id {
                 let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
                 let intent = Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?;
-                let Some(TradeIntentReadback::CashSpot(intent)) = intent else {
-                    return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH"));
+                let intent = match intent {
+                    Some(TradeIntentReadback::CashSpot(intent)) => intent,
+                    Some(TradeIntentReadback::CashSpotSale(sale)) => {
+                        Self::verify_managed_spot_sale_fill_sql(db, scope, &sale, &fill)?;
+                        Self::verify_cash_sale_inventory_sql(
+                            db, scope, &fill.instrument_id, &sale.plan,
+                        )?;
+                        let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
+                        let updates = crate::finance::cash_spot_sale_lot_updates(
+                            &sale.plan.original_intent_id, &fill, &active,
+                        )?;
+                        return Ok(IngestPage {
+                            projected_fill_ids: vec![fill.fill_id.clone()],
+                            fills: vec![fill],
+                            lots: updates,
+                            cursor,
+                            ..Default::default()
+                        });
+                    }
+                    _ => return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH")),
                 };
                 Self::verify_managed_spot_buy_fill_sql(db, scope, &intent, &fill)?;
                 let effect = crate::finance::cash_spot_fill_effect(&fill)?;

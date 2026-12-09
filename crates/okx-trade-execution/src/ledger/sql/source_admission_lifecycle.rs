@@ -131,6 +131,24 @@ impl AccountStore {
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let (state, request_hash) = match product {
             TradeIntentReadback::Contract(intent) => (intent.state, intent.request_hash),
+            TradeIntentReadback::CashSpotSale(intent) => {
+                // A prepared sale has no local reservation yet. Never retire
+                // a possibly sent sale through the no-reserve path.
+                let (installation, account) =
+                    scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                let has_receipt: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM risk_receipts
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)",
+                    params![installation, account, id],
+                    |r| r.get(0),
+                )?;
+                if has_receipt || proven_not_reserved || intent.exchange_order_id.is_some()
+                    || !matches!(intent.state, IntentState::Prepared | IntentState::Rejected)
+                {
+                    return Err(StoreError::Invalid("SPOT_SALE_UNSENT_RESERVE_UNRESOLVED"));
+                }
+                (intent.state, intent.request_hash)
+            }
             TradeIntentReadback::CashSpot(intent) => {
                 let (installation, account) =
                     scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;

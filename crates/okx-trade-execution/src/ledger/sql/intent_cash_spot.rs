@@ -126,6 +126,55 @@ impl NewIntent<CashSpotIntentPlan> {
     }
 }
 
+impl NewIntent<CashSpotSaleIntentPlan> {
+    /// Bind the original purchase, native sale terms and account identity.
+    /// No reservation or permission to post is created by hashing.
+    pub fn cash_sale_plan_hash(&self, installation: &str, account: &str) -> StoreResult<String> {
+        let p = &self.plan;
+        if crate::finance::CashSpotPair::parse(&self.instrument_id).is_none()
+            || installation.is_empty()
+            || account.is_empty()
+            || self.intent_id.is_empty()
+            || self.idempotency_key.is_empty()
+            || self.request_hash.is_empty()
+            || self.client_order_id.is_empty()
+            || self.intent_id == p.original_intent_id
+            || self.risk_increase
+            || self.policy_revision <= 0
+            || p.original_intent_id.is_empty()
+            || p.original_plan_hash.len() != 64
+            || !p.original_plan_hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || p.strategy_definition_version.is_empty()
+            || p.strategy_parameters_digest.is_empty()
+            || p.limit_price <= Decimal::ZERO
+            || p.tick_size <= Decimal::ZERO
+            || p.limit_price.checked_rem(p.tick_size) != Some(Decimal::ZERO)
+            || p.sources.reference_generation.is_empty()
+            || p.sources.fee_generation.is_empty()
+            || self.deadline <= p.sources.observed_at_ms
+            || crate::finance::cash_spot_sell_quantity(&p.input)? != p.quote
+        {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_INVALID"));
+        }
+        verify_cash_reserve_sources(&p.sources, &p.sources, p.sources.observed_at_ms)?;
+        let body = serde_json::to_vec(&(
+            "okx.cash-spot-sale-intent/v1",
+            installation,
+            account,
+            &self.intent_id,
+            &self.idempotency_key,
+            &self.request_hash,
+            &self.client_order_id,
+            &self.instrument_id,
+            self.policy_revision,
+            self.deadline,
+            p,
+        ))
+        .map_err(|_| StoreError::Invalid("SPOT_SALE_PLAN_ENCODING_INVALID"))?;
+        Ok(format!("{:x}", Sha256::digest(body)))
+    }
+}
+
 /// Both the immutable plan and the new observation must retain exact source
 /// generations and causal time ordering.
 fn verify_cash_reserve_sources(
@@ -410,6 +459,176 @@ impl AccountStore {
         Self::cash_spot_plan_sql(tx, scope, &saved)?
             .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
         Ok(inserted)
+    }
+
+    /// Read the exact sale plan from the SAME immutable plan row. The
+    /// normalized columns must agree with the typed body and scoped hash.
+    pub(super) fn cash_spot_sale_plan_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        header: &StoredIntent<()>,
+    ) -> StoreResult<Option<CashSpotSaleIntentPlan>> {
+        let row: Option<(String, String, String, String, String, String, String, String)> = db
+            .query_row(
+                "SELECT cash_plan,side,quantity,limit_price,strategy_instance,
+                        strategy_definition_id,strategy_definition_version,strategy_parameters_digest
+                 FROM intent_plans WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                  AND product='spot' AND operation='close' AND stop_price IS NULL
+                  AND planned_loss_usd='0'",
+                params![scope.0, scope.1, header.intent_id],
+                |r| {
+                    Ok((
+                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                        r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((body, side, quantity, price, strategy, definition, version, digest)) = row else {
+            return Ok(None);
+        };
+        let plan: CashSpotSaleIntentPlan = serde_json::from_str(&body)
+            .map_err(|_| StoreError::Invalid("SPOT_SALE_PLAN_CORRUPT"))?;
+        if side != "sell"
+            || strategy != "manual"
+            || definition != "manual"
+            || version != plan.strategy_definition_version
+            || digest != plan.strategy_parameters_digest
+            || decimal(quantity)? != plan.quote.order_base
+            || decimal(price)? != plan.limit_price
+        {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_COLUMN_MISMATCH"));
+        }
+        let original = NewIntent {
+            plan,
+            intent_id: header.intent_id.clone(),
+            idempotency_key: header.idempotency_key.clone(),
+            request_hash: header.request_hash.clone(),
+            client_order_id: header.client_order_id.clone(),
+            deadline: header.deadline,
+            plan_hash: header.plan_hash.clone(),
+            policy_revision: header.policy_revision,
+            risk_increase: header.risk_increase,
+            instrument_id: header.instrument_id.clone(),
+        };
+        if original.cash_sale_plan_hash(scope.0, scope.1)? != header.plan_hash {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_HASH_MISMATCH"));
+        }
+        Ok(Some(original.plan))
+    }
+
+    pub(crate) fn read_cash_spot_sale_intent_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        key: &str,
+    ) -> StoreResult<Option<StoredIntent<CashSpotSaleIntentPlan>>> {
+        let Some(header) = Self::find_intent_header_sql(db, Some(scope), "idempotency_key", key)?
+        else {
+            return Ok(None);
+        };
+        let plan = Self::cash_spot_sale_plan_sql(db, scope, &header)?
+            .ok_or(StoreError::Invalid("SPOT_SALE_PREPARED_PRODUCT_CONFLICT"))?;
+        Ok(Some(header.with_plan(plan)))
+    }
+
+    /// The original purchase and its remaining net base are verified under
+    /// the original account owner transaction, not inferred from a symbol.
+    pub(crate) fn verify_cash_sale_inventory_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        instrument: &str,
+        plan: &CashSpotSaleIntentPlan,
+    ) -> StoreResult<Decimal> {
+        let original = Self::find_product_intent_sql(
+            db, Some(scope), "intent_id", &plan.original_intent_id,
+        )?;
+        let Some(TradeIntentReadback::CashSpot(original)) = original else {
+            return Err(StoreError::Invalid("SPOT_SALE_ORIGINAL_BUY_REQUIRED"));
+        };
+        if original.instrument_id != instrument
+            || original.plan_hash != plan.original_plan_hash
+            || !original.risk_increase
+            || !matches!(original.state, IntentState::Filled | IntentState::Cancelled)
+        {
+            return Err(StoreError::Invalid("SPOT_SALE_ORIGINAL_BUY_UNPROVEN"));
+        }
+        let pending: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND f.intent_id=?3)",
+            params![scope.0, scope.1, original.intent_id],
+            |r| r.get(0),
+        )?;
+        if pending {
+            return Err(StoreError::Invalid("SPOT_SALE_BUY_PROJECTION_PENDING"));
+        }
+        let lots = Self::active_lots_sql(db, Some(scope), instrument)?;
+        crate::finance::cash_spot_owned_base(instrument, &original.intent_id, &lots)
+    }
+
+    /// PREPARE only. No local receipt, money mutation, or send claim.
+    pub(crate) fn prepare_cash_spot_sale_sql_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        decision: &Decision,
+        intent: &NewIntent<CashSpotSaleIntentPlan>,
+    ) -> StoreResult<bool> {
+        if let Some(saved) = Self::read_cash_spot_sale_intent_sql(
+            tx, scope, &intent.idempotency_key,
+        )? {
+            if saved.request_hash != intent.request_hash {
+                return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
+            }
+            return Ok(false);
+        }
+        if intent.cash_sale_plan_hash(scope.0, scope.1)? != intent.plan_hash {
+            return Err(StoreError::Invalid("SPOT_SALE_PLAN_HASH_MISMATCH"));
+        }
+        let p = &intent.plan;
+        verify_cash_reserve_sources(&p.sources, &p.sources, decision.decision_at)?;
+        let owned = Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
+        if p.input.owned_base != owned || p.quote.upper_base_debit > owned {
+            return Err(StoreError::Invalid("SPOT_SALE_OWNED_BASE_CHANGED"));
+        }
+        let body = serde_json::to_string(p)
+            .map_err(|_| StoreError::Invalid("SPOT_SALE_PLAN_ENCODING_INVALID"))?;
+        Self::prepare_intent_sql(
+            tx,
+            Some(scope),
+            decision,
+            intent,
+            super::intents::PreparePlanFields {
+                quantity: p.quote.order_base,
+                limit_price: p.limit_price,
+                planned_loss_usd: Decimal::ZERO,
+                stop_price: None,
+                side: "sell",
+                strategy_instance: "manual",
+                strategy_definition_id: "manual",
+                strategy_definition_version: &p.strategy_definition_version,
+                strategy_parameters_digest: &p.strategy_parameters_digest,
+            },
+            || {
+                tx.execute(
+                    "INSERT INTO intent_plans(
+                     installation_id,account_key,intent_id,operation,side,quantity,limit_price,
+                     strategy_instance,planned_loss_usd,strategy_definition_id,
+                     strategy_definition_version,strategy_parameters_digest,product,cash_plan)
+                     VALUES(?1,?2,?3,'close','sell',?4,?5,'manual','0','manual',?6,?7,'spot',?8)",
+                    params![
+                        scope.0,
+                        scope.1,
+                        intent.intent_id,
+                        exact(p.quote.order_base),
+                        exact(p.limit_price),
+                        p.strategy_definition_version,
+                        p.strategy_parameters_digest,
+                        body,
+                    ],
+                )?;
+                Ok(())
+            },
+        )
     }
 
     /// Product-specific account check inside the original joint reserve

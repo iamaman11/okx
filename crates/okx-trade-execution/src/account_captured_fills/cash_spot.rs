@@ -166,6 +166,109 @@ impl AccountStore {
         Ok(())
     }
 
+    /// A signed sale must match the one durably posted local close, its
+    /// original purchase, and both immutable cumulative quantity bounds.
+    pub(crate) fn verify_managed_spot_sale_fill_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotSaleIntentPlan>,
+        fill: &Fill,
+    ) -> StoreResult<()> {
+        let p = &intent.plan;
+        let invalid = || StoreError::Invalid("SPOT_SALE_FILL_PLAN_MISMATCH");
+        let pair = crate::finance::CashSpotPair::parse(&intent.instrument_id).ok_or_else(invalid)?;
+        if intent.risk_increase
+            || fill.instrument_id != intent.instrument_id
+            || fill.side != "sell"
+            || fill.price < p.limit_price
+            || fill.qty > p.quote.order_base
+            || !matches!(fill.currency.as_str(), v if v == pair.base || v == pair.quote)
+            || fill.intent_id.as_ref().is_some_and(|id| id != &intent.intent_id)
+            || intent.exchange_order_id.as_ref().is_some_and(|id| id != &fill.exchange_order_id)
+        {
+            return Err(invalid());
+        }
+        let posted: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+             ON r.installation_id=i.installation_id AND r.account_key=i.account_key
+             AND r.intent_id=i.intent_id AND r.plan_hash=i.plan_hash
+             JOIN intents original ON original.installation_id=i.installation_id
+              AND original.account_key=i.account_key AND original.intent_id=?5
+              AND original.plan_hash=?6 AND original.instrument_id=i.instrument_id
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+             AND i.begin_post_at>0 AND i.begin_post_at<=?4
+             AND i.risk_increase=0 AND original.risk_increase=1
+             AND original.state IN('FILLED','CANCELLED')
+             AND r.reservation_key='local:'||i.intent_id
+             AND i.state IN('POSTING','UNKNOWN','ACKNOWLEDGED','PARTIALLY_FILLED','FILLED','CANCELLED')
+             AND r.state IN('POSTED','UNKNOWN','OPEN','TERMINAL_PENDING_CENTRAL','RELEASED'))",
+            params![
+                scope.0, scope.1, intent.intent_id, fill.time,
+                p.original_intent_id, p.original_plan_hash
+            ],
+            |r| r.get(0),
+        )?;
+        if !posted {
+            return Err(StoreError::Invalid("SPOT_SALE_FILL_POST_UNPROVEN"));
+        }
+        let mut query = db.prepare(
+            "SELECT fill_id,qty,price,fee,currency,exchange_order_id,side FROM fills
+             WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+        )?;
+        let mut quantity = Decimal::ZERO;
+        let mut debit = Decimal::ZERO;
+        let mut present = false;
+        let mut add = |row: &Fill| -> StoreResult<()> {
+            let effect = crate::finance::cash_spot_fill_effect(row)?;
+            if row.side != "sell" || row.price < p.limit_price
+                || row.exchange_order_id != fill.exchange_order_id
+                || (row.currency != pair.base && row.currency != pair.quote)
+            {
+                return Err(invalid());
+            }
+            quantity = quantity.checked_add(row.qty).ok_or_else(invalid)?;
+            debit = debit.checked_sub(effect.base_delta).ok_or_else(invalid)?;
+            Ok(())
+        };
+        for row in query.query_map(params![scope.0, scope.1, intent.intent_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })? {
+            let (id, qty, price, fee, currency, order, side) = row?;
+            let saved = Fill {
+                fill_id: id,
+                qty: decimal(qty)?,
+                price: decimal(price)?,
+                fee: decimal(fee)?,
+                currency,
+                exchange_order_id: order,
+                side,
+                ..fill.clone()
+            };
+            if saved.fill_id == fill.fill_id {
+                if saved.qty != fill.qty || saved.price != fill.price || saved.fee != fill.fee
+                    || saved.currency != fill.currency || saved.side != fill.side
+                    || saved.exchange_order_id != fill.exchange_order_id
+                {
+                    return Err(invalid());
+                }
+                present = true;
+            }
+            add(&saved)?;
+        }
+        if !present {
+            add(fill)?;
+        }
+        if quantity > p.quote.order_base || debit > p.quote.upper_base_debit {
+            return Err(StoreError::Invalid("SPOT_SALE_FILL_DEBIT_EXCEEDED"));
+        }
+        Ok(())
+    }
+
     /// Persist the native source receipt using the existing scoped operation
     /// receipt store, in the same savepoint as the raw fill and fee page.
     pub(crate) fn record_spot_fill_sources_sql(
@@ -188,20 +291,23 @@ impl AccountStore {
             let source = CashSpotSourceReceipt::from_captured(row)?;
             // The raw page has been inserted in this same savepoint. Recheck
             // against all rows, including other executions in this page.
-            if let Some(TradeIntentReadback::CashSpot(intent)) =
-                Self::source_product_order_owner_sql(
-                    tx,
-                    scope,
-                    &row.client_order_id,
-                    &row.fill.exchange_order_id,
-                )?
-            {
-                Self::verify_managed_spot_buy_fill_sql(
-                    tx,
-                    (installation, account),
-                    &intent,
-                    &row.fill,
-                )?;
+            match Self::source_product_order_owner_sql(
+                tx,
+                scope,
+                &row.client_order_id,
+                &row.fill.exchange_order_id,
+            )? {
+                Some(TradeIntentReadback::CashSpot(intent)) => {
+                    Self::verify_managed_spot_buy_fill_sql(
+                        tx, (installation, account), &intent, &row.fill,
+                    )?;
+                }
+                Some(TradeIntentReadback::CashSpotSale(intent)) => {
+                    Self::verify_managed_spot_sale_fill_sql(
+                        tx, (installation, account), &intent, &row.fill,
+                    )?;
+                }
+                _ => {}
             }
             let (body, digest) = source.encode()?;
             let key = format!("spot-fill-source:{}", source.fill_id);

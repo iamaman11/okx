@@ -144,8 +144,7 @@ pub fn cash_spot_sale_lot_updates(
     let mut candidates = lots
         .iter()
         .filter(|lot| {
-            lot.intent_id.as_deref() == Some(original_intent)
-                && lot.remaining_qty > Decimal::ZERO
+            lot.intent_id.as_deref() == Some(original_intent) && lot.remaining_qty > Decimal::ZERO
         })
         .collect::<Vec<_>>();
     candidates.sort_by(|a, b| (a.opened_at, &a.lot_id).cmp(&(b.opened_at, &b.lot_id)));
@@ -176,7 +175,8 @@ pub fn cash_spot_sale_lot_updates(
 /// All quantities are base units. The requested amount is a ceiling on
 /// the TOTAL asset debit, including a possible fee in base. Peer debits
 /// refer to other outstanding local sales, not already debited balances.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashSpotSellInput {
     pub requested_base_debit: Decimal,
     pub owned_base: Decimal,
@@ -189,7 +189,8 @@ pub struct CashSpotSellInput {
     pub fee_in_base: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CashSpotSellQuote {
     pub order_base: Decimal,
     pub upper_base_fee: Decimal,

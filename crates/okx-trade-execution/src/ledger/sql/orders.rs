@@ -108,6 +108,11 @@ impl AccountStore {
                 i.plan.purchase.estimate().gross_base,
                 Some((i.state, i.exchange_order_id)),
             ),
+            TradeIntentReadback::CashSpotSale(i) => (
+                i.client_order_id,
+                i.plan.quote.order_base,
+                Some((i.state, i.exchange_order_id)),
+            ),
         };
         if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));

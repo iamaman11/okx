@@ -132,6 +132,10 @@ impl AccountStore {
                         intent_id: intent.intent_id,
                         deadline: intent.deadline,
                     },
+                    TradeIntentReadback::CashSpotSale(intent) => RecoveryCandidate {
+                        intent_id: intent.intent_id,
+                        deadline: intent.deadline,
+                    },
                 })
             })
             .collect()
@@ -259,6 +263,9 @@ impl AccountStore {
                     if unresolved {
                         contract_pending.push(id);
                     }
+                }
+                TradeIntentReadback::CashSpotSale(_) => {
+                    return Err(StoreError::Invalid("COHORT_SPOT_SALE_EXPOSURE_UNPROVEN"));
                 }
                 TradeIntentReadback::CashSpot(intent) => {
                     let reservation = Self::reservation_receipt_sql(

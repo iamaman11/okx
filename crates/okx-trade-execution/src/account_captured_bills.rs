@@ -1636,6 +1636,31 @@ impl AccountStore {
                 Self::source_product_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
             let (owner, cash_owner) = match product {
                 Some(TradeIntentReadback::Contract(intent)) => (Some(*intent), None),
+                Some(TradeIntentReadback::CashSpotSale(intent)) => {
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    if intent.instrument_id != b.instrument_id
+                        || b.order_id.is_empty()
+                        || b.order_id == "0"
+                        || b.bill_type != "2"
+                        || b.pnl.is_some_and(|pnl| pnl != Decimal::ZERO)
+                    {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_IDENTITY_INVALID"));
+                    }
+                    let posted: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+                         USING(installation_id,account_key,intent_id)
+                         WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+                         AND i.begin_post_at>0 AND i.begin_post_at<=?4
+                         AND r.plan_hash=i.plan_hash AND r.reservation_key='local:'||i.intent_id)",
+                        params![installation, account, intent.intent_id, time],
+                        |r| r.get(0),
+                    )?;
+                    if !posted {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_POST_UNPROVEN"));
+                    }
+                    (None, Some("manual".into()))
+                }
                 Some(TradeIntentReadback::CashSpot(intent)) => {
                     let (installation, account) =
                         scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;

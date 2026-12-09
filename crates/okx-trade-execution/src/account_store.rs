@@ -415,6 +415,23 @@ pub struct CashSpotIntentPlan {
     pub sources: CashSpotPlanSources,
 }
 
+/// An immutable reduction of one original cash purchase. Both the fixed
+/// order and its maximum base debit are recomputed from the stored inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotSaleIntentPlan {
+    pub original_intent_id: String,
+    pub original_plan_hash: String,
+    pub order_type: crate::risk::CashSpotOrderType,
+    pub limit_price: Decimal,
+    pub tick_size: Decimal,
+    pub input: crate::finance::CashSpotSellInput,
+    pub quote: crate::finance::CashSpotSellQuote,
+    pub strategy_definition_version: String,
+    pub strategy_parameters_digest: String,
+    pub sources: CashSpotPlanSources,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProtectionReceipt {
     pub intent_id: String,

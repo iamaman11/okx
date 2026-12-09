@@ -286,6 +286,9 @@ impl AccountStore {
                     None,
                 )
             }
+            TradeIntentReadback::CashSpotSale(_) => {
+                return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+            }
             TradeIntentReadback::CashSpot(intent) => (
                 intent.state,
                 intent.risk_increase,
@@ -577,6 +580,9 @@ impl AccountStore {
         let (state, plan_hash, planned_quantity, cash) = match product {
             TradeIntentReadback::Contract(intent) => {
                 (intent.state, intent.plan_hash, intent.plan.quantity, None)
+            }
+            TradeIntentReadback::CashSpotSale(_) => {
+                return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
             }
             TradeIntentReadback::CashSpot(intent) => (
                 intent.state,

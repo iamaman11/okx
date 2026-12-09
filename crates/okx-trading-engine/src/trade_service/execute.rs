@@ -1012,6 +1012,9 @@ impl TradeService {
                 okx_trade_execution::TradeIntentReadback::CashSpot(i) => {
                     (i.intent_id, i.request_hash)
                 }
+                okx_trade_execution::TradeIntentReadback::CashSpotSale(i) => {
+                    (i.intent_id, i.request_hash)
+                }
             };
             if !existing_request_hash_matches(&request_hash, &body_hash, &historical_raw_hash) {
                 return Err("IDEMPOTENCY_CONFLICT".into());

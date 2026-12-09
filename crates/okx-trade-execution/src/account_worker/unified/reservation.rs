@@ -19,6 +19,9 @@ pub(crate) fn native_reservation_receipt_sql(
     let (plan_hash, policy_revision) = match intent {
         crate::TradeIntentReadback::Contract(intent) => (intent.plan_hash, intent.policy_revision),
         crate::TradeIntentReadback::CashSpot(intent) => (intent.plan_hash, intent.policy_revision),
+        crate::TradeIntentReadback::CashSpotSale(_) => {
+            return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+        }
     };
     if plan_hash != input.plan_sha256 || policy_revision as u64 != input.policy_revision {
         return Err(StoreError::Invalid(

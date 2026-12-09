@@ -16,7 +16,7 @@ impl AccountStore {
     ) -> StoreResult<Option<StoredIntent>> {
         match Self::source_product_order_owner_sql(db, scope, client, venue)? {
             Some(TradeIntentReadback::Contract(intent)) => Ok(Some(*intent)),
-            Some(TradeIntentReadback::CashSpot(_)) => {
+            Some(TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)) => {
                 Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"))
             }
             None => Ok(None),
@@ -72,6 +72,11 @@ fn order_identity(intent: &TradeIntentReadback) -> (&str, &str, Option<&str>) {
             i.exchange_order_id.as_deref(),
         ),
         TradeIntentReadback::CashSpot(i) => (
+            &i.intent_id,
+            &i.client_order_id,
+            i.exchange_order_id.as_deref(),
+        ),
+        TradeIntentReadback::CashSpotSale(i) => (
             &i.intent_id,
             &i.client_order_id,
             i.exchange_order_id.as_deref(),

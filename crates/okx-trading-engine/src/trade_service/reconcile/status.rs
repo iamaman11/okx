@@ -827,6 +827,9 @@ impl TradeService {
             okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
                 return self.status_cash_spot(r, intent).await;
             }
+            okx_trade_execution::TradeIntentReadback::CashSpotSale(_) => {
+                return Err("SPOT_SALE_STATUS_NOT_IMPLEMENTED".into());
+            }
         };
         // Historical fee/notional is a recorded fact, not an authorized entry.
         let entry_costs = if i.risk_increase

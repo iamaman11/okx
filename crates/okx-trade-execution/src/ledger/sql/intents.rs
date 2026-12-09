@@ -1564,7 +1564,7 @@ impl AccountStore {
     ) -> StoreResult<Option<StoredIntent>> {
         match Self::find_product_intent_sql(db, scope, column, key)? {
             Some(TradeIntentReadback::Contract(intent)) => Ok(Some(*intent)),
-            Some(TradeIntentReadback::CashSpot(_)) => {
+            Some(TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)) => {
                 Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"))
             }
             None => Ok(None),
@@ -1585,9 +1585,13 @@ impl AccountStore {
         let intent = match Self::plan_sql(db, scope, &header.intent_id) {
             Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED")) => {
                 let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                let plan = Self::cash_spot_plan_sql(db, scope, &header)?
-                    .ok_or(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"))?;
-                TradeIntentReadback::CashSpot(Box::new(header.with_plan(plan)))
+                if let Some(plan) = Self::cash_spot_sale_plan_sql(db, scope, &header)? {
+                    TradeIntentReadback::CashSpotSale(Box::new(header.with_plan(plan)))
+                } else {
+                    let plan = Self::cash_spot_plan_sql(db, scope, &header)?
+                        .ok_or(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"))?;
+                    TradeIntentReadback::CashSpot(Box::new(header.with_plan(plan)))
+                }
             }
             result => TradeIntentReadback::Contract(Box::new(header.with_plan(result?))),
         };
@@ -2170,6 +2174,12 @@ impl AccountStore {
                 intent.request_hash,
             ),
             TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(intent) => (
                 intent.state,
                 intent.exchange_order_id,
                 intent.risk_increase,

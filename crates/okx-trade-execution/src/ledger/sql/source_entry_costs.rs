@@ -40,6 +40,9 @@ impl AccountStore {
             Some(scope) => {
                 match Self::find_product_intent_sql(db, Some(scope), "intent_id", intent_id)? {
                     Some(TradeIntentReadback::CashSpot(intent)) => Some(intent),
+                    Some(TradeIntentReadback::CashSpotSale(_)) => {
+                        return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+                    }
                     _ => None,
                 }
             }
@@ -589,6 +592,9 @@ impl AccountStore {
             {
                 TradeIntentReadback::Contract(intent) => (intent.instrument_id, false),
                 TradeIntentReadback::CashSpot(intent) => (intent.instrument_id, true),
+                TradeIntentReadback::CashSpotSale(_) => {
+                    return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+                }
             };
         if !Self::finance_proof_sealed_sql(db, scope)? {
             return Err(StoreError::Invalid("ENTRY_FINANCE_PROVENANCE_UNSEALED"));

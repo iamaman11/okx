@@ -467,6 +467,20 @@ impl AccountStore {
                     }
                     (Some(intent.intent_id), Some(intent.plan.strategy_instance))
                 }
+                Some(TradeIntentReadback::CashSpotSale(intent)) => {
+                    if input.partition != "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_sale_fill_sql(
+                        db,
+                        (installation, account),
+                        &intent,
+                        fill,
+                    )?;
+                    (Some(intent.intent_id), Some("manual".into()))
+                }
                 Some(TradeIntentReadback::CashSpot(intent)) => {
                     if input.partition != "SPOT" {
                         return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));

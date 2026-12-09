@@ -34,6 +34,9 @@ impl TradeService {
             okx_trade_execution::TradeIntentReadback::CashSpot(i) => {
                 (i.intent_id, i.instrument_id, i.client_order_id, i.state)
             }
+            okx_trade_execution::TradeIntentReadback::CashSpotSale(i) => {
+                (i.intent_id, i.instrument_id, i.client_order_id, i.state)
+            }
         };
         let hash = digest(&(r.configuration.account_key.wire(), request))?;
         let op = key.to_owned();

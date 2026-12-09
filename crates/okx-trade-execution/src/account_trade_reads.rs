@@ -16,6 +16,7 @@ pub enum TradeIntentLookup {
 pub enum TradeIntentReadback {
     Contract(Box<StoredIntent>),
     CashSpot(Box<StoredIntent<CashSpotIntentPlan>>),
+    CashSpotSale(Box<StoredIntent<CashSpotSaleIntentPlan>>),
 }
 
 fn lookup_with<T>(

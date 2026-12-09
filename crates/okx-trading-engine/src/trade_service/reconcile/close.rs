@@ -47,6 +47,9 @@ impl TradeService {
                 okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
                     (intent.intent_id, intent.request_hash)
                 }
+                okx_trade_execution::TradeIntentReadback::CashSpotSale(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
             };
             if request_hash != bound_hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
@@ -70,14 +73,14 @@ impl TradeService {
             .ok_or("INTENT_NOT_FOUND")?;
         let original = match original {
             okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
+            okx_trade_execution::TradeIntentReadback::CashSpotSale(_) => {
+                return Err("SPOT_CLOSE_ORIGINAL_BUY_REQUIRED".into());
+            }
             okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
                 if activation.is_some() {
                     return Err("SPOT_MANUAL_CLOSE_REQUIRED".into());
                 }
-                if !matches!(
-                    intent.state,
-                    IntentState::Filled | IntentState::Cancelled
-                ) {
+                if !matches!(intent.state, IntentState::Filled | IntentState::Cancelled) {
                     return Err("SPOT_CLOSE_ENTRY_NOT_TERMINAL".into());
                 }
                 let lots = r
