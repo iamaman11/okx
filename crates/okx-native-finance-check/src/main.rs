@@ -630,7 +630,7 @@ mod timing_tests {
         assert!(!actual[0].names.contains(opening));
         assert!(actual[1].names.contains(opening));
         assert_eq!(actual[0].names.len(), 46);
-        assert_eq!(actual[1].names.len(), 20);
+        assert_eq!(actual[1].names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
         // No other package may silently acquire a relaxed schedule.
         for package in [
             "okx-trade-execution",
