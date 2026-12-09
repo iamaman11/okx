@@ -967,20 +967,22 @@ impl AccountStore {
                 },
             )
             .optional()?;
-        row.map(|(entry_id, amount, currency, instance_id, source_ref, time, reverses_entry_id)| {
-            Ok(FinanceEntry {
-                entry_id,
-                economic_event_key: entry.economic_event_key.clone(),
-                component: component.into(),
-                allocation_leg: entry.allocation_leg.clone(),
-                amount: decimal(amount)?,
-                currency,
-                instance_id,
-                source_ref,
-                time,
-                reverses_entry_id,
-            })
-        })
+        row.map(
+            |(entry_id, amount, currency, instance_id, source_ref, time, reverses_entry_id)| {
+                Ok(FinanceEntry {
+                    entry_id,
+                    economic_event_key: entry.economic_event_key.clone(),
+                    component: component.into(),
+                    allocation_leg: entry.allocation_leg.clone(),
+                    amount: decimal(amount)?,
+                    currency,
+                    instance_id,
+                    source_ref,
+                    time,
+                    reverses_entry_id,
+                })
+            },
+        )
         .transpose()
     }
 
@@ -995,7 +997,10 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let invalid = || StoreError::Invalid("FUTURES_STRATEGY_JOURNAL_CONFLICT");
         let key = |entry: &FinanceEntry| {
-            (entry.economic_event_key.clone(), entry.allocation_leg.clone())
+            (
+                entry.economic_event_key.clone(),
+                entry.allocation_leg.clone(),
+            )
         };
         let expected = entries
             .iter()
@@ -1038,12 +1043,10 @@ impl AccountStore {
                     let original = UsdConversionEvidence {
                         observed_at: at.parse().map_err(|_| invalid())?,
                         source_digest: digest.into(),
-                        usd_per_currency: std::collections::BTreeMap::from([
-                            (
-                                "USDT".into(),
-                                Decimal::from_str_exact(rate).map_err(|_| invalid())?,
-                            ),
-                        ]),
+                        usd_per_currency: std::collections::BTreeMap::from([(
+                            "USDT".into(),
+                            Decimal::from_str_exact(rate).map_err(|_| invalid())?,
+                        )]),
                     };
                     if crate::finance::futures_strategy_loss_candidate(entry, &original)?
                         != Some(loss)
