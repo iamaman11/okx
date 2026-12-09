@@ -960,13 +960,14 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::unsent_release_receipt_sql(&tx, Some(scope.0), scope.1, "cash-intent")
                 .unwrap()
                 .unwrap();
-        let sequence: u64 = tx
+        let sequence: i64 = tx
             .query_row(
                 "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
+        let sequence = u64::try_from(sequence).unwrap();
         use sha2::{Digest, Sha256};
         let record_digest = format!(
             "{:x}",
