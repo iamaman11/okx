@@ -601,7 +601,7 @@ async fn capture_fills(
             return Err(StoreError::Invalid("FILL_FEE_CURRENCY_UNAVAILABLE").into());
         }
         let futures_source =
-            (partition == "FUTURES").then(|| okx_trade_execution::FuturesFillSource {
+            (partition == "FUTURES").then_some(okx_trade_execution::FuturesFillSource {
                 reported_fill_pnl: r.fill_pnl,
                 reported_fill_time_ms: r.fill_time_ms,
                 reported_timestamp_ms: r.timestamp_ms,
