@@ -276,13 +276,10 @@ fn apply_original_unified_finance_inner(
             )?;
             if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
                 AccountStore::record_futures_bill_sources_sql(tx, installation, &account, &input)?;
-                if futures_fee_links
-                    .iter()
-                    .any(|link| {
-                        !crate::finance::LinearUsdtContract::parse(&link.instrument_id)
-                            .is_some_and(crate::finance::LinearUsdtContract::is_dated)
-                    })
-                {
+                if futures_fee_links.iter().any(|link| {
+                    !crate::finance::LinearUsdtContract::parse(&link.instrument_id)
+                        .is_some_and(crate::finance::LinearUsdtContract::is_dated)
+                }) {
                     return Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"));
                 }
                 AccountStore::record_entry_fee_links_sql(

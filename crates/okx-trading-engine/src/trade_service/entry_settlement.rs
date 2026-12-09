@@ -172,16 +172,15 @@ async fn settle_inner(
         .central_receipt(sql_deadline(), id)
         .await
         .map_err(store_failure)?;
-    let partition =
-        okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-            .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition)
-            .ok_or_else(|| {
-                failure(
-                    Stage::SourceCoverage,
-                    Kind::Failed,
-                    "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
-                )
-            })?;
+    let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+        .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition)
+        .ok_or_else(|| {
+            failure(
+                Stage::SourceCoverage,
+                Kind::Failed,
+                "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
+            )
+        })?;
     let fill_cursor = store
         .cursor(sql_deadline(), "fills".into(), partition.into())
         .await
