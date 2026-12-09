@@ -30,7 +30,12 @@ impl AccountStore {
         let query = format!(
             "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
              USING(installation_id,account_key,fill_id)
-             WHERE p.installation_id=?1 AND p.account_key=?2 AND {FUTURES_PREDICATE})"
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND {FUTURES_PREDICATE})
+             OR EXISTS(SELECT 1 FROM position_lots l JOIN futures_bill_sources s
+             USING(installation_id,account_key,instrument_id)
+             JOIN bills b USING(installation_id,account_key,bill_id)
+             WHERE l.installation_id=?1 AND l.account_key=?2 AND l.remaining_qty<>'0'
+             AND b.kind IN ('34:355','3:112','3:113'))"
         );
         Ok(db.query_row(&query, params![installation, account], |row| row.get(0))?)
     }

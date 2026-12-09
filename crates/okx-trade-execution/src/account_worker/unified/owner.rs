@@ -383,6 +383,26 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Same financial owner, projecting original paired opening fills.
+    pub async fn reconcile_futures_openings(
+        &self,
+        account: String,
+        evidence: crate::StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        match self
+            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesOpenings {
+                account,
+                evidence,
+            })
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
+                Ok(projected_fills)
+            }
+            _ => Err(StoreError::Invalid("FUTURES_POSITION_RECEIPT_UNEXPECTED")),
+        }
+    }
+
     /// Trusted native collector operation: atomically finalize a covered
     /// delivered contract. Recomputes all allocations from original sources;
     /// does not accept a caller-built financial batch or authorize trading.
@@ -404,7 +424,7 @@ impl UnifiedFinanceHandle {
             })
             .await?
         {
-            UnifiedFinanceWriteReceipt::FuturesDeliveryReconciled { projected_fills } => {
+            UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
                 Ok(projected_fills)
             }
             _ => Err(StoreError::Invalid("FUTURES_DELIVERY_RECEIPT_UNEXPECTED")),

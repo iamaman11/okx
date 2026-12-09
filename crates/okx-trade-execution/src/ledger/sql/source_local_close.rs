@@ -167,10 +167,7 @@ impl AccountStore {
                 .filter(|at| *at > 0 && *at <= venue_updated_at)
                 .ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
             Some((
-                super::super::captured_fills::futures_history_frontier(
-                    &state,
-                    venue_updated_at,
-                )?,
+                super::super::captured_fills::futures_history_frontier(&state, venue_updated_at)?,
                 posted,
             ))
         } else {

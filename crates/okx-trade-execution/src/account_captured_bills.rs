@@ -481,10 +481,13 @@ impl AccountStore {
                  WHERE s.installation_id=?1 AND s.account_key=?2
                  AND b.kind IN ('3:112','3:113')
                  AND (s.instrument_id GLOB 'BTC-USDT-*' OR s.instrument_id GLOB 'ETH-USDT-*')
-                 AND EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+                 AND (EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
                      USING(installation_id,account_key,fill_id)
                      WHERE p.installation_id=s.installation_id AND p.account_key=s.account_key
                      AND f.instrument_id=s.instrument_id)
+                     OR EXISTS(SELECT 1 FROM position_lots l
+                     WHERE l.installation_id=s.installation_id AND l.account_key=s.account_key
+                     AND l.instrument_id=s.instrument_id AND l.remaining_qty<>'0'))
                  ORDER BY b.time,b.bill_id LIMIT 1",
                 params![installation, account],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -586,30 +589,7 @@ impl AccountStore {
             .as_ref()
             .ok_or(StoreError::Invalid("FUTURES_HISTORY_COVERAGE_UNPROVEN"))?
             .generation;
-        let snapshot_matches: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM source_cursors c JOIN nav_points n
-             USING(installation_id,account_key)
-             WHERE c.installation_id=?1 AND c.account_key=?2
-             AND c.source='account_snapshot' AND c.stream_partition='account'
-             AND c.generation=?3 AND c.watermark=?4 AND c.cursor='' AND c.coverage_gaps=''
-             AND n.scope_id='account' AND n.currency='USD' AND n.coverage='COMPLETE'
-             AND n.time=?4 AND n.mark_source=?5)
-             AND NOT EXISTS(SELECT 1 FROM source_cursors c
-             WHERE c.installation_id=?1 AND c.account_key=?2
-             AND c.source='account_snapshot' AND c.stream_partition='account'
-             AND c.watermark>?4)",
-            params![
-                installation,
-                account,
-                generation,
-                evidence.as_of,
-                evidence.account_nav_source
-            ],
-            |row| row.get(0),
-        )?;
-        if !snapshot_matches {
-            return Err(StoreError::Invalid("FUTURES_TERMINAL_SNAPSHOT_UNPROVEN"));
-        }
+        Self::verify_futures_position_snapshot_sql(tx, scope, generation, evidence)?;
         // One-sided terminal support: every captured fill of the instrument
         // must be present in the replay. A later or opposite-side execution
         // cannot be silently acknowledged or overwritten.
@@ -646,7 +626,102 @@ impl AccountStore {
         }
         // Reject prior generic lot mutations, unexpected ACKs, or a partial
         // write. Exact replay of the already committed terminal state is OK.
-        let existing_lots = tx
+        let existing_lots = Self::futures_stored_lots_sql(tx, scope, instrument)?;
+        let pending: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?3",
+            params![installation, account, instrument],
+            |row| row.get(0),
+        )?;
+        let entries = batch
+            .strategy_entries
+            .iter()
+            .cloned()
+            .chain(batch.strategy_loss_candidates(&evidence.conversion)?)
+            .collect::<Vec<_>>();
+        let replay = !existing_lots.is_empty()
+            && existing_lots == batch.projected_lots
+            && pending == 0;
+        if !replay {
+            // Active openings may already have been projected. Prove the
+            // complete acknowledged prefix from original native receipts.
+            let prefix = Self::verified_futures_opening_prefix_sql(tx, scope, instrument)?;
+            if existing_lots != prefix
+                || usize::try_from(pending).ok() != fills.len().checked_sub(prefix.len())
+            {
+                return Err(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"));
+            }
+        }
+        // Existing strategy rows must all match the prepared set exactly;
+        // otherwise an earlier partial or foreign write cannot be repaired
+        // by overwriting an immutable entry. The normal writer also checks
+        // the canonical identity, amount, source and posting time.
+        for entry in &entries {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM finance_entries
+                 WHERE installation_id=?1 AND account_key=?2
+                 AND economic_event_key=?3 AND component=?4 AND allocation_leg=?5)",
+                params![
+                    installation,
+                    account,
+                    entry.economic_event_key,
+                    entry.component,
+                    entry.allocation_leg
+                ],
+                |row| row.get(0),
+            )?;
+            if exists != replay {
+                return Err(StoreError::Invalid("FUTURES_TERMINAL_JOURNAL_CONFLICT"));
+            }
+        }
+        let before = Self::finance_rowid_sql(tx, Some(scope))?;
+        Self::record_reconciled_futures_strategy_entries_sql(tx, scope, &entries)?;
+        Self::record_position_lots_sql(tx, Some(scope), &batch.projected_lots)?;
+        Self::acknowledge_projected_fills_sql(tx, Some(scope), &batch.projected_fill_ids)?;
+        Self::advance_finance_provenance_sql(tx, Some(scope), before)?;
+        usize::try_from(pending).map_err(|_| StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"))
+    }
+
+    fn verify_futures_position_snapshot_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        generation: i64,
+        evidence: &StrategyValuationEvidence,
+    ) -> StoreResult<()> {
+        let snapshot_matches: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM source_cursors c JOIN nav_points n
+             USING(installation_id,account_key)
+             WHERE c.installation_id=?1 AND c.account_key=?2
+             AND c.source='account_snapshot' AND c.stream_partition='account'
+             AND c.generation=?3 AND c.watermark=?4 AND c.cursor='' AND c.coverage_gaps=''
+             AND n.scope_id='account' AND n.currency='USD' AND n.coverage='COMPLETE'
+             AND n.time=?4 AND n.mark_source=?5)
+             AND NOT EXISTS(SELECT 1 FROM source_cursors c
+             WHERE c.installation_id=?1 AND c.account_key=?2
+             AND c.source='account_snapshot' AND c.stream_partition='account'
+             AND c.watermark>?4)",
+            params![
+                installation,
+                account,
+                generation,
+                evidence.as_of,
+                evidence.account_nav_source
+            ],
+            |row| row.get(0),
+        )?;
+        if !snapshot_matches {
+            return Err(StoreError::Invalid("FUTURES_POSITION_SNAPSHOT_UNPROVEN"));
+        }
+        Ok(())
+    }
+
+    fn futures_stored_lots_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        instrument: &str,
+    ) -> StoreResult<Vec<StoredLot>> {
+        db
             .prepare(
                 "SELECT lot_id,instance_id,intent_id,fill_id,instrument_id,side,
                         remaining_qty,cost,opened_at
@@ -678,54 +753,211 @@ impl AccountStore {
                     .ok_or(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"))?;
                 Ok(lot)
             })
-            .collect::<StoreResult<Vec<_>>>()?;
-        let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM fill_projection_pending p JOIN fills f
-             USING(installation_id,account_key,fill_id)
-             WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?3",
-            params![installation, account, instrument],
-            |row| row.get(0),
+            .collect::<StoreResult<Vec<_>>>()
+    }
+
+    // The opening prefix is derived from the existing projection ACKs, not
+    // from a mutable balance or an externally supplied anchor.
+    fn verified_futures_opening_prefix_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        instrument: &str,
+    ) -> StoreResult<Vec<StoredLot>> {
+        let ids = db
+            .prepare(
+                "SELECT f.fill_id FROM fills f WHERE f.installation_id=?1 AND f.account_key=?2
+                 AND f.instrument_id=?3 AND NOT EXISTS(SELECT 1 FROM fill_projection_pending p
+                 WHERE p.installation_id=f.installation_id AND p.account_key=f.account_key
+                 AND p.fill_id=f.fill_id) ORDER BY f.fill_id",
+            )?
+            .query_map(params![scope.0, scope.1, instrument], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.iter()
+            .map(|id| Self::verified_futures_opening_lot_sql(db, scope, id))
+            .collect()
+    }
+
+    fn verified_futures_opening_lot_sql(
+        db: &Connection,
+        (installation, account): (&str, &str),
+        id: &str,
+    ) -> StoreResult<StoredLot> {
+        use crate::finance::{FuturesHistoricalEffect, FuturesPositionSide};
+        let bound = Self::bind_futures_history_fill_sql(db, installation, account, id)?;
+        if bound.effect != FuturesHistoricalEffect::Open {
+            return Err(StoreError::Invalid(
+                "FUTURES_ACTIVE_REDUCTION_REQUIRES_RECONCILIATION",
+            ));
+        }
+        let (intent, fee, reported, posted): (String, String, String, i64) = db.query_row(
+            "SELECT f.intent_id,f.fee,s.reported_fee,b.time FROM fills f
+             JOIN futures_fill_sources v USING(installation_id,account_key,fill_id)
+             JOIN futures_bill_sources s ON s.installation_id=v.installation_id
+             AND s.account_key=v.account_key AND s.bill_id=v.bill_id
+             JOIN bills b ON b.installation_id=s.installation_id
+             AND b.account_key=s.account_key AND b.bill_id=s.bill_id
+             WHERE f.installation_id=?1 AND f.account_key=?2 AND f.fill_id=?3",
+            params![installation, account, id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let entries = batch
-            .strategy_entries
-            .iter()
-            .cloned()
-            .chain(batch.strategy_loss_candidates(&evidence.conversion)?)
-            .collect::<Vec<_>>();
-        let replay = !existing_lots.is_empty();
-        if (replay && (existing_lots != batch.projected_lots || pending != 0))
-            || (!replay && pending != i64::try_from(fills.len()).unwrap_or(i64::MAX))
-        {
-            return Err(StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"));
+        let fee = decimal(fee)?;
+        if posted < bound.at_ms || exact_optional_decimal(&reported)? != Some(fee) {
+            return Err(StoreError::Invalid("FUTURES_ACTIVE_FEE_CONFLICT"));
         }
-        // Existing strategy rows must all match the prepared set exactly;
-        // otherwise an earlier partial or foreign write cannot be repaired
-        // by overwriting an immutable entry. The normal writer also checks
-        // the canonical identity, amount, source and posting time.
-        for entry in &entries {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM finance_entries
-                 WHERE installation_id=?1 AND account_key=?2
-                 AND economic_event_key=?3 AND component=?4 AND allocation_leg=?5)",
-                params![
-                    installation,
-                    account,
-                    entry.economic_event_key,
-                    entry.component,
-                    entry.allocation_leg
-                ],
-                |row| row.get(0),
-            )?;
-            if exists != replay {
-                return Err(StoreError::Invalid("FUTURES_TERMINAL_JOURNAL_CONFLICT"));
+        let key = format!("bill:{}", bound.bill_id);
+        let rows = db
+            .prepare(
+                "SELECT amount,currency,instance_id,allocation_leg,reverses_entry_id,
+                 EXISTS(SELECT 1 FROM finance_entries r WHERE r.installation_id=e.installation_id
+                 AND r.account_key=e.account_key AND r.reverses_entry_id=e.entry_id)
+                 FROM finance_entries e WHERE installation_id=?1 AND account_key=?2
+                 AND economic_event_key=?3 AND component='FEE'",
+            )?
+            .query_map(params![installation, account, key], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if fee == Decimal::ZERO {
+            if !rows.is_empty() {
+                return Err(StoreError::Invalid("FUTURES_ACTIVE_FEE_CONFLICT"));
             }
+        } else if rows.len() != 1
+            || decimal(rows[0].0.clone())? != fee
+            || rows[0].1 != "USDT"
+            || rows[0].2.as_deref() != Some(bound.instance_id.as_str())
+            || rows[0].3 != "account"
+            || rows[0].4.is_some()
+            || rows[0].5
+        {
+            return Err(StoreError::Invalid("FUTURES_ACTIVE_FEE_CONFLICT"));
         }
-        let before = Self::finance_rowid_sql(tx, Some(scope))?;
-        Self::record_reconciled_futures_strategy_entries_sql(tx, scope, &entries)?;
-        Self::record_position_lots_sql(tx, Some(scope), &batch.projected_lots)?;
-        Self::acknowledge_projected_fills_sql(tx, Some(scope), &batch.projected_fill_ids)?;
-        Self::advance_finance_provenance_sql(tx, Some(scope), before)?;
-        Ok(if replay { 0 } else { fills.len() })
+        Self::verify_futures_cash_sql(db, installation, account, &bound.bill_id, Decimal::ZERO)?;
+        Ok(StoredLot {
+            lot_id: format!("lot:{id}"),
+            instance_id: Some(bound.instance_id),
+            intent_id: Some(intent),
+            fill_id: Some(id.into()),
+            instrument_id: bound.instrument_id,
+            side: match bound.side {
+                FuturesPositionSide::Long => "long".into(),
+                FuturesPositionSide::Short => "short".into(),
+            },
+            remaining_qty: bound.contracts,
+            cost: bound.price,
+            opened_at: bound.at_ms,
+        })
+    }
+
+    /// Before the first lifecycle reset, project owned openings into the same
+    /// lot journal. Reductions and daily resets remain fail-closed until
+    /// their incremental strategy attribution is implemented.
+    pub(crate) fn reconcile_futures_openings_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        evidence: &StrategyValuationEvidence,
+    ) -> StoreResult<usize> {
+        use crate::finance::{FuturesPositionSide, replay_linear_futures_basis};
+        let (installation, account) = scope;
+        let state = Self::source_capture_state_sql(tx, Some(scope))?;
+        let invalid = || StoreError::Invalid("FUTURES_ACTIVE_POSITION_UNPROVEN");
+        if evidence.account_key != account
+            || evidence.as_of != evidence.conversion.observed_at
+            || evidence.account_nav_source.is_empty()
+            || evidence.conversion.source_digest.is_empty()
+            || evidence.venue_positions.len() > 256
+        {
+            return Err(invalid());
+        }
+        super::captured_fills::futures_history_frontier(&state, evidence.as_of)?;
+        let generation = state.cursors.futures.as_ref().ok_or_else(invalid)?.generation;
+        Self::verify_futures_position_snapshot_sql(tx, scope, generation, evidence)?;
+        if !Self::finance_proof_sealed_sql(tx, Some(scope))? {
+            return Err(invalid());
+        }
+        let instruments = tx
+            .prepare(
+                "SELECT DISTINCT f.instrument_id FROM fill_projection_pending p JOIN fills f
+                 USING(installation_id,account_key,fill_id)
+                 WHERE p.installation_id=?1 AND p.account_key=?2
+                 AND (f.instrument_id GLOB '*-[0-9][0-9][0-9][0-9][0-9][0-9]'
+                 OR EXISTS(SELECT 1 FROM futures_fill_sources s WHERE s.installation_id=f.installation_id
+                 AND s.account_key=f.account_key AND s.fill_id=f.fill_id))
+                 ORDER BY f.instrument_id LIMIT 257",
+            )?
+            .query_map(params![installation, account], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if instruments.is_empty() || instruments.len() > 256 {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+        }
+        let mut count = 0;
+        for instrument in instruments {
+            let mut observed = evidence
+                .venue_positions
+                .iter()
+                .filter(|p| p.instrument_id == instrument);
+            let position = observed.next().ok_or_else(invalid)?;
+            if observed.next().is_some()
+                || position.signed_contracts == Decimal::ZERO
+                || position.mark_price <= Decimal::ZERO
+            {
+                return Err(invalid());
+            }
+            let side = if position.signed_contracts > Decimal::ZERO {
+                FuturesPositionSide::Long
+            } else {
+                FuturesPositionSide::Short
+            };
+            let history = Self::futures_basis_history_window_sql(
+                tx,
+                scope,
+                &instrument,
+                side,
+                evidence.as_of,
+                None,
+            )?;
+            let replay = replay_linear_futures_basis(&history)?;
+            let ids = tx
+                .prepare(
+                    "SELECT fill_id FROM fills WHERE installation_id=?1 AND account_key=?2
+                     AND instrument_id=?3 ORDER BY fill_id",
+                )?
+                .query_map(params![installation, account, instrument], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut replay_ids = history
+                .fills
+                .iter()
+                .map(|f| f.fill_id.clone())
+                .collect::<Vec<_>>();
+            replay_ids.sort();
+            if replay.contracts != position.signed_contracts.abs()
+                || ids != replay_ids
+                || !replay.reductions.is_empty()
+            {
+                return Err(invalid());
+            }
+            let prefix = Self::verified_futures_opening_prefix_sql(tx, scope, &instrument)?;
+            if Self::futures_stored_lots_sql(tx, scope, &instrument)? != prefix {
+                return Err(StoreError::Invalid("FUTURES_ACTIVE_LOT_CONFLICT"));
+            }
+            let lots = ids
+                .iter()
+                .map(|id| Self::verified_futures_opening_lot_sql(tx, scope, id))
+                .collect::<StoreResult<Vec<_>>>()?;
+            if lots.len() != replay.lots.len() {
+                return Err(invalid());
+            }
+            Self::record_position_lots_sql(tx, Some(scope), &lots)?;
+            Self::acknowledge_projected_fills_sql(tx, Some(scope), &ids)?;
+            count += ids.len() - prefix.len();
+        }
+        Ok(count)
     }
 
     fn futures_lifecycle_step_sql(

@@ -231,6 +231,10 @@ pub(crate) enum UnifiedFinanceWrite {
         account: String,
         source: crate::FuturesEventPriceSource,
     },
+    ReconcileFuturesOpenings {
+        account: String,
+        evidence: crate::StrategyValuationEvidence,
+    },
     ReconcileFuturesDelivery {
         account: String,
         region: crate::FuturesSourceRegion,
@@ -356,7 +360,7 @@ pub(crate) enum UnifiedFinanceWriteReceipt {
     SourceFillsRecorded,
     SourceBillsRecorded,
     FuturesEventPriceRecorded(crate::FuturesEventPriceReceipt),
-    FuturesDeliveryReconciled { projected_fills: usize },
+    FuturesPositionReconciled { projected_fills: usize },
     SourcePageIngested,
     FundingAttributed { count: usize },
     FillsProjected { count: usize, futures_pending: bool },

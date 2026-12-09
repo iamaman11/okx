@@ -251,10 +251,20 @@ async fn reconcile_pending_delivery(
         FuturesSourceRegion,
     };
     let (owner, account) = execution.store.scope();
-    let source = owner
-        .pending_futures_delivery(account.into(), until)
-        .await?
-        .ok_or(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))?;
+    let Some(source) = owner.pending_futures_delivery(account.into(), until).await? else {
+        let current = private_ws.status().await;
+        if !current.logged_in
+            || i64::try_from(current.connection_generation).ok() != Some(generation)
+        {
+            return Err(StoreError::Invalid("SOURCE_GENERATION_CHANGED"));
+        }
+        if Instant::now() >= until {
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DEADLINE"));
+        }
+        return owner
+            .reconcile_futures_openings(account.into(), evidence)
+            .await;
+    };
     let environment = execution.environment;
     let region = match environment.region {
         okx_api::Region::Global => FuturesSourceRegion::Global,
