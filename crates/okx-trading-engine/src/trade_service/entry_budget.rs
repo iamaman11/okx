@@ -277,18 +277,7 @@ impl EntryCostProof {
         // A priced FOK buy has the same maximum execution price as a
         // limit buy; cancellation cannot increase the entry upper bound.
         // Market orders and sells still lack this specific upper proof.
-        if !matches!(order_type, "limit" | "post_only" | "fok")
-            || plan.side != "buy"
-            || rules.instrument.instrument_id != instrument
-            || rules.instrument.state != "live"
-            || rules.instrument.contract_type.as_deref() != Some("linear")
-            || rules.instrument.settle_currency.as_deref() != Some("USDT")
-            || super::plan::verify_linear_usdt_entry_units(
-                instrument,
-                rules.instrument.contract_value_currency.as_deref(),
-            )
-            .is_err()
-        {
+        if !matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy" {
             return Err("ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED".into());
         }
         super::plan::verify_entry_rules_match(rules, instrument, plan)?;

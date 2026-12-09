@@ -970,6 +970,11 @@ mod tests {
             verify_linear_usdt_entry_units("DOGE-USDT-SWAP", Some("BTC")),
             Err("ENTRY_CONTRACT_UNIT_UNVERIFIED")
         );
+        // A known history address is not proof of an accepted entry path.
+        assert_eq!(
+            verify_linear_usdt_entry_units("BTC-USDT-261225", Some("BTC")),
+            Err("ENTRY_CONTRACT_UNIT_UNVERIFIED")
+        );
     }
 
     #[test]

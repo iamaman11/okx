@@ -213,8 +213,10 @@ fn lifecycle_event_at(
 ) -> StoreResult<i64> {
     use okx_trade_execution::FuturesEventPriceKind;
     let invalid = || StoreError::Invalid("FUTURES_LIFECYCLE_EVENT_TIME_UNPROVEN");
-    let (family, expiry) = instrument.rsplit_once('-').ok_or_else(invalid)?;
-    if !matches!(family, "BTC-USDT" | "ETH-USDT") || expiry.len() != 6 || posted <= 0 {
+    let contract =
+        okx_trade_execution::finance::LinearUsdtContract::parse(instrument).ok_or_else(invalid)?;
+    let expiry = contract.expiry().ok_or_else(invalid)?;
+    if !matches!(contract.base_asset(), "BTC" | "ETH") || posted <= 0 {
         return Err(invalid());
     }
     let at = posted.div_euclid(86_400_000) * 86_400_000 + 28_800_000;
@@ -230,8 +232,7 @@ fn lifecycle_event_at(
         date.month(),
         date.day()
     );
-    if !expiry.bytes().all(|b| b.is_ascii_digit())
-        || (kind == FuturesEventPriceKind::Delivery && date_suffix != expiry)
+    if (kind == FuturesEventPriceKind::Delivery && date_suffix != expiry)
         || (kind == FuturesEventPriceKind::DailySettlement && date_suffix.as_str() >= expiry)
     {
         return Err(invalid());

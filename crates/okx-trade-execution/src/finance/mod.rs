@@ -49,7 +49,10 @@ impl<'a> LinearUsdtContract<'a> {
     }
 
     pub fn fill_partition(self) -> &'static str {
-        if self.is_dated() { "FUTURES" } else { "SWAP" }
+        match self.expiry {
+            Some(_) => "FUTURES",
+            None => "SWAP",
+        }
     }
 }
 

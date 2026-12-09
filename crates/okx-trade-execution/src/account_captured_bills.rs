@@ -668,17 +668,15 @@ impl AccountStore {
             }
             prior
         };
-        let before = Self::finance_rowid_sql(tx, Some(scope))?;
-        Self::reconcile_futures_strategy_entries_sql(
+        Self::commit_futures_projection_sql(
             tx,
             scope,
+            &batch.projected_lots,
+            &batch.projected_fill_ids,
             &batch.strategy_entries,
             &prior,
             &evidence.conversion,
         )?;
-        Self::record_position_lots_sql(tx, Some(scope), &batch.projected_lots)?;
-        Self::acknowledge_projected_fills_sql(tx, Some(scope), &batch.projected_fill_ids)?;
-        Self::advance_finance_provenance_sql(tx, Some(scope), before)?;
         usize::try_from(pending).map_err(|_| StoreError::Invalid("FUTURES_TERMINAL_LOT_CONFLICT"))
     }
 
@@ -1070,6 +1068,24 @@ impl AccountStore {
         Self::record_reconciled_futures_strategy_entries_sql(tx, scope, &new_rows)
     }
 
+    /// The common commit of a source-verified position projection. Both
+    /// active and terminal callers use the same atomic journal/lot/ACK path.
+    fn commit_futures_projection_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        lots: &[StoredLot],
+        fills: &[String],
+        entries: &[FinanceEntry],
+        prior: &[FinanceEntry],
+        fx: &UsdConversionEvidence,
+    ) -> StoreResult<()> {
+        let before = Self::finance_rowid_sql(tx, Some(scope))?;
+        Self::reconcile_futures_strategy_entries_sql(tx, scope, entries, prior, fx)?;
+        Self::record_position_lots_sql(tx, Some(scope), lots)?;
+        Self::acknowledge_projected_fills_sql(tx, Some(scope), fills)?;
+        Self::advance_finance_provenance_sql(tx, Some(scope), before)
+    }
+
     /// Before the first lifecycle reset, reconcile owned openings and
     /// reductions using the same lot and strategy-only financial journal.
     /// Daily resets require the separately sourced lifecycle event.
@@ -1194,17 +1210,15 @@ impl AccountStore {
                 Self::verified_futures_prefix_sql(tx, scope, &history, &existing)?;
             let (lots, entries) =
                 Self::futures_replay_projection_sql(tx, scope, &history, &replay)?;
-            let before = Self::finance_rowid_sql(tx, Some(scope))?;
-            Self::reconcile_futures_strategy_entries_sql(
+            Self::commit_futures_projection_sql(
                 tx,
                 scope,
+                &lots,
+                &ids,
                 &entries,
                 &prior,
                 &evidence.conversion,
             )?;
-            Self::record_position_lots_sql(tx, Some(scope), &lots)?;
-            Self::acknowledge_projected_fills_sql(tx, Some(scope), &ids)?;
-            Self::advance_finance_provenance_sql(tx, Some(scope), before)?;
             count += ids.len() - prefix;
         }
         Ok(count)
