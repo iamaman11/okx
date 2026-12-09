@@ -841,18 +841,30 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 policy_revision: 1,
                 now_ms: 30,
             };
-            let receipt = crate::CentralReceipt {
-                reservation_key: input.reservation_key(),
-                account_key: account.clone(),
-                installation_id: scope.0.into(),
-                instance_id: None,
-                intent_id: order.intent_id.clone(),
-                plan_hash: order.plan_hash.clone(),
-                policy_revision: 1,
-                receipt_hash: "e".repeat(64),
-                requested_loss_usd: loss.usd.checked_canonical().unwrap().parse().unwrap(),
-                conversion_digest: input.conversion_digest.clone(),
-            };
+            let receipt = crate::account_worker::native_reservation_receipt_sql(
+                &tx,
+                scope.0,
+                "cash-campaign",
+                &input,
+            )
+            .unwrap();
+            assert_eq!(receipt.account_key, account);
+            assert_eq!(receipt.plan_hash, order.plan_hash);
+            assert_eq!(
+                receipt.requested_loss_usd,
+                loss.usd.checked_canonical().unwrap().parse::<Decimal>().unwrap()
+            );
+            assert_eq!(
+                receipt.receipt_hash,
+                crate::account_worker::native_reservation_receipt_sql(
+                    &tx,
+                    scope.0,
+                    "cash-campaign",
+                    &input,
+                )
+                .unwrap()
+                .receipt_hash
+            );
             crate::risk::trial_cash_spot_reserve(
                 &tx,
                 scope.0,
