@@ -134,8 +134,8 @@ impl AccountStore {
             TradeIntentReadback::CashSpot(intent) => {
                 let (installation, account) =
                     scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-                // Until cash release is implemented, only an intent that
-                // provably never attempted a reserve can be closed here.
+                // An absent reserve or the exact original joint HELD reserve
+                // can be rejected without a POST. An ambiguous attempt cannot.
                 let reserve_evidence: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM risk_receipts
                      WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
@@ -147,11 +147,26 @@ impl AccountStore {
                     params![installation, account, id],
                     |r| r.get(0),
                 )?;
-                if reserve_evidence
-                    || proven_not_reserved
-                    || intent.exchange_order_id.is_some()
-                    || !matches!(intent.state, IntentState::Prepared | IntentState::Rejected)
-                {
+                let held: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM risk_receipts r JOIN risk_entries e
+                       ON e.installation_id=r.installation_id AND e.account_key=r.account_key
+                       AND e.intent_id=r.intent_id AND e.reservation_key=r.reservation_key
+                       AND e.plan_sha256=r.plan_hash AND e.policy_revision=r.policy_revision
+                     JOIN account_policy p
+                       ON p.installation_id=e.installation_id AND p.account_key=e.account_key
+                       AND p.campaign_id=e.campaign_id AND p.singleton=1
+                     WHERE r.installation_id=?1 AND r.account_key=?2 AND r.intent_id=?3
+                       AND r.plan_hash=?4 AND r.policy_revision=?5
+                       AND r.state='HELD' AND e.state='HELD')",
+                    params![installation, account, id, intent.plan_hash, intent.policy_revision],
+                    |r| r.get(0),
+                )?;
+                let admissible = match intent.state {
+                    IntentState::Prepared | IntentState::Rejected => !reserve_evidence,
+                    IntentState::Reserved => held,
+                    _ => false,
+                };
+                if !admissible || proven_not_reserved || intent.exchange_order_id.is_some() {
                     return Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"));
                 }
                 (intent.state, intent.request_hash)

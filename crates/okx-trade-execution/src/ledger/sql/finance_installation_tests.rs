@@ -943,6 +943,81 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .normalize()
                 .to_string()
         );
+        // The same no-send rejection and RiskBook release used by Status
+        // must settle a real HELD cash reserve without a venue call.
+        assert!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "COMMAND_EXPIRED",
+                101,
+                false,
+            )
+            .unwrap()
+        );
+        let original = AccountStore::unsent_release_receipt_sql(
+            &tx,
+            Some(scope.0),
+            scope.1,
+            "cash-intent",
+        )
+        .unwrap()
+        .unwrap();
+        let sequence: u64 = tx
+            .query_row(
+                "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        use sha2::{Digest, Sha256};
+        let record_digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&original).unwrap())
+        );
+        let release = crate::account_worker::UnifiedFinanceBoundUnsent {
+            campaign: "cash-campaign".into(),
+            reservation_key: original.reservation_key,
+            plan_sha256: original.plan_hash,
+            expected_sequence: sequence,
+            account_key: original.account_key,
+            intent_id: original.intent_id,
+            request_hash: original.request_hash,
+            reason: original.reason,
+            record_digest,
+        };
+        let settle = || {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::ReleaseBoundUnsent {
+                    request: release.clone(),
+                },
+            )
+        };
+        assert_eq!(settle().unwrap(), settle().unwrap());
+        for table in ["risk_entries", "risk_receipts"] {
+            assert_eq!(
+                tx.query_row::<String, _, _>(
+                    &format!("SELECT state FROM {table} WHERE intent_id='cash-intent'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+                "RELEASED"
+            );
+        }
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT entry_reserved_usd FROM risk_meta WHERE campaign_id='cash-campaign'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            "0"
+        );
+        assert!(!AccountStore::unsent_before_reserve_sql(&tx, Some(scope), "cash-intent").unwrap());
         tx.execute_batch("ROLLBACK TO joint_cash_fixture; RELEASE joint_cash_fixture")
             .unwrap();
         tx.commit().unwrap();
