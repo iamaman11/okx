@@ -183,6 +183,23 @@ impl AccountStore {
             .filter(|row| row.fill.time >= initialized_at)
         {
             let source = CashSpotSourceReceipt::from_captured(row)?;
+            // The raw page has been inserted in this same savepoint. Recheck
+            // against all rows, including other executions in this page.
+            if let Some(TradeIntentReadback::CashSpot(intent)) =
+                Self::source_product_order_owner_sql(
+                    tx,
+                    scope,
+                    &row.client_order_id,
+                    &row.fill.exchange_order_id,
+                )?
+            {
+                Self::verify_managed_spot_buy_fill_sql(
+                    tx,
+                    (installation, account),
+                    &intent,
+                    &row.fill,
+                )?;
+            }
             let (body, digest) = source.encode()?;
             let key = format!("spot-fill-source:{}", source.fill_id);
             tx.execute(

@@ -957,6 +957,81 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .normalize()
                 .to_string()
         );
+        // Isolated recorded-source fixture: no actual send capability.
+        // Before POST the same signed execution must not attach to this plan.
+        tx.execute_batch("SAVEPOINT cash_recorded_fill").unwrap();
+        let capture = crate::CapturedFillPage {
+            partition: "SPOT".into(),
+            cursor: crate::SourceCursor {
+                source: "fills".into(),
+                stream_partition: "SPOT".into(),
+                cursor: String::new(),
+                watermark: 45,
+                generation: 1,
+                coverage_gaps: String::new(),
+            },
+            rows: vec![crate::CapturedFill {
+                client_order_id: intent.client_order_id.clone(),
+                bill_id: "cash-buy-bill".into(),
+                instrument_type: "SPOT".into(),
+                sub_type: "1".into(),
+                position_side: String::new(),
+                futures_source: None,
+                fill: crate::Fill {
+                    fill_id: "BTC-USDT:trade-1:order-1".into(),
+                    instrument_id: "BTC-USDT".into(),
+                    trade_id: "trade-1".into(),
+                    exchange_order_id: "order-1".into(),
+                    intent_id: None,
+                    time: 40,
+                    qty: Decimal::new(1, 1),
+                    price: Decimal::from(100),
+                    fee: Decimal::new(-1, 4),
+                    currency: "BTC".into(),
+                    side: "buy".into(),
+                },
+            }],
+        };
+        assert!(matches!(
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture),
+            Err(StoreError::Invalid("SPOT_MANAGED_FILL_POST_UNPROVEN"))
+        ));
+        tx.execute_batch(
+            "UPDATE intents SET state='POSTING',begin_post_at=35
+             WHERE intent_id='cash-intent';
+             UPDATE risk_receipts SET state='POSTED' WHERE intent_id='cash-intent';",
+        )
+        .unwrap();
+        let page =
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture).unwrap();
+        assert_eq!(page.fills[0].intent_id.as_deref(), Some("cash-intent"));
+        AccountStore::record_source_fills_sql(&tx, Some(scope), &page.fills).unwrap();
+        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &capture, 45).unwrap();
+        let fill = page.fills[0].clone();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+        let projected =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                .unwrap();
+        assert_eq!(projected.lots.len(), 1);
+        assert_eq!(projected.lots[0].remaining_qty, Decimal::new(999, 4));
+        assert_eq!(projected.lots[0].side, "long");
+        assert!(projected.finance.is_empty());
+        AccountStore::record_position_lots_sql(&tx, Some(scope), &projected.lots).unwrap();
+        AccountStore::acknowledge_projected_fills_sql(
+            &tx,
+            Some(scope),
+            &projected.projected_fill_ids,
+        )
+        .unwrap();
+        let fill = page.fills[0].clone();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+        let replay =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                .unwrap();
+        assert!(replay.lots.is_empty() && replay.finance.is_empty());
+        tx.execute_batch("ROLLBACK TO cash_recorded_fill; RELEASE cash_recorded_fill")
+            .unwrap();
+
         // The same no-send rejection and RiskBook release used by Status
         // must settle a real HELD cash reserve without a venue call.
         assert!(
