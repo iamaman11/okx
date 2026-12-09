@@ -1034,12 +1034,14 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         crate::risk::reconcile_outcome_unified_native(&tx, scope.0, scope.1, "cash-intent")
             .unwrap();
         let sequence = || {
-            tx.query_row::<u64, _, _>(
-                "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
+            let stored: i64 = tx
+                .query_row(
+                    "SELECT book_sequence FROM risk_meta WHERE campaign_id='cash-campaign'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            u64::try_from(stored).unwrap()
         };
         let settled = apply_original_unified_finance_transaction(
             &tx,

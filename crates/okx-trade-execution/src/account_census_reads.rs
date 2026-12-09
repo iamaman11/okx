@@ -384,7 +384,7 @@ impl AccountStore {
                 id,
                 proof.reservation_key,
                 proof.plan_hash,
-                proof.settlement_revision,
+                i64::try_from(proof.settlement_revision).map_err(|_| denied())?,
                 proof.source_digest
             ],
             |row| row.get(0),
