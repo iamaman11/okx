@@ -653,6 +653,64 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .unwrap(),
             0
         );
+        // Test the actual SQL read of local peers, not an injected debit.
+        let peer_read = |tx: &rusqlite::Transaction<'_>, currency, exclude| {
+            AccountStore::cash_spot_peer_debits_sql(tx, scope, currency, 14, 30, exclude)
+        };
+        assert_eq!(
+            peer_read(&tx, "USDT", None).unwrap().pending_quote_debit,
+            Decimal::ZERO
+        );
+        // Fixture-only state changes, rolled back before commit. No live
+        // reserve or post claim is manufactured by this witness.
+        tx.execute_batch("SAVEPOINT peer_fixture").unwrap();
+        for state in [
+            "RESERVED",
+            "POSTING",
+            "UNKNOWN",
+            "ACKNOWLEDGED",
+            "PARTIALLY_FILLED",
+        ] {
+            tx.execute(
+                "UPDATE intents SET state=?1 WHERE intent_id='cash-intent'",
+                [state],
+            )
+            .unwrap();
+            let held = peer_read(&tx, "USDT", None).unwrap();
+            assert_eq!(held.pending_quote_debit, Decimal::from(100));
+            assert_eq!(held.peer_count, 1);
+            assert_eq!(
+                peer_read(&tx, "EUR", None).unwrap().pending_quote_debit,
+                Decimal::ZERO
+            );
+            assert_eq!(
+                peer_read(&tx, "USDT", Some("cash-intent"))
+                    .unwrap()
+                    .peer_count,
+                0
+            );
+        }
+        tx.execute(
+            "UPDATE intents SET state='FILLED',begin_post_at=20,updated_at=25",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            peer_read(&tx, "USDT", None).unwrap().pending_quote_debit,
+            Decimal::from(100)
+        );
+        assert_eq!(
+            AccountStore::cash_spot_peer_debits_sql(&tx, scope, "USDT", 26, 30, None)
+                .unwrap()
+                .pending_quote_debit,
+            Decimal::ZERO
+        );
+        assert!(matches!(
+            AccountStore::cash_spot_peer_debits_sql(&tx, scope, "USDT", 14, 5015, None),
+            Err(StoreError::Invalid("SPOT_RESERVE_BALANCE_SOURCE_STALE"))
+        ));
+        tx.execute_batch("ROLLBACK TO peer_fixture; RELEASE peer_fixture")
+            .unwrap();
         tx.commit().unwrap();
     }
     drop(db);

@@ -368,6 +368,17 @@ pub struct IntentPlan {
     pub planned_loss_usd: Decimal,
     pub source_generation: i64,
 }
+/// Conservative read of outstanding local cash purchase debits. Not a
+/// reservation, venue balance certificate or permission to submit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CashSpotPeerDebits {
+    pub quote_currency: String,
+    pub pending_quote_debit: Decimal,
+    pub peer_count: usize,
+    pub balance_observed_at_ms: i64,
+    pub read_at_ms: i64,
+}
+
 /// Captured source identifiers and local receipt times. They must be
 /// independently authenticated at admission; a plan hash alone is not proof.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

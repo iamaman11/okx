@@ -38,7 +38,9 @@ impl CashSpotIntentPlan {
                 s.fee_exchange_at_ms,
             ]
             .into_iter()
-            .any(|at| at <= 0 || at > s.observed_at_ms)
+            .any(|at| at <= 0 || at > s.observed_at_ms || s.observed_at_ms - at > 5_000)
+            || s.observed_at_ms - s.quote_received_at_ms > 2_000
+            || s.observed_at_ms - s.quote_exchange_at_ms > 2_000
         {
             return Err(StoreError::Invalid("SPOT_INTENT_SOURCE_INVALID"));
         }
@@ -87,6 +89,89 @@ impl NewIntent<CashSpotIntentPlan> {
 }
 
 impl AccountStore {
+    /// Read conservative outstanding quote debits from the original account
+    /// intent and RiskBook rows, never from a caller-supplied hold amount.
+    /// Full debits are retained while a peer can still spend or its final
+    /// venue effect may postdate the balance observation. This may count
+    /// already venue-frozen money again; that is conservative, not a balance
+    /// or settlement guarantee. A real reserve must repeat under its write lock.
+    pub(crate) fn cash_spot_peer_debits_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        quote_currency: &str,
+        balance_observed_at_ms: i64,
+        read_at_ms: i64,
+        exclude_intent: Option<&str>,
+    ) -> StoreResult<CashSpotPeerDebits> {
+        use crate::risk::money::RiskAmount;
+        Self::verify_source_account_sql(db, scope.0, scope.1)?;
+        if quote_currency.is_empty()
+            || balance_observed_at_ms <= 0
+            || read_at_ms < balance_observed_at_ms
+            || read_at_ms - balance_observed_at_ms > 5_000
+        {
+            return Err(StoreError::Invalid("SPOT_RESERVE_BALANCE_SOURCE_STALE"));
+        }
+        let mut stmt = db.prepare(
+            "SELECT i.intent_id,p.product
+             FROM intents i LEFT JOIN intent_plans p
+               ON p.installation_id=i.installation_id AND p.account_key=i.account_key
+              AND p.intent_id=i.intent_id
+             LEFT JOIN risk_entries e
+               ON e.installation_id=i.installation_id AND e.account_key=i.account_key
+              AND e.intent_id=i.intent_id
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.risk_increase=1
+               AND (?4 IS NULL OR i.intent_id<>?4)
+               AND (i.state IN('RESERVED','POSTING','UNKNOWN','ACKNOWLEDGED','PARTIALLY_FILLED')
+                 OR (i.state IN('FILLED','CANCELLED','REJECTED')
+                     AND i.begin_post_at IS NOT NULL AND i.updated_at>=?3)
+                 OR (e.reserved_entry_usd IS NOT NULL AND e.reserved_entry_usd<>'0'))
+             ORDER BY i.intent_id",
+        )?;
+        let peers = stmt
+            .query_map(
+                params![scope.0, scope.1, balance_observed_at_ms, exclude_intent],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let range = || StoreError::Invalid("SPOT_PEER_DEBIT_RANGE");
+        let mut total = RiskAmount::parse("0").map_err(|_| range())?;
+        let mut count = 0;
+        for (id, product) in peers {
+            if product.as_deref() != Some("spot") {
+                return Err(StoreError::Invalid("SPOT_PEER_PRODUCT_UNPROVEN"));
+            }
+            let header = Self::find_intent_header_sql(db, Some(scope), "intent_id", &id)?
+                .ok_or(StoreError::Invalid("SPOT_PEER_INTENT_MISSING"))?;
+            let plan = Self::cash_spot_plan_sql(db, scope, &header)?
+                .ok_or(StoreError::Invalid("SPOT_PEER_PRODUCT_UNPROVEN"))?;
+            if plan.purchase.quote_currency() != quote_currency {
+                continue;
+            }
+            let debit = RiskAmount::parse(
+                &plan
+                    .purchase
+                    .estimate()
+                    .modeled_quote_debit
+                    .normalize()
+                    .to_string(),
+            )
+            .map_err(|_| range())?;
+            total = total.checked_add(&debit).map_err(|_| range())?;
+            count += 1;
+        }
+        let pending_quote_debit =
+            Decimal::from_str_exact(&total.canonical().map_err(|_| range())?)
+                .map_err(|_| range())?;
+        Ok(CashSpotPeerDebits {
+            quote_currency: quote_currency.to_owned(),
+            pending_quote_debit,
+            peer_count: count,
+            balance_observed_at_ms,
+            read_at_ms,
+        })
+    }
+
     /// Verify the original plan, shared SQL columns and immutable intent
     /// hash. A contract row is not a cash plan. Missing/corrupt cash records
     /// are never converted into fictitious derivative fields.

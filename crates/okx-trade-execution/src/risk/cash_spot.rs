@@ -153,6 +153,10 @@ impl CashSpotBuyPlan {
         &self.0.instrument
     }
 
+    pub fn quote_currency(&self) -> &str {
+        &self.0.quote_currency
+    }
+
     pub fn limit_price(&self) -> Decimal {
         self.0.limit_price
     }
@@ -276,8 +280,11 @@ impl CashSpotBuyPlan {
         if self.0.quote_currency != "USDT" {
             return Err(StoreError::Invalid("SPOT_RESERVE_USDT_CONVERSION_REQUIRED"));
         }
-        let estimate =
-            self.initial_reservation_estimate(stop_price, max_slippage_bps, effective_entry_cap_usd)?;
+        let estimate = self.initial_reservation_estimate(
+            stop_price,
+            max_slippage_bps,
+            effective_entry_cap_usd,
+        )?;
         Ok((
             super::UsdEntryUpper::parse(&estimate.entry_upper_usd.normalize().to_string())?,
             super::native_reserved_loss(

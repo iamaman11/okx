@@ -53,6 +53,7 @@ enum PreviewStage {
     OwnFunds,
     Fee,
     Freshness,
+    PeerDebits,
     Sizing,
     Protection,
 }
@@ -146,7 +147,7 @@ pub(super) struct CashSpotPreview {
     source_ages: SourceAges,
     reservation_estimate: okx_trade_execution::risk::CashSpotReservationEstimate,
     native_risk_currency: &'static str,
-    local_peer_holds: &'static str,
+    local_peer_holds: okx_trade_execution::CashSpotPeerDebits,
     admission: &'static str,
     ready_for_post: bool,
     side_effects: &'static str,
@@ -294,7 +295,7 @@ impl TradeService {
         if funds.quote_currency != currency {
             return Err("SPOT_FUNDS_CURRENCY_MISMATCH".into());
         }
-        let source_ages = SourceAges {
+        let mut source_ages = SourceAges {
             reference_ms: source_age(
                 reference_at,
                 observed_at,
@@ -339,6 +340,59 @@ impl TradeService {
         };
         let fee_rate =
             verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, observed_at)?;
+        trace.advance(PreviewStage::PeerDebits);
+        let peers = resource
+            .execution
+            .store
+            .cash_spot_peer_debits(until, currency.to_owned(), funds.observed_at_ms)
+            .await
+            .map_err(err)?;
+        let checked_at = now();
+        if Instant::now() >= until {
+            return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
+        }
+        source_age(
+            exchange_at,
+            checked_at,
+            crate::config::QUOTE_MAX_AGE_MS as i64,
+            "SPOT_QUOTE_EXCHANGE_STALE",
+        )?;
+        source_age(
+            quote_at,
+            checked_at,
+            crate::config::QUOTE_MAX_AGE_MS as i64,
+            "SPOT_QUOTE_RECEIPT_STALE",
+        )?;
+        source_age(
+            funds.observed_at_ms,
+            checked_at,
+            crate::config::ACCOUNT_MAX_AGE_MS,
+            "SPOT_OWN_FUNDS_STALE",
+        )?;
+        verified_entry_fee_rate(&fees, instrument, &rules.reference_generation, checked_at)?;
+        source_age(
+            reference_at,
+            checked_at,
+            crate::config::ACCOUNT_MAX_AGE_MS,
+            "SPOT_REFERENCE_STALE",
+        )?;
+        let sql_elapsed = checked_at - observed_at;
+        if sql_elapsed < 0 {
+            return Err("SPOT_PREVIEW_CLOCK_REGRESSION".into());
+        }
+        source_ages.reference_ms += sql_elapsed;
+        source_ages.quote_receipt_ms += sql_elapsed;
+        source_ages.quote_exchange_ms += sql_elapsed;
+        source_ages.funds_ms += sql_elapsed;
+        source_ages.fee_receipt_ms += sql_elapsed;
+        source_ages.fee_exchange_ms += sql_elapsed;
+        // A preview may size down before creating the immutable plan. A
+        // subsequent reserve of that plan may not change its quantity.
+        let available_after_peers = funds
+            .available_quote
+            .checked_sub(peers.pending_quote_debit)
+            .filter(|value| *value > Decimal::ZERO)
+            .ok_or("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT")?;
         trace.advance(PreviewStage::Sizing);
         let tick = dec(&spec.tick_size)?;
         let limit_price = quantize_executable_price(
@@ -355,7 +409,7 @@ impl TradeService {
             .round_dp_with_strategy(9, RoundingStrategy::ToZero);
         let input = okx_trade_execution::risk::CashSpotBuyInput {
             quote_budget,
-            available_quote: funds.available_quote,
+            available_quote: available_after_peers,
             limit_price,
             tick_size: tick,
             lot_size: dec(&spec.lot_size)?,
@@ -391,8 +445,16 @@ impl TradeService {
             .checked_div(tick)
             .and_then(|v| v.floor().checked_mul(tick))
             .ok_or("SPOT_PROTECTION_PRICE_RANGE")?;
+        let mut current = input;
+        current.available_quote = funds.available_quote;
         let reservation_estimate = plan
-            .initial_reservation_estimate(stop, terms.max_slippage_bps, effective)
+            .reservation_estimate(
+                &current,
+                peers.pending_quote_debit,
+                stop,
+                terms.max_slippage_bps,
+                effective,
+            )
             .map_err(err)?;
         Ok(CashSpotPreview {
             calculation_digest: plan.calculation_digest().map_err(err)?,
@@ -416,7 +478,7 @@ impl TradeService {
             } else {
                 "usdt_conversion_required"
             },
-            local_peer_holds: "not_evaluated",
+            local_peer_holds: peers,
             admission: "preview_only",
             ready_for_post: false,
             side_effects: "none",
