@@ -30,7 +30,7 @@ impl TradeService {
         if let Some(prior) = r
             .execution
             .store
-            .lookup_intent(
+            .lookup_product_intent(
                 deadline(),
                 crate::execution_store::IntentLookup::new(
                     okx_trade_execution::TradeIntentLookup::IdempotencyKey(k),
@@ -40,14 +40,72 @@ impl TradeService {
             .await
             .map_err(err)?
         {
-            if prior.request_hash != bound_hash {
+            let (intent_id, request_hash) = match prior {
+                okx_trade_execution::TradeIntentReadback::Contract(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
+            };
+            if request_hash != bound_hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
             return self
-                .replay_bound_intent(r, &prior.intent_id, r.mutation_capacity.try_acquire().ok())
+                .replay_bound_intent(r, &intent_id, r.mutation_capacity.try_acquire().ok())
                 .await;
         }
-        let original = self.find_intent(r, reference).await?;
+        let original = r
+            .execution
+            .store
+            .lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference.to_owned()),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND")?;
+        let original = match original {
+            okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
+            okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                if activation.is_some() {
+                    return Err("SPOT_MANUAL_CLOSE_REQUIRED".into());
+                }
+                if !matches!(
+                    intent.state,
+                    IntentState::Filled | IntentState::Cancelled
+                ) {
+                    return Err("SPOT_CLOSE_ENTRY_NOT_TERMINAL".into());
+                }
+                let lots = r
+                    .execution
+                    .store
+                    .active_lots(deadline(), intent.instrument_id.clone())
+                    .await
+                    .map_err(err)?;
+                let quantity = okx_trade_execution::finance::cash_spot_owned_base(
+                    &intent.instrument_id,
+                    &intent.intent_id,
+                    &lots,
+                )
+                .map_err(err)?;
+                if quantity <= Decimal::ZERO {
+                    return Err("SPOT_CLOSE_OWNED_BASE_UNPROVEN".into());
+                }
+                tracing::info!(
+                    owner = "trade.spot.close",
+                    stage = "owned_inventory",
+                    intent_id = %intent.intent_id,
+                    local_owned_base = %quantity,
+                    outcome = "no_send",
+                    reason_code = "SPOT_CLOSE_EXECUTION_NOT_IMPLEMENTED",
+                );
+                return Err("SPOT_CLOSE_EXECUTION_NOT_IMPLEMENTED".into());
+            }
+        };
         if activation.as_ref().is_some_and(|(origin, _)| {
             origin.claim.instance_id != original.plan.strategy_instance
                 || origin.original_intent_id != original.intent_id

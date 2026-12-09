@@ -122,6 +122,57 @@ pub fn cash_spot_owned_base(
     Ok(total)
 }
 
+/// Derive updates to the original lots from one signed sell fill. The caller
+/// must bind the fill to its immutable close intent and run this inside the
+/// existing fill projection transaction, including its replay marker.
+/// No financial entries are created here: actual fee/bill sources own them.
+pub fn cash_spot_sale_lot_updates(
+    original_intent: &str,
+    fill: &Fill,
+    lots: &[crate::StoredLot],
+) -> StoreResult<Vec<crate::StoredLot>> {
+    if fill.side != "sell" || fill.time <= 0 || fill.intent_id.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(StoreError::Invalid("SPOT_SELL_FILL_IDENTITY_INVALID"));
+    }
+    let effect = cash_spot_fill_effect(fill)?;
+    let debit = -effect.base_delta;
+    let available = cash_spot_owned_base(&fill.instrument_id, original_intent, lots)?;
+    if debit > available {
+        return Err(StoreError::Invalid("SPOT_SELL_OWNED_BASE_INSUFFICIENT"));
+    }
+    let mut candidates = lots
+        .iter()
+        .filter(|lot| {
+            lot.intent_id.as_deref() == Some(original_intent)
+                && lot.remaining_qty > Decimal::ZERO
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| (a.opened_at, &a.lot_id).cmp(&(b.opened_at, &b.lot_id)));
+    let mut remaining = debit;
+    let mut updates = Vec::new();
+    let range = || StoreError::Invalid("SPOT_SELL_LOT_PRECISION");
+    for lot in candidates {
+        if remaining == Decimal::ZERO {
+            break;
+        }
+        if lot.opened_at > fill.time {
+            return Err(StoreError::Invalid("SPOT_SELL_LOT_SOURCE_AFTER_FILL"));
+        }
+        let consumed = remaining.min(lot.remaining_qty);
+        let rest = exact_decimal::sub(lot.remaining_qty, consumed).ok_or_else(range)?;
+        remaining = exact_decimal::sub(remaining, consumed).ok_or_else(range)?;
+        updates.push(crate::StoredLot {
+            remaining_qty: rest,
+            ..lot.clone()
+        });
+    }
+    if remaining != Decimal::ZERO {
+        return Err(StoreError::Invalid("SPOT_SELL_OWNED_BASE_INSUFFICIENT"));
+    }
+    Ok(updates)
+}
+
 /// All quantities are base units. The requested amount is a ceiling on
 /// the TOTAL asset debit, including a possible fee in base. Peer debits
 /// refer to other outstanding local sales, not already debited balances.
@@ -310,6 +361,69 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn sale_fill_debits_only_original_purchase_in_fifo_order_including_base_fee() {
+        let lot = crate::StoredLot {
+            lot_id: "lot1".into(),
+            instance_id: None,
+            intent_id: Some("buy1".into()),
+            fill_id: Some("fill1".into()),
+            instrument_id: "BTC-USDT".into(),
+            side: "long".into(),
+            remaining_qty: Decimal::new(4, 1),
+            cost: Decimal::from(100),
+            opened_at: 1,
+        };
+        let later = crate::StoredLot {
+            lot_id: "lot2".into(),
+            fill_id: Some("fill2".into()),
+            remaining_qty: Decimal::new(6, 1),
+            opened_at: 2,
+            ..lot.clone()
+        };
+        let unrelated = crate::StoredLot {
+            lot_id: "lot3".into(),
+            fill_id: Some("fill3".into()),
+            intent_id: Some("buy2".into()),
+            remaining_qty: Decimal::TEN,
+            ..lot.clone()
+        };
+        let lots = vec![later.clone(), unrelated.clone(), lot.clone()];
+        let mut sale = fill("sell", "BTC", Decimal::new(-1, 3));
+        sale.intent_id = Some("sell1".into());
+        sale.qty = Decimal::new(5, 1);
+        sale.time = 3;
+        let updates = cash_spot_sale_lot_updates("buy1", &sale, &lots).unwrap();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].lot_id, lot.lot_id);
+        assert_eq!(updates[0].remaining_qty, Decimal::ZERO);
+        assert_eq!(updates[1].lot_id, later.lot_id);
+        assert_eq!(updates[1].remaining_qty, Decimal::new(499, 3));
+        assert_eq!(lots[1], unrelated);
+
+        // A later fill consumes the remaining original lot, never another buy.
+        sale.qty = Decimal::new(499, 3);
+        sale.currency = "USDT".into();
+        let rest = vec![updates[1].clone(), unrelated.clone()];
+        let closed = cash_spot_sale_lot_updates("buy1", &sale, &rest).unwrap();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].remaining_qty, Decimal::ZERO);
+        sale.qty = Decimal::ONE;
+        assert!(matches!(
+            cash_spot_sale_lot_updates("buy1", &sale, &rest),
+            Err(StoreError::Invalid("SPOT_SELL_OWNED_BASE_INSUFFICIENT"))
+        ));
+        sale.qty = Decimal::new(1, 1);
+        sale.time = 1;
+        assert!(matches!(
+            cash_spot_sale_lot_updates("buy1", &sale, &rest),
+            Err(StoreError::Invalid("SPOT_SELL_LOT_SOURCE_AFTER_FILL"))
+        ));
+        sale.time = 3;
+        sale.intent_id = None;
+        assert!(cash_spot_sale_lot_updates("buy1", &sale, &rest).is_err());
     }
 
     #[test]
