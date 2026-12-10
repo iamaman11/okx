@@ -2404,8 +2404,18 @@ fn risk_book_contract_scoped_original_reserve_shared_budget_and_high_water_on_de
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     db.pragma_update(None, "journal_mode", "WAL").unwrap();
     db.pragma_update(None, "synchronous", "FULL").unwrap();
-    db.execute_batch(include_str!("../../../schema/finance-unified-v1.sql"))
-        .unwrap();
+    // Exercise the current native schema, not the historical domain DDL.
+    // The production initializer includes all forward migrations.
+    let initialized = crate::AccountStore::initialize_finance_installation(
+        &mut db,
+        &crate::NewFinanceInstallation {
+            installation_id: "test-installation".into(),
+            initialize_request_id: "initialize_test_0001".into(),
+            source_tree: "a".repeat(40),
+        },
+    )
+    .unwrap();
+    assert_eq!(initialized.storage_schema_version, 11);
     let campaign = opening().campaign_id;
     // Test-only source fixtures: original schema + FK-backed policy rows.
     // They are NOT an authenticated producer or permission for live trading.
