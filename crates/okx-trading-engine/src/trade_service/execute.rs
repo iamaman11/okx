@@ -2086,7 +2086,7 @@ impl TradeService {
     }
 
     // One typed venue transport and durable send/outcome path for every product.
-    async fn send_claimed_order<P>(
+    pub(super) async fn send_claimed_order<P>(
         &self,
         r: &AccountResources,
         prepared: &StoredIntent<P>,
@@ -2131,7 +2131,7 @@ impl TradeService {
     // POST acknowledgment is not a retry grant. Persist the exact bound
     // outcome first; only an independently verified acceptance can advance
     // through Status. In particular a missing/mismatched ack remains UNKNOWN.
-    async fn finish_execute_outcome(
+    pub(super) async fn finish_execute_outcome(
         &self,
         r: &Arc<AccountResources>,
         id: &str,

@@ -51,14 +51,30 @@ impl AccountStore {
         venue_at: i64,
         now: i64,
     ) -> StoreResult<()> {
-        let (_, _, _, _, proof) =
-            Self::local_terminal_close_evidence_sql(tx, scope, id, order_id, filled, venue_at)?;
-        let intent = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
+        let (proof, instrument, request_hash) = match product {
+            TradeIntentReadback::CashSpotSale(intent) => (
+                Self::cash_sale_terminal_proof_sql(
+                    tx, scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?,
+                    &intent, order_id, filled, venue_at,
+                )?,
+                intent.instrument_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::Contract(intent) => (
+                Self::local_terminal_close_evidence_sql(tx, scope, id, order_id, filled, venue_at)?.4,
+                intent.instrument_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(_) => {
+                return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
+            }
+        };
         // A dated reduction may have a valid execution proof while its
         // position still awaits a lifecycle reconciliation. Do not release
         // the local marker until the original owner has projected all fills.
-        if crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+        if crate::finance::LinearUsdtContract::parse(&instrument)
             .is_some_and(crate::finance::LinearUsdtContract::is_dated)
         {
             let (installation, account) =
@@ -70,7 +86,7 @@ impl AccountStore {
                  OR EXISTS(SELECT 1 FROM position_lots
                  WHERE installation_id=?1 AND account_key=?2 AND instrument_id=?3
                  AND remaining_qty<>'0')",
-                params![installation, account, intent.instrument_id],
+                params![installation, account, instrument],
                 |r| r.get(0),
             )?;
             if unresolved {
@@ -84,7 +100,7 @@ impl AccountStore {
         let prior = Self::operation_sql(tx, scope, &key)?;
         if prior
             .as_ref()
-            .is_some_and(|v| v.request_hash != intent.request_hash || v.result_ref != proof)
+            .is_some_and(|v| v.kind != "LOCAL_TERMINAL_RELEASE" || v.request_hash != request_hash || v.result_ref != proof)
         {
             return Err(StoreError::Invalid("LOCAL_CLOSE_PROOF_CONFLICT"));
         }
@@ -97,14 +113,137 @@ impl AccountStore {
         }
         match scope {
             None => {
-                tx.execute("INSERT INTO operation_receipts VALUES(?1,'LOCAL_TERMINAL_RELEASE',?2,?3,?4) ON CONFLICT(operation_id) DO NOTHING",params![key,intent.request_hash,proof,now])?;
+                tx.execute("INSERT INTO operation_receipts VALUES(?1,'LOCAL_TERMINAL_RELEASE',?2,?3,?4) ON CONFLICT(operation_id) DO NOTHING",params![key,request_hash,proof,now])?;
             }
             Some((i, a)) => {
-                tx.execute("INSERT INTO operation_receipts VALUES(?1,?2,?3,'LOCAL_TERMINAL_RELEASE',?4,?5,?6) ON CONFLICT(installation_id,account_key,operation_id) DO NOTHING",params![i,a,key,intent.request_hash,proof,now])?;
+                tx.execute("INSERT INTO operation_receipts VALUES(?1,?2,?3,'LOCAL_TERMINAL_RELEASE',?4,?5,?6) ON CONFLICT(installation_id,account_key,operation_id) DO NOTHING",params![i,a,key,request_hash,proof,now])?;
             }
         }
         Ok(())
     }
+    /// Reconcile the whole immutable sell order, not a balance guessed from
+    /// ACK. Base and quote fees are checked in their own native currency.
+    fn cash_sale_terminal_proof_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotSaleIntentPlan>,
+        order_id: &str,
+        filled: Decimal,
+        venue_at: i64,
+    ) -> StoreResult<String> {
+        let id = &intent.intent_id;
+        let invalid = || StoreError::Invalid("SPOT_SALE_TERMINAL_PROOF_UNPROVEN");
+        let receipt = Self::reservation_receipt_sql(db, Some(scope), id, CentralReceiptView::Retained)?
+            .ok_or_else(invalid)?;
+        if intent.risk_increase
+            || !matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+            || intent.exchange_order_id.as_deref() != Some(order_id)
+            || filled < Decimal::ZERO || filled > intent.plan.quote.order_base
+            || venue_at <= 0
+            || receipt.reservation_key != format!("local:{id}")
+            || receipt.plan_hash != intent.plan_hash
+        {
+            return Err(invalid());
+        }
+        let order_proven: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE installation_id=?1 AND account_key=?2
+             AND intent_id=?3 AND order_id=?4 AND client_order_id=?5 AND state=?6 AND filled_qty=?7)",
+            params![scope.0, scope.1, id, order_id, intent.client_order_id, intent.state.as_str(), exact(filled)],
+            |r| r.get(0),
+        )?;
+        if !order_proven { return Err(invalid()); }
+        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
+            let cursor = Self::entry_settlement_cursor_sql(db, Some(scope), source, partition)?
+                .ok_or_else(invalid)?;
+            if cursor.generation <= 0 || !cursor.cursor.is_empty()
+                || !cursor.coverage_gaps.is_empty() || cursor.watermark < venue_at
+            { return Err(StoreError::Invalid("SPOT_SALE_SOURCE_INCOMPLETE")); }
+        }
+        let pending: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE f.installation_id=?1 AND f.account_key=?2 AND f.intent_id=?3)",
+            params![scope.0, scope.1, id], |r| r.get(0),
+        )?;
+        if pending { return Err(StoreError::Invalid("SPOT_SALE_PROJECTION_PENDING")); }
+        Self::verify_cash_sale_inventory_sql(db, scope, &intent.instrument_id, &intent.plan)?;
+        let mut query = db.prepare(
+            "SELECT fill_id,trade_id,exchange_order_id,time,qty,price,fee,currency,side
+             FROM fills WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+             ORDER BY fill_id LIMIT 1001",
+        )?;
+        let mut rows = query.query(params![scope.0, scope.1, id])?;
+        let mut total = Decimal::ZERO;
+        let mut proof_rows = Vec::new();
+        let mut bills = std::collections::BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            if proof_rows.len() >= 1000 { return Err(invalid()); }
+            let fill = Fill {
+                fill_id: row.get(0)?,
+                trade_id: row.get(1)?,
+                exchange_order_id: row.get(2)?,
+                time: row.get(3)?,
+                qty: decimal(row.get::<_, String>(4)?)?,
+                price: decimal(row.get::<_, String>(5)?)?,
+                fee: decimal(row.get::<_, String>(6)?)?,
+                currency: row.get(7)?,
+                side: row.get(8)?,
+                instrument_id: intent.instrument_id.clone(),
+                intent_id: Some(id.clone()),
+            };
+            if fill.time > venue_at || fill.exchange_order_id != order_id { return Err(invalid()); }
+            Self::verify_managed_spot_sale_fill_sql(db, scope, intent, &fill)?;
+            let bill = Self::verified_spot_fill_bill_id_sql(db, Some(scope), &fill, Some(&intent.client_order_id))?
+                .filter(|b| !b.is_empty()).ok_or_else(invalid)?;
+            if !bills.insert(bill.clone()) { return Err(invalid()); }
+            // Zero-fee requires a separate explicit fee witness; absent
+            // finance rows cannot be treated as proof of zero.
+            if fill.fee == Decimal::ZERO { return Err(StoreError::Invalid("SPOT_SALE_ZERO_FEE_BILL_UNPROVEN")); }
+            let matched: Option<(String, String, i64)> = db.query_row(
+                "SELECT e.amount,e.currency,b.time FROM bill_order_sources o
+                 JOIN bills b USING(installation_id,account_key,bill_id)
+                 JOIN finance_entries e ON e.installation_id=b.installation_id
+                  AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
+                 WHERE o.installation_id=?1 AND o.account_key=?2 AND o.bill_id=?3
+                  AND o.instrument_id=?4 AND o.exchange_order_id=?5 AND o.trade_id=?6
+                  AND b.kind LIKE '2:%' AND e.component='FEE' AND e.allocation_leg='account'
+                  AND e.reverses_entry_id IS NULL",
+                params![scope.0, scope.1, bill, intent.instrument_id, order_id, fill.trade_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional()?;
+            let Some((fee, currency, bill_at)) = matched else { return Err(invalid()); };
+            if decimal(fee)? != fill.fee || currency != fill.currency || bill_at < fill.time {
+                return Err(invalid());
+            }
+            total = total.checked_add(fill.qty).ok_or_else(invalid)?;
+            proof_rows.push((fill, bill, bill_at));
+        }
+        if total != filled { return Err(invalid()); }
+        // Additional money events for this order, including late arrivals,
+        // must not be silently excluded from the fixed terminal receipt.
+        let mut q = db.prepare(
+            "SELECT DISTINCT o.bill_id FROM bill_order_sources o
+             JOIN bills b USING(installation_id,account_key,bill_id)
+             JOIN finance_entries e ON e.installation_id=b.installation_id
+              AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
+             WHERE o.installation_id=?1 AND o.account_key=?2 AND o.exchange_order_id=?3",
+        )?;
+        for row in q.query_map(params![scope.0, scope.1, order_id], |r| r.get::<_, String>(0))? {
+            if !bills.contains(&row?) { return Err(StoreError::Invalid("SPOT_SALE_LATE_BILL_UNRECONCILED")); }
+        }
+        if filled == Decimal::ZERO {
+            let any_bill: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bill_order_sources WHERE installation_id=?1
+                 AND account_key=?2 AND exchange_order_id=?3)",
+                params![scope.0, scope.1, order_id], |r| r.get(0),
+            )?;
+            if any_bill { return Err(invalid()); }
+        }
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&(
+            "okx.cash-sale-terminal/v1", scope, id, &intent.plan_hash, order_id, filled, proof_rows,
+        )).map_err(|_| invalid())?)))
+    }
+
     pub(crate) fn local_terminal_close_evidence_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,

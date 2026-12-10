@@ -280,9 +280,20 @@ pub(in crate::trade_service) struct CashSpotStatus {
     reason_code: &'static str,
 }
 
+#[derive(serde::Serialize)]
+pub(in crate::trade_service) struct CashSpotSaleStatus {
+    intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
+    venue_order: Option<okx_api::TradeOrderDetails>,
+    reason_code: String,
+    financial_complete: bool,
+    local_owned_base: Option<String>,
+    local_reserve_released: bool,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(in crate::trade_service) enum StatusOutcome {
+    CashSpotSale(Box<StatusReadback<CashSpotSaleStatus>>),
     CashSpot(Box<StatusReadback<CashSpotStatus>>),
     Prepared(Box<CompletedTradeReadback<PreparedStatus>>),
     NoSend(Box<CompletedTradeReadback<NoSendStatus>>),
@@ -305,7 +316,7 @@ impl StatusOutcome {
             Self::CashSpot(report) if report.data.financial_complete => {
                 Err(RejectionOrigin::Local.strategy_failure())
             }
-            Self::CashSpot(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
+            Self::CashSpot(_) | Self::CashSpotSale(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
             Self::Reconciled(report) => {
                 if report.data.intent.state == IntentState::Unknown {
                     return Err(StrategyTurnFailure::new(
@@ -335,6 +346,7 @@ impl StatusOutcome {
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
             Self::CashSpot(report) => !report.data.financial_complete,
+            Self::CashSpotSale(report) => !report.data.financial_complete,
             Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
             Self::NoSend(report) => !report.data.central_release.is_settled(),
             Self::Reconciled(report) => {
@@ -803,6 +815,127 @@ impl TradeService {
         ))
     }
 
+    /// Use the same signed order, capture, and local receipt owner as other
+    /// reductions. A verified execution is not a verified financial release.
+    async fn status_cash_sale(
+        &self,
+        r: &Arc<AccountResources>,
+        mut intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
+    ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
+        let id = intent.intent_id.clone();
+        let reload = || async {
+            match r.execution.store.lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::IntentId(id.clone()),
+                ).map_err(err)?,
+            ).await.map_err(err)? {
+                Some(okx_trade_execution::TradeIntentReadback::CashSpotSale(saved)) => Ok(saved),
+                _ => Err("SPOT_SALE_INTENT_MISSING".to_owned()),
+            }
+        };
+        if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
+            && now() >= intent.deadline
+        {
+            r.execution.store.reject_unsent(deadline(), id.clone(), "COMMAND_EXPIRED".into()).await.map_err(err)?;
+            intent = reload().await?;
+        }
+        let (owner, account) = r.execution.store.scope();
+        let mut order = None;
+        let mut reason = "SPOT_SALE_AWAITING_SEND".to_owned();
+        let mut complete = false;
+        let mut released = false;
+        let mut owned = None;
+        if intent.state == IntentState::Rejected {
+            if r.execution.store.unsent_before_reserve(deadline(), id.clone()).await.map_err(err)? {
+                complete = true;
+                reason = "SPOT_SALE_NO_SEND".into();
+            } else if r.execution.store.unsent_release_receipt(deadline(), id.clone()).await.map_err(err)?.is_some() {
+                match self.release_unsent(r, &*intent).await {
+                    Ok(unsent_release::UnsentReleaseOutcome::LocalAcknowledged) => {
+                        complete = true;
+                        released = true;
+                        reason = "SPOT_SALE_UNSENT_RELEASED".into();
+                    }
+                    Ok(_) => reason = "SPOT_SALE_RELEASE_UNPROVEN".into(),
+                    Err(failure) => reason = failure.reason_code,
+                }
+            } else {
+                reason = "SPOT_SALE_REJECTION_RECONCILIATION_PENDING".into();
+            }
+        } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
+            let observed = async {
+                let read = r.execution.trade.order_by_client_id_until(
+                    &intent.instrument_id, &intent.client_order_id, deadline(),
+                ).await.map_err(err)?;
+                let (state, filled) = super::super::cash_spot::verify_cash_sale_order(&intent, &read)?;
+                r.execution.store.record_order_readback(
+                    deadline(), id.clone(), read.order_id.clone(), state, filled,
+                ).await.map_err(err)?;
+                Ok::<_, String>((read, state, filled))
+            }.await;
+            match observed {
+                Err(cause) => reason = cause,
+                Ok((read, state, filled)) => {
+                    intent = reload().await?;
+                    order = Some(read);
+                    let reconcile = async {
+                        crate::source_capture::capture_account_sources(
+                            &r.observer, &r.private_ws, &r.execution,
+                        ).await.map_err(err)?;
+                        if state.terminal() {
+                            let read = order.as_ref().ok_or("SPOT_SALE_ORDER_MISSING")?;
+                            let at = terminal_order_update_time(Some(read))?
+                                .ok_or("TERMINAL_ORDER_UPDATE_TIME_INVALID")?;
+                            owner.acknowledge_local_terminal_close(
+                                deadline(), account.to_owned(), id.clone(), read.order_id.clone(), filled, at,
+                            ).await.map_err(err)?;
+                        }
+                        let lots = r.execution.store.active_lots(deadline(), intent.instrument_id.clone()).await.map_err(err)?;
+                        okx_trade_execution::finance::cash_spot_owned_base(
+                            &intent.instrument_id, &intent.plan.original_intent_id, &lots,
+                        ).map_err(err)
+                    }.await;
+                    match reconcile {
+                        Ok(quantity) => {
+                            owned = Some(exact(quantity));
+                            complete = state.terminal();
+                            released = complete;
+                            reason = if complete { "SPOT_SALE_TERMINAL_VERIFIED" } else { "SPOT_SALE_OPEN" }.into();
+                        }
+                        Err(cause) => reason = cause,
+                    }
+                }
+            }
+        }
+        let recovery = if complete {
+            RecoveryOutcome::Settled
+        } else {
+            RecoveryOutcome::Pending { reason_code: Some(reason.clone()) }
+        };
+        Ok((
+            TradeOutcome::Status(StatusOutcome::CashSpotSale(Box::new(status_readback(
+                CashSpotSaleStatus {
+                    intent,
+                    venue_order: order,
+                    reason_code: reason,
+                    financial_complete: complete,
+                    local_owned_base: owned,
+                    local_reserve_released: released,
+                },
+                StatusQuality {
+                    execution: if complete { "verified" } else { "not_evaluated" },
+                    financial: if complete { "verified" } else { "pending" },
+                    entry_settlement: "not_applicable",
+                    protection: "not_evaluated",
+                },
+                (!complete).then_some("SPOT_SALE_RECONCILIATION_PENDING"),
+                !complete,
+            )))),
+            recovery,
+        ))
+    }
+
     pub(in crate::trade_service) async fn status_intent_with_recovery(
         &self,
         r: &Arc<AccountResources>,
@@ -827,8 +960,8 @@ impl TradeService {
             okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
                 return self.status_cash_spot(r, intent).await;
             }
-            okx_trade_execution::TradeIntentReadback::CashSpotSale(_) => {
-                return Err("SPOT_SALE_STATUS_NOT_IMPLEMENTED".into());
+            okx_trade_execution::TradeIntentReadback::CashSpotSale(intent) => {
+                return self.status_cash_sale(r, intent).await;
             }
         };
         // Historical fee/notional is a recorded fact, not an authorized entry.

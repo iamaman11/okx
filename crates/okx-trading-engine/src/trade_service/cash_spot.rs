@@ -11,7 +11,8 @@ use okx_ipc_contracts::{
     trading::{OrderConstraints, Protection, Sizing},
 };
 use okx_trade_execution::{
-    CashSpotIntentPlan, CashSpotPlanSources, IntentState,
+    CashSpotIntentPlan, CashSpotPlanSources, CashSpotSaleIntentPlan, IntentState,
+    finance::{CashSpotSellInput, cash_spot_sell_quantity},
     risk::{CashSpotBuyPlan, CashSpotOrderType},
 };
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -194,6 +195,7 @@ struct CashSpotObservation {
     max_notional_usd: Decimal,
     best_ask: String,
     best_ask_size: String,
+    best_bid: String,
     quote_exchange_timestamp_ms: String,
     sources: CashSpotPlanSources,
 }
@@ -303,7 +305,7 @@ impl TradeService {
         }
         let mut trace = PreviewTrace::new();
         let observed = self
-            .observe_cash_spot(resource, plan.purchase.instrument_id(), until, &mut trace)
+            .observe_cash_spot(resource, plan.purchase.instrument_id(), false, until, &mut trace)
             .await?;
         if resource.private_ws.status().await.connection_generation != generation
             || !resource.source_identity_ready().await
@@ -322,6 +324,7 @@ impl TradeService {
         &self,
         resource: &AccountResources,
         instrument: &str,
+        sell: bool,
         until: Instant,
         trace: &mut PreviewTrace,
     ) -> Result<CashSpotObservation, String> {
@@ -361,11 +364,12 @@ impl TradeService {
             instrument: spec.clone(),
         };
         trace.advance(PreviewStage::OwnFunds);
+        let funds_currency = if sell { base } else { currency };
         let funds = resource
             .observer
             .spot_cash_funds_until(
                 &resource.configuration.account_key.verified_uid,
-                currency,
+                funds_currency,
                 until,
             )
             .await
@@ -387,7 +391,7 @@ impl TradeService {
         if Instant::now() >= until {
             return Err("SPOT_PREVIEW_DEADLINE_EXCEEDED".into());
         }
-        if funds.quote_currency != currency {
+        if funds.quote_currency != funds_currency {
             return Err("SPOT_FUNDS_CURRENCY_MISMATCH".into());
         }
         let sources = CashSpotPlanSources {
@@ -430,9 +434,70 @@ impl TradeService {
                 .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?)?,
             best_ask: market.ticker.best_ask,
             best_ask_size: market.ticker.best_ask_size,
+            best_bid: market.ticker.best_bid,
             quote_exchange_timestamp_ms: market.ticker.exchange_timestamp_ms,
             sources,
         })
+    }
+
+    /// Use the same signed observer for base inventory, never derivative positions.
+    pub(super) async fn observe_cash_sale(
+        &self,
+        resource: &AccountResources,
+        original: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+        requested: Decimal,
+        until: Instant,
+    ) -> Result<(CashSpotSellInput, CashSpotPlanSources, Decimal, Decimal), String> {
+        let generation = resource.private_ws.status().await.connection_generation;
+        if generation == 0 || !resource.source_identity_ready().await {
+            return Err("SPOT_ACCOUNT_SOURCE_UNVERIFIED".into());
+        }
+        let mut trace = PreviewTrace::new();
+        let observed = self
+            .observe_cash_spot(resource, &original.instrument_id, true, until, &mut trace)
+            .await?;
+        let lots = resource
+            .execution
+            .store
+            .active_lots(until, original.instrument_id.clone())
+            .await
+            .map_err(err)?;
+        let owned = okx_trade_execution::finance::cash_spot_owned_base(
+            &original.instrument_id,
+            &original.intent_id,
+            &lots,
+        )
+        .map_err(err)?;
+        if resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await
+        {
+            return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+        }
+        SourceAges::check(&observed.sources, now())?;
+        let input = CashSpotSellInput {
+            requested_base_debit: if requested == Decimal::ZERO { owned } else { requested },
+            owned_base: owned,
+            available_base: observed.available_quote,
+            peer_base_debit: Decimal::ZERO,
+            lot_size: observed.lot,
+            min_base: observed.min_base,
+            max_base: observed.max_base,
+            fee_rate: observed.fee_rate,
+            // Reserve the worst-case base fee, even when charged in quote.
+            // Actual currency and debit come only from the signed fill/bill.
+            fee_in_base: true,
+        };
+        let bid = dec(&observed.best_bid)?;
+        let limit = quantize_executable_price(bid, None, 10, observed.tick, false, "ioc")?;
+        let quote = cash_spot_sell_quantity(&input).map_err(err)?;
+        let usd_notional = quote
+            .order_base
+            .checked_mul(observed.usd_per_quote)
+            .ok_or("SPOT_SALE_NOTIONAL_RANGE")?;
+        if usd_notional > observed.max_notional_usd {
+            return Err("SPOT_SALE_MAX_NOTIONAL_EXCEEDED".into());
+        }
+        Ok((input, observed.sources, limit, observed.tick))
     }
 
     #[allow(clippy::too_many_arguments)] // Existing request and source scope; no second owner.
@@ -478,7 +543,7 @@ impl TradeService {
         )?;
         let effective = ceiling.map_or(requested, |cap| cap.min(requested));
         let observed = self
-            .observe_cash_spot(resource, instrument, until, trace)
+            .observe_cash_spot(resource, instrument, false, until, trace)
             .await?;
         let mut sources = observed.sources.clone();
         let currency = observed.quote_currency.as_str();
@@ -619,6 +684,24 @@ pub(super) fn cash_buy_venue_terms(plan: &CashSpotBuyPlan) -> Result<CashPlaceOr
     .map_err(err)
 }
 
+pub(super) fn cash_sale_venue_terms(
+    instrument: &str,
+    plan: &CashSpotSaleIntentPlan,
+) -> Result<CashPlaceOrderTerms, String> {
+    CashPlaceOrderTerms::new(
+        instrument,
+        ApiOrderSide::Sell,
+        match plan.order_type {
+            CashSpotOrderType::Limit => ApiOrderType::Limit,
+            CashSpotOrderType::Fok => ApiOrderType::Fok,
+            CashSpotOrderType::Ioc => ApiOrderType::Ioc,
+        },
+        plan.quote.order_base,
+        plan.limit_price,
+    )
+    .map_err(err)
+}
+
 /// Cash readback: terminal no-send requires the original financial release proof.
 /// Validate the actual bounded cash order, not a derivative position.
 pub(super) fn verify_cash_order(
@@ -626,10 +709,32 @@ pub(super) fn verify_cash_order(
     order: &okx_api::TradeOrderDetails,
 ) -> Result<(IntentState, Decimal), String> {
     let plan = &intent.plan.purchase;
+    verify_cash_order_terms(
+        intent, order, "buy", plan.estimate().gross_base, plan.limit_price(), plan.order_type(),
+    )
+}
+
+pub(super) fn verify_cash_sale_order(
+    intent: &okx_trade_execution::StoredIntent<CashSpotSaleIntentPlan>,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(IntentState, Decimal), String> {
+    verify_cash_order_terms(
+        intent, order, "sell", intent.plan.quote.order_base, intent.plan.limit_price, intent.plan.order_type,
+    )
+}
+
+fn verify_cash_order_terms<P>(
+    intent: &okx_trade_execution::StoredIntent<P>,
+    order: &okx_api::TradeOrderDetails,
+    side: &str,
+    quantity: Decimal,
+    limit: Decimal,
+    order_type: CashSpotOrderType,
+) -> Result<(IntentState, Decimal), String> {
     if order.order_id.is_empty()
         || order.client_order_id != intent.client_order_id
         || order.instrument_id != intent.instrument_id
-        || order.side != "buy"
+        || order.side != side
         || order.trade_mode != "cash"
         || !matches!(order.position_side.as_str(), "" | "net")
         || intent
@@ -639,10 +744,9 @@ pub(super) fn verify_cash_order(
     {
         return Err("SPOT_ORDER_READBACK_IDENTITY_MISMATCH".into());
     }
-    let quantity = plan.estimate().gross_base;
     if dec(&order.size)? != quantity
-        || dec(&order.price)? != plan.limit_price()
-        || order.order_type != plan.order_type().as_str()
+        || dec(&order.price)? != limit
+        || order.order_type != order_type.as_str()
     {
         return Err("SPOT_ORDER_READBACK_PLAN_MISMATCH".into());
     }
@@ -658,11 +762,13 @@ pub(super) fn verify_cash_order(
         }
         _ => return Err("SPOT_ORDER_READBACK_FILL_INVALID".into()),
     };
-    if filled > Decimal::ZERO
-        && (dec(&order.average_fill_price)? <= Decimal::ZERO
-            || dec(&order.average_fill_price)? > plan.limit_price())
-    {
-        return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
+    if filled > Decimal::ZERO {
+        let price = dec(&order.average_fill_price)?;
+        if price <= Decimal::ZERO || (side == "buy" && price > limit)
+            || (side == "sell" && price < limit)
+        {
+            return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());
+        }
     }
     Ok((state, filled))
 }
