@@ -328,12 +328,17 @@ impl TradeService {
                     })
                     .collect::<Vec<_>>();
                 let mut cash_reads = Vec::new();
-                let active_cash_algos = if cash_protections.is_empty() {
+                if cash_algos.is_some() && !cash_protections.is_empty() {
+                    return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
+                }
+                // A prepared/reserved first cash purchase also needs the
+                // entire account's algo inventory. The absence of existing
+                // owned lots cannot prove the absence of an external SPOT algo.
+                let active_cash_algos = if native_census.cash_intents.is_empty()
+                    || cash_algos.is_some()
+                {
                     None
                 } else {
-                    if cash_algos.is_some() {
-                        return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
-                    }
                     let read_deadline = until.unwrap_or_else(deadline);
                     let inventory = r
                         .observer
@@ -351,6 +356,12 @@ impl TradeService {
                         &cash_protections,
                     )?;
                     for check in &cash_protections {
+                        verify_cash_pending_stop(
+                            &inventory.samples,
+                            &check.0.instrument_id,
+                            &check.0.client_order_id,
+                            &check.1.algo_id,
+                        )?;
                         let (proof, received) = tokio::time::timeout_at(
                             read_deadline.into(),
                             super::recovery::fresh_recovery_cash_protection(
@@ -757,6 +768,71 @@ fn verify_cash_terminal_balance(
         return Err("SPOT_TERMINAL_BASE_BALANCE_UNPROVEN".into());
     }
     Ok(())
+}
+
+/// The account-wide inventory and the independent full stop GET must agree
+/// on the same live instrument, client identity and protective order.
+fn verify_cash_pending_stop(
+    samples: &[okx_api::PendingProtectiveAlgoSample],
+    instrument: &str,
+    client: &str,
+    algo: &str,
+) -> Result<(), String> {
+    let mut matching = samples.iter().filter(|sample| sample.algo_order_id == algo);
+    let sample = matching
+        .next()
+        .ok_or("COHORT_SPOT_PROTECTION_NOT_PENDING")?;
+    if matching.next().is_some()
+        || sample.instrument_id != instrument
+        || sample.client_order_id != client
+        || sample.order_type != "conditional"
+        || sample.state != "live"
+    {
+        return Err("COHORT_SPOT_PROTECTION_INVENTORY_MISMATCH".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cash_inventory_tests {
+    use super::*;
+
+    #[test]
+    fn protected_cash_inventory_requires_exact_live_identity() {
+        let sample = okx_api::PendingProtectiveAlgoSample {
+            instrument_id: "BTC-USDT".into(),
+            algo_order_id: "123".into(),
+            client_order_id: "cashstop001".into(),
+            order_type: "conditional".into(),
+            state: "live".into(),
+        };
+        let verify = |rows: &[okx_api::PendingProtectiveAlgoSample]| {
+            verify_cash_pending_stop(rows, "BTC-USDT", "cashstop001", "123")
+        };
+        assert!(verify(std::slice::from_ref(&sample)).is_ok());
+        assert!(verify(&[]).is_err());
+        assert!(verify(&[sample.clone(), sample.clone()]).is_err());
+        for wrong in [
+            okx_api::PendingProtectiveAlgoSample {
+                instrument_id: "ETH-USDT".into(),
+                ..sample.clone()
+            },
+            okx_api::PendingProtectiveAlgoSample {
+                client_order_id: "foreign".into(),
+                ..sample.clone()
+            },
+            okx_api::PendingProtectiveAlgoSample {
+                order_type: "oco".into(),
+                ..sample.clone()
+            },
+            okx_api::PendingProtectiveAlgoSample {
+                state: "pause".into(),
+                ..sample.clone()
+            },
+        ] {
+            assert!(verify(&[wrong]).is_err());
+        }
+    }
 }
 
 /// A complete native census proves that all venue obligations are owned

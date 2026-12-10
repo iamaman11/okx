@@ -62,6 +62,49 @@ async fn risk_book_contract_native_capture_and_public_execute_require_original_o
 }
 
 #[tokio::test]
+async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_post() {
+    let fixture = fixture().await;
+    let mut request = execute();
+    let key = "native_cash_acceptance_fence_001";
+    if let TradeRequest::Execute {
+        idempotency_key,
+        instrument,
+        sizing,
+        ..
+    } = &mut request
+    {
+        *idempotency_key = key.into();
+        *instrument = "BTC-USDT".into();
+        *sizing = okx_ipc_contracts::trading::Sizing::EntryBudgetUsd {
+            entry_budget_usd: "10".into(),
+        };
+    } else {
+        unreachable!("recorded command is Execute");
+    }
+    assert!(request.valid());
+    let result = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+        .await;
+    assert_eq!(
+        result.unwrap_err(),
+        "CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED"
+    );
+    let retained = fixture
+        .owner
+        .lookup_intent(
+            fixture.config.account_key.wire(),
+            okx_trade_execution::TradeIntentLookup::IdempotencyKey(key.into()),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+    assert!(retained.is_none());
+    assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_maintenance_installs_original_opening_before_market_admission() {
     let fixture = fixture().await;
     let (shutdown, stopped) = watch::channel(false);
