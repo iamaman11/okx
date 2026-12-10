@@ -1682,19 +1682,34 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(bind(&trigger).is_err());
         assert!(verify_stop(&protection).is_err());
         assert!(stop(&input).unwrap().is_none());
-        assert!(!AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 56).unwrap());
-        assert!(!AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap());
+        assert!(
+            !AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 56).unwrap()
+        );
+        assert!(
+            !AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap()
+        );
         let mut covered_fills = fills_cursor.clone();
         covered_fills.watermark = 55;
         let mut covered_bills = bills_cursor.clone();
         covered_bills.watermark = 55;
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &covered_fills).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &covered_bills).unwrap();
-        assert!(AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap());
-        assert_eq!(AccountStore::verify_cash_owned_inventory_sql(
-            &tx, scope, &claim.instrument_id, &claim.original_intent_id, &claim.original_plan_hash,
-        ).unwrap(), input.owned_base);
-        tx.execute_batch("ROLLBACK TO stop_no_child; RELEASE stop_no_child").unwrap();
+        assert!(
+            AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap()
+        );
+        assert_eq!(
+            AccountStore::verify_cash_owned_inventory_sql(
+                &tx,
+                scope,
+                &claim.instrument_id,
+                &claim.original_intent_id,
+                &claim.original_plan_hash,
+            )
+            .unwrap(),
+            input.owned_base
+        );
+        tx.execute_batch("ROLLBACK TO stop_no_child; RELEASE stop_no_child")
+            .unwrap();
         let mut foreign = trigger.clone();
         foreign.algo_id = "124".into();
         assert!(bind(&foreign).is_err());

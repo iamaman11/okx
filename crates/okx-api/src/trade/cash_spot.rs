@@ -220,10 +220,16 @@ impl CashStopOrderRequest {
     ) -> Result<i64, OkxError> {
         self.verify_terms(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_NO_CHILD_UNVERIFIED".into());
-        let updated = source.update_time_ms.parse::<i64>().map_err(|_| invalid())?;
+        let updated = source
+            .update_time_ms
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
         let valid_state = match source.state.as_str() {
             "canceled" => matches!(source.failure_code.as_str(), "" | "0"),
-            "order_failed" => source.failure_code.parse::<u32>().is_ok_and(|code| code > 0),
+            "order_failed" => source
+                .failure_code
+                .parse::<u32>()
+                .is_ok_and(|code| code > 0),
             _ => false,
         };
         if !valid_state
@@ -232,7 +238,11 @@ impl CashStopOrderRequest {
             || !source.latest_order_id.is_empty()
             || !source.child_order_ids.is_empty()
             || (!source.trigger_time_ms.is_empty()
-                && source.trigger_time_ms.parse::<i64>().ok().is_none_or(|t| t < 0 || t > updated))
+                && source
+                    .trigger_time_ms
+                    .parse::<i64>()
+                    .ok()
+                    .is_none_or(|t| t < 0 || t > updated))
         {
             return Err(invalid());
         }
@@ -397,7 +407,12 @@ mod tests {
         let mut failed = canceled.clone();
         failed["state"] = json!("order_failed");
         failed["failCode"] = json!("51008");
-        assert_eq!(request.verify_no_child_terminal(&serde_json::from_value(failed).unwrap()).unwrap(), 55);
+        assert_eq!(
+            request
+                .verify_no_child_terminal(&serde_json::from_value(failed).unwrap())
+                .unwrap(),
+            55
+        );
         for (field, value) in [
             ("state", json!("partially_failed")),
             ("state", json!("order_failed")),
@@ -412,7 +427,11 @@ mod tests {
         ] {
             let mut bad = canceled.clone();
             bad[field] = value;
-            assert!(request.verify_no_child_terminal(&serde_json::from_value(bad).unwrap()).is_err());
+            assert!(
+                request
+                    .verify_no_child_terminal(&serde_json::from_value(bad).unwrap())
+                    .is_err()
+            );
         }
     }
 

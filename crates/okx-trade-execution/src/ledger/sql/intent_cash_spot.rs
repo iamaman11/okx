@@ -968,7 +968,13 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"));
         }
-        if Self::operation_sql(db, Some(scope), &format!("cash-stop-no-child:{}", p.intent_id))?.is_some() {
+        if Self::operation_sql(
+            db,
+            Some(scope),
+            &format!("cash-stop-no-child:{}", p.intent_id),
+        )?
+        .is_some()
+        {
             return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TERMINAL"));
         }
         let owned = Self::verify_cash_owned_inventory_sql(

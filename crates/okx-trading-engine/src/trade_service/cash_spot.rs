@@ -1033,19 +1033,32 @@ impl TradeService {
             }
             if matches!(source.state.as_str(), "canceled" | "order_failed") {
                 let venue_at = request.verify_no_child_terminal(&source).map_err(err)?;
-                let inventory = resource.observer.pending_account_algo_risk_until(until).await.map_err(err)?;
+                let inventory = resource
+                    .observer
+                    .pending_account_algo_risk_until(until)
+                    .await
+                    .map_err(err)?;
                 // A truncated sample must never prove absence of our algo.
-                if !inventory.complete_within_bound || inventory.rows != inventory.samples.len()
-                    || inventory.samples.iter().any(|row| row.algo_order_id == source.algo_order_id
-                        || row.client_order_id == claim.client_order_id)
+                if !inventory.complete_within_bound
+                    || inventory.rows != inventory.samples.len()
+                    || inventory.samples.iter().any(|row| {
+                        row.algo_order_id == source.algo_order_id
+                            || row.client_order_id == claim.client_order_id
+                    })
                 {
                     return Err("SPOT_STOP_NO_CHILD_INVENTORY_UNPROVEN".into());
                 }
                 let inventory_at = i64::try_from(inventory.received_at_ms)
                     .map_err(|_| "SPOT_STOP_NO_CHILD_INVENTORY_TIME")?;
-                if inventory_at < venue_at || resource.private_ws.status().await.connection_generation != generation
-                    || !resource.source_identity_ready().await || Instant::now() >= until
-                    || !crate::config::evidence_fresh(inventory_at, now(), crate::config::ACCOUNT_MAX_AGE_MS)
+                if inventory_at < venue_at
+                    || resource.private_ws.status().await.connection_generation != generation
+                    || !resource.source_identity_ready().await
+                    || Instant::now() >= until
+                    || !crate::config::evidence_fresh(
+                        inventory_at,
+                        now(),
+                        crate::config::ACCOUNT_MAX_AGE_MS,
+                    )
                 {
                     return Err("SPOT_STOP_NO_CHILD_SOURCE_CHANGED".into());
                 }
@@ -1061,7 +1074,10 @@ impl TradeService {
                     inventory_read_at_ms: inventory_at,
                     source_digest: super::digest(&(&source, &inventory))?,
                 };
-                let proof = owner.record_cash_stop_no_child(until, account.to_owned(), proof).await.map_err(err)?;
+                let proof = owner
+                    .record_cash_stop_no_child(until, account.to_owned(), proof)
+                    .await
+                    .map_err(err)?;
                 return Ok(CashSpotProtectionReadback::TerminalWithoutChild {
                     proof,
                     reason_code: "SPOT_STOP_TERMINAL_WITHOUT_CHILD_EXPOSURE_REMAINS",

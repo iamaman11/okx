@@ -536,21 +536,27 @@ impl AccountStore {
         Self::verify_cash_stop_no_child_sql(tx, scope, proof, now)?;
         let key = format!("cash-stop-no-child:{}", proof.original_intent_id);
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
-            let saved: crate::finance::CashSpotStopNoChild = serde_json::from_str(&prior.result_ref)
-                .map_err(|_| StoreError::Invalid("SPOT_STOP_NO_CHILD_CORRUPT"))?;
+            let saved: crate::finance::CashSpotStopNoChild =
+                serde_json::from_str(&prior.result_ref)
+                    .map_err(|_| StoreError::Invalid("SPOT_STOP_NO_CHILD_CORRUPT"))?;
             let mut same = proof.clone();
             same.source_digest = saved.source_digest.clone();
             same.inventory_read_at_ms = saved.inventory_read_at_ms;
             if prior.kind != "CASH_SPOT_STOP_NO_CHILD"
                 || prior.request_hash != proof.original_plan_hash
-                || saved != same || proof.inventory_read_at_ms < saved.inventory_read_at_ms
+                || saved != same
+                || proof.inventory_read_at_ms < saved.inventory_read_at_ms
             {
                 return Err(StoreError::Invalid("SPOT_STOP_NO_CHILD_CONFLICT"));
             }
             return Ok(saved);
         }
         let owned = Self::verify_cash_owned_inventory_sql(
-            tx, scope, &proof.instrument_id, &proof.original_intent_id, &proof.original_plan_hash,
+            tx,
+            scope,
+            &proof.instrument_id,
+            &proof.original_intent_id,
+            &proof.original_plan_hash,
         )?;
         let claim = Self::cash_spot_stop_claim_sql(tx, scope, &proof.original_intent_id)?
             .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
@@ -574,7 +580,8 @@ impl AccountStore {
         id: &str,
         funds_at: i64,
     ) -> StoreResult<Option<String>> {
-        let Some(prior) = Self::operation_sql(db, Some(scope), &format!("cash-stop-no-child:{id}"))?
+        let Some(prior) =
+            Self::operation_sql(db, Some(scope), &format!("cash-stop-no-child:{id}"))?
         else {
             return Ok(None);
         };
@@ -589,12 +596,15 @@ impl AccountStore {
         }
         Self::verify_cash_stop_no_child_sql(db, scope, &saved, prior.committed_at)?;
         for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
-            let Some(cursor) = Self::entry_settlement_cursor_sql(db, Some(scope), source, partition)?
+            let Some(cursor) =
+                Self::entry_settlement_cursor_sql(db, Some(scope), source, partition)?
             else {
                 return Ok(None);
             };
-            if cursor.generation <= 0 || !cursor.cursor.is_empty()
-                || !cursor.coverage_gaps.is_empty() || cursor.watermark < saved.inventory_read_at_ms
+            if cursor.generation <= 0
+                || !cursor.cursor.is_empty()
+                || !cursor.coverage_gaps.is_empty()
+                || cursor.watermark < saved.inventory_read_at_ms
             {
                 return Ok(None);
             }
@@ -743,7 +753,9 @@ impl AccountStore {
             if !Self::cash_stop_terminal_released_sql(tx, scope, id, read_floor)? {
                 return Err(denied());
             }
-            if let Some(no_child) = Self::cash_stop_no_child_released_sql(tx, scope, id, read_floor)? {
+            if let Some(no_child) =
+                Self::cash_stop_no_child_released_sql(tx, scope, id, read_floor)?
+            {
                 proofs.push(no_child);
             } else {
                 let receipt =

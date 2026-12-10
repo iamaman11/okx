@@ -421,7 +421,11 @@ pub struct TradeAlgoOrderDetails {
     pub actual_size: String,
     #[serde(rename = "uTime", default, skip_serializing_if = "String::is_empty")]
     pub update_time_ms: String,
-    #[serde(rename = "subAlgoIdList", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        rename = "subAlgoIdList",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub child_algo_ids: Vec<String>,
     #[serde(rename = "ordId", default, skip_serializing_if = "String::is_empty")]
     pub latest_order_id: String,
