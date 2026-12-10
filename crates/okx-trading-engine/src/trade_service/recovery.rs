@@ -67,6 +67,78 @@ async fn fresh_recovery_protection(
     }
     Ok((digest(&value)?, received))
 }
+// History uses the same immutable ordinary-order terms as live SPOT
+// Status. This is observation only, never a new POST or a release grant.
+fn recovery_cash_order(order: &okx_api::HistoricalOrder) -> okx_api::TradeOrderDetails {
+    okx_api::TradeOrderDetails {
+        parent_algo_id: String::new(),
+        parent_algo_client_id: String::new(),
+        instrument_id: order.instrument_id.clone(),
+        order_id: order.order_id.clone(),
+        client_order_id: order.client_order_id.clone(),
+        side: order.side.clone(),
+        position_side: order.position_side.clone(),
+        trade_mode: order.trade_mode.clone(),
+        order_type: order.order_type.clone(),
+        price: order.px.clone(),
+        size: order.sz.clone(),
+        accumulated_fill_size: order.accumulated_fill_size.clone(),
+        average_fill_price: order.average_fill_price.clone(),
+        state: order.state.clone(),
+        creation_time_ms: order.creation_time_ms.clone(),
+        update_time_ms: order.update_time_ms.clone(),
+    }
+}
+
+fn recovery_order_identity<P>(
+    intent: &StoredIntent<P>,
+    instrument: &str,
+    client: &str,
+    order: &str,
+) -> Result<(), String> {
+    if order.is_empty()
+        || client.is_empty()
+        || intent.instrument_id != instrument
+        || intent.client_order_id != client
+        || intent
+            .exchange_order_id
+            .as_deref()
+            .is_some_and(|id| id != order)
+    {
+        return Err("STORAGE_RECOVERY_ORDER_IDENTITY_MISMATCH".into());
+    }
+    Ok(())
+}
+
+fn recovery_history_order(
+    intent: &okx_trade_execution::TradeIntentReadback,
+    order: &okx_api::HistoricalOrder,
+) -> Result<(), String> {
+    use okx_trade_execution::TradeIntentReadback;
+    match intent {
+        TradeIntentReadback::Contract(intent) => recovery_order_identity(
+            intent,
+            &order.instrument_id,
+            &order.client_order_id,
+            &order.order_id,
+        ),
+        TradeIntentReadback::CashSpot(intent) => {
+            if order.instrument_type != "SPOT" {
+                return Err("STORAGE_RECOVERY_CASH_PRODUCT_MISMATCH".into());
+            }
+            super::cash_spot::verify_cash_order(intent, &recovery_cash_order(order))?;
+            Ok(())
+        }
+        TradeIntentReadback::CashSpotSale(intent) => {
+            if order.instrument_type != "SPOT" {
+                return Err("STORAGE_RECOVERY_CASH_PRODUCT_MISMATCH".into());
+            }
+            super::cash_spot::verify_cash_sale_order(intent, &recovery_cash_order(order))?;
+            Ok(())
+        }
+    }
+}
+
 fn recovery_positions(rows: &[okx_observation::AccountPositionState]) -> Result<String, String> {
     let mut identity = Vec::new();
     for p in rows {
@@ -198,7 +270,7 @@ impl TradeService {
             let known = r
                 .execution
                 .store
-                .lookup_intent(
+                .lookup_product_intent(
                     deadline(),
                     crate::execution_store::IntentLookup::new(
                         okx_trade_execution::TradeIntentLookup::ClientOrderId(client),
@@ -208,14 +280,7 @@ impl TradeService {
                 .await
                 .map_err(err)?
                 .ok_or("STORAGE_RECOVERY_LOST_ORDER_FACT")?;
-            if known.instrument_id != order.instrument_id
-                || known
-                    .exchange_order_id
-                    .as_ref()
-                    .is_some_and(|id| id != &order.order_id)
-            {
-                return Err("STORAGE_RECOVERY_ORDER_IDENTITY_MISMATCH".into());
-            }
+            recovery_history_order(&known, &order)?;
         }
         let snapshot = crate::source_capture::capture_account_sources(
             &r.observer,
@@ -325,20 +390,45 @@ impl TradeService {
                 .client_order_id
                 .clone()
                 .ok_or("STORAGE_RECOVERY_UNATTRIBUTED_ORDER")?;
-            if r.execution
+            let known = r
+                .execution
                 .store
-                .lookup_intent(
+                .lookup_product_intent(
                     deadline(),
                     crate::execution_store::IntentLookup::new(
-                        okx_trade_execution::TradeIntentLookup::ClientOrderId(client),
+                        okx_trade_execution::TradeIntentLookup::ClientOrderId(client.clone()),
                     )
                     .map_err(err)?,
                 )
                 .await
                 .map_err(err)?
-                .is_none()
-            {
-                return Err("STORAGE_RECOVERY_UNATTRIBUTED_ORDER".into());
+                .ok_or("STORAGE_RECOVERY_UNATTRIBUTED_ORDER")?;
+            use okx_trade_execution::TradeIntentReadback;
+            match &known {
+                TradeIntentReadback::Contract(intent) => {
+                    recovery_order_identity(
+                        intent,
+                        &pending.instrument_id,
+                        &client,
+                        &pending.order_id,
+                    )?;
+                }
+                TradeIntentReadback::CashSpot(intent) => {
+                    recovery_order_identity(
+                        intent,
+                        &pending.instrument_id,
+                        &client,
+                        &pending.order_id,
+                    )?;
+                }
+                TradeIntentReadback::CashSpotSale(intent) => {
+                    recovery_order_identity(
+                        intent,
+                        &pending.instrument_id,
+                        &client,
+                        &pending.order_id,
+                    )?;
+                }
             }
         }
         recovery_generation(
@@ -590,6 +680,32 @@ async fn recovery_position_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_cash_history_preserves_native_order_terms() {
+        let history: okx_api::HistoricalOrder = serde_json::from_value(json!({
+            "instType": "SPOT", "instId": "BTC-USDT", "ordId": "123",
+            "clOrdId": "cash-order", "tdMode": "cash", "side": "sell",
+            "ordType": "ioc", "px": "100", "sz": "0.1",
+            "accFillSz": "0.04", "avgPx": "101", "state": "canceled",
+            "cTime": "10", "uTime": "11"
+        }))
+        .unwrap();
+        let order = recovery_cash_order(&history);
+        assert_eq!(order.instrument_id, "BTC-USDT");
+        assert_eq!(order.order_id, "123");
+        assert_eq!(order.client_order_id, "cash-order");
+        assert_eq!(order.trade_mode, "cash");
+        assert_eq!(order.side, "sell");
+        assert_eq!(order.order_type, "ioc");
+        assert_eq!(order.price, "100");
+        assert_eq!(order.size, "0.1");
+        assert_eq!(order.accumulated_fill_size, "0.04");
+        assert_eq!(order.average_fill_price, "101");
+        assert_eq!(order.state, "canceled");
+        assert_eq!(order.creation_time_ms, "10");
+        assert_eq!(order.update_time_ms, "11");
+    }
+
     fn restored() -> okx_trade_execution::AccountStore {
         let directory = std::env::temp_dir().join(format!(
             "okx-recovery-{}-{}",
