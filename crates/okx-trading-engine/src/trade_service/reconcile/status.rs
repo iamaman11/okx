@@ -2,6 +2,9 @@
 use super::*;
 use okx_api::CancelOrderRequest;
 
+type CashOrderVerifier<P> =
+    fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<(IntentState, Decimal), String>;
+
 /// A durable finance witness is only complete with an independent bill-link
 /// proof.  The variants are also the unchanged public trade.status wire states.
 #[derive(Debug, serde::Serialize)]
@@ -495,10 +498,7 @@ impl TradeService {
         &self,
         r: &AccountResources,
         intent: &StoredIntent<P>,
-        verify: fn(
-            &StoredIntent<P>,
-            &okx_api::TradeOrderDetails,
-        ) -> Result<(IntentState, Decimal), String>,
+        verify: CashOrderVerifier<P>,
     ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
         let read = r
             .execution
