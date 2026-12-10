@@ -889,6 +889,126 @@ impl TradeService {
         Ok(claim)
     }
 
+    /// Close holds the account mutation lease. Use the existing single-send
+    /// protection cancellation, then read independent exchange evidence.
+    /// The ACK alone never releases BASE or authorizes an ordinary sale.
+    pub(super) async fn clear_cash_stop_for_close(
+        &self,
+        resource: &AccountResources,
+        intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+        until: Instant,
+    ) -> Result<bool, String> {
+        use super::protection_cleanup::{
+            ProtectionCleanupStep, protection_cleanup_step, send_protection_cleanup_after_admission,
+        };
+        let generation = resource.private_ws.status().await.connection_generation;
+        if generation == 0 || !resource.source_identity_ready().await {
+            return Err("SPOT_STOP_ACCOUNT_SOURCE_UNVERIFIED".into());
+        }
+        let mut readback = self.recover_cash_stop(resource, intent, until, false).await;
+        if let CashSpotProtectionReadback::LiveOrderVerified { receipt, .. } = &readback {
+            let request = okx_api::CancelAlgoOrderRequest {
+                instrument_id: intent.instrument_id.clone(),
+                algo_order_id: receipt.algo_id.clone(),
+            };
+            let key = format!("cash-stop-cancel:{}", receipt.algo_id);
+            let hash = super::digest(&(&intent.intent_id, &intent.plan_hash, &request))?;
+            let timing = resource
+                .execution
+                .clock
+                .clock_evidence()
+                .await
+                .map_err(err)?
+                .mutation_timing(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+                )
+                .map_err(err)?;
+            let rate = resource
+                .execution
+                .trade
+                .admit_cancel_algo_order(&request)
+                .map_err(err)?;
+            if resource.private_ws.status().await.connection_generation != generation
+                || !resource.source_identity_ready().await
+                || Instant::now() >= until
+                || !crate::config::evidence_fresh(
+                    receipt.verified_at,
+                    now(),
+                    crate::config::ACCOUNT_MAX_AGE_MS,
+                )
+            {
+                return Err("SPOT_STOP_CANCEL_SOURCE_CHANGED".into());
+            }
+            match protection_cleanup_step(&resource.execution.store, &key, &hash, until).await? {
+                ProtectionCleanupStep::SendOnce => {
+                    if resource.private_ws.status().await.connection_generation != generation
+                        || !resource.source_identity_ready().await
+                        || Instant::now() >= until
+                    {
+                        return Err("SPOT_STOP_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
+                    }
+                    let outcome = tokio::time::timeout_at(
+                        until.into(),
+                        send_protection_cleanup_after_admission(
+                            &resource.execution.trade,
+                            &request,
+                            &timing,
+                            &rate,
+                        ),
+                    )
+                    .await;
+                    if !matches!(outcome, Ok(Ok(()))) {
+                        tracing::warn!(
+                            owner = "trade.spot.close",
+                            reason_code = "SPOT_STOP_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT",
+                        );
+                    }
+                }
+                ProtectionCleanupStep::Inspect | ProtectionCleanupStep::Confirmed => {}
+            }
+            readback = self.recover_cash_stop(resource, intent, until, false).await;
+        }
+        match &readback {
+            CashSpotProtectionReadback::NotClaimed => return Ok(false),
+            CashSpotProtectionReadback::TerminalWithoutChild { .. }
+            | CashSpotProtectionReadback::TriggeredOrderVerified { .. } => {}
+            CashSpotProtectionReadback::Pending { reason_code } => {
+                return Err(reason_code.clone());
+            }
+            _ => return Err("SPOT_STOP_CANCEL_READBACK_PENDING_NO_RESUBMIT".into()),
+        }
+        // The child link is bound before capture. The existing sale reserve
+        // separately rechecks complete cursors and a newer signed balance.
+        tokio::time::timeout_at(
+            until.into(),
+            crate::source_capture::capture_account_sources(
+                &resource.observer,
+                &resource.private_ws,
+                &resource.execution,
+            ),
+        )
+        .await
+        .map_err(|_| "SPOT_STOP_CANCEL_CAPTURE_DEADLINE")?
+        .map_err(err)?;
+        if resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await
+            || Instant::now() >= until
+        {
+            return Err("SPOT_STOP_CANCEL_SOURCE_CHANGED".into());
+        }
+        match self.settle_cash_stop_readback(resource, readback, until).await {
+            CashSpotProtectionReadback::TerminalWithoutChild { .. } => Ok(false),
+            CashSpotProtectionReadback::TriggeredSaleSettled { settlement, .. } => {
+                Ok(settlement.remaining_base == Decimal::ZERO)
+            }
+            CashSpotProtectionReadback::Pending { reason_code } => Err(reason_code),
+            _ => Err("SPOT_STOP_CHILD_EXECUTION_PENDING".into()),
+        }
+    }
+
     /// Called after the existing source capture. A terminal order is not
     /// itself a financial proof. Do not retry POST or release central risk.
     pub(super) async fn settle_cash_stop_readback(

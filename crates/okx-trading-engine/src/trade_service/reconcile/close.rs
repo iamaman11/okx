@@ -24,6 +24,27 @@ impl TradeService {
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
         let (state, _) = self.authority(r, governance).await?;
+        // Bind the user's request before any protective cancellation. An
+        // identical retry can reconcile it; a different body cannot reuse
+        // the key while the ordinary sale intent has not yet been prepared.
+        r.execution
+            .store
+            .begin_operation(
+                until,
+                crate::execution_store::OperationId::new(format!(
+                    "cash-close-request:{}",
+                    digest(&key)?
+                ))
+                .map_err(err)?,
+                body_hash.clone(),
+                "cash_spot_close".into(),
+            )
+            .await
+            .map_err(err)?;
+        if self.clear_cash_stop_for_close(r, original, until).await? {
+            drop(capacity);
+            return self.status_intent(r, &original.intent_id, None).await;
+        }
         let generation = r.private_ws.status().await.connection_generation;
         let (input, sources, limit_price, tick_size) = self
             .observe_cash_sale(r, original, Decimal::ZERO, until)

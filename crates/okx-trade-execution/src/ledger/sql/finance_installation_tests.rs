@@ -1370,7 +1370,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         // Simulate cancellation arriving before the original debit ACK.
         // This isolated branch must retain central exposure and recover
         // the same partial revision, not synthesize a replacement.
-        tx.execute_batch("SAVEPOINT partial_ack_after_cancel").unwrap();
+        tx.execute_batch("SAVEPOINT partial_ack_after_cancel")
+            .unwrap();
         AccountStore::record_order_readback_sql(
             &tx,
             Some(scope),

@@ -108,7 +108,7 @@ fn decide_cleanup(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProtectionCleanupStep {
+pub(super) enum ProtectionCleanupStep {
     SendOnce,
     Inspect,
     Confirmed,
@@ -116,10 +116,11 @@ enum ProtectionCleanupStep {
 
 // BEGIN and its receipt are the only authority to send. A repeated BEGIN is
 // never permission to repeat a possibly accepted exchange cancellation.
-async fn protection_cleanup_step(
+pub(super) async fn protection_cleanup_step(
     store: &ExecutionStore,
     key: &str,
     hash: &str,
+    until: Instant,
 ) -> Result<ProtectionCleanupStep, String> {
     let key = key.to_owned();
     let hash = hash.to_owned();
@@ -127,7 +128,7 @@ async fn protection_cleanup_step(
 
     if owner
         .begin_operation(
-            deadline(),
+            until,
             account.into(),
             key.clone(),
             hash.clone(),
@@ -139,7 +140,7 @@ async fn protection_cleanup_step(
         return Ok(ProtectionCleanupStep::SendOnce);
     }
     let old = owner
-        .operation(deadline(), account.into(), key)
+        .operation(until, account.into(), key)
         .await
         .map_err(err)?
         .ok_or("PROTECTION_CLEANUP_BEGIN_MISSING")?;
@@ -153,7 +154,7 @@ async fn protection_cleanup_step(
 // The exact same authenticated cancellation and ACK verdict are exercised
 // by the direct recorded-HTTP regression and by the live Status owner.
 // An ambiguous response is UNKNOWN, never authorization to resend.
-async fn send_protection_cleanup_after_admission(
+pub(super) async fn send_protection_cleanup_after_admission(
     trade: &okx_api::TradeApi,
     request: &okx_api::CancelAlgoOrderRequest,
     timing: &okx_api::MutationTiming,
@@ -502,7 +503,7 @@ pub(super) async fn cleanup_flat_protection(
         .mutation_timing(5000)
         .map_err(err)?;
     let rate = deps.trade.admit_cancel_algo_order(&request).map_err(err)?;
-    match protection_cleanup_step(deps.store, &key, &hash).await? {
+    match protection_cleanup_step(deps.store, &key, &hash, deadline()).await? {
         ProtectionCleanupStep::Confirmed => {
             trace_cleanup(&deps, facts, ProtectionTraceEvent::Verified);
             return Ok(());
