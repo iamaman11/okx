@@ -10,6 +10,7 @@ pub struct NativeRecoveryProof {
     pub generation: i64,
     pub observed_at_ms: i64,
     pub expected_receipts_digest: String,
+    pub expected_cash_protections_digest: String,
     pub active_reservations: u64,
     pub occupied_loss_usd: String,
     pub cumulative_loss_usd: String,
@@ -43,6 +44,59 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+    /// Read the original immutable protective-child binding. No mutation,
+    /// new ownership, or permission to release risk is granted by this read.
+    pub async fn recovery_cash_stop_child(
+        &self,
+        deadline: Instant,
+        account: String,
+        instrument: String,
+        client: String,
+        order: String,
+        at: i64,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopTrigger>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let scope = (&installation[..], &account[..]);
+            super::source_permission::require_source_account(&tx, &installation, Some(&account))?;
+            let binding = AccountStore::cash_stop_source_owner_sql(
+                &tx,
+                scope,
+                &instrument,
+                &client,
+                &order,
+                at,
+            )?
+            .map(|(binding, _claim)| binding);
+            tx.commit()?;
+            Ok(binding)
+        })
+        .await
+    }
+
+    pub async fn recovery_cash_protections(
+        &self,
+        deadline: Instant,
+        account: String,
+    ) -> StoreResult<Vec<(crate::finance::CashSpotStopClaim, crate::ProtectionReceipt)>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let scope = (&installation[..], &account[..]);
+            let current = AccountStore::recovery_snapshot_sql(
+                &tx,
+                Some(scope),
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            let result =
+                AccountStore::recovery_cash_protections_sql(&tx, scope, &current.active_receipts)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn recovery_snapshot(
         &self,
         deadline: Instant,
@@ -112,6 +166,18 @@ impl UnifiedFinanceHandle {
                     serde_json::to_vec(&current.active_receipts).map_err(|_| invalid())?
                 )
             );
+            let cash_protections = AccountStore::recovery_cash_protections_sql(
+                &tx,
+                (&installation, &account),
+                &current.active_receipts,
+            )?;
+            let cash_digest = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&cash_protections).map_err(|_| invalid())?)
+            );
+            if cash_digest != proof.expected_cash_protections_digest {
+                return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_PROOF_CHANGED"));
+            }
             for receipt in &current.active_receipts {
                 let reservation = crate::risk::read_unified_campaign_reservation(
                     &tx,

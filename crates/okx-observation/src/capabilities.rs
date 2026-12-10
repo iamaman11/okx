@@ -238,6 +238,7 @@ mod tests {
                 max_market_size: None,
                 max_limit_amount: None,
                 max_market_amount: None,
+                max_stop_size: None,
                 contract_type: Some("linear".to_owned()),
                 contract_value: Some("1000".to_owned()),
                 contract_value_currency: Some("DOGE".to_owned()),

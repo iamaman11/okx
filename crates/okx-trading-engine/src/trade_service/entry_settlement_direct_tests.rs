@@ -135,6 +135,8 @@ async fn native_entry_preconditions_reject_before_financial_mutation() {
     assert_eq!(missing.intent_id, intent.intent_id);
     assert_eq!(missing.intent_revision, intent.revision);
     let alien = TradeOrderDetails {
+        parent_algo_id: String::new(),
+        parent_algo_client_id: String::new(),
         instrument_id: intent.instrument_id.clone(),
         order_id: "foreign-order".into(),
         client_order_id: "foreign-client".into(),

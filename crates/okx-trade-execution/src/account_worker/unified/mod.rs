@@ -81,8 +81,8 @@ mod source_stops;
 mod terminal_status;
 mod unsent_status;
 pub use native_admission::{
-    NativePostDecision, NativePostRequest, NativeReserveDecision, NativeReserveRequest,
-    ReportedRiskCensus,
+    NativeCashReserveRequest, NativePostDecision, NativePostRequest, NativeReserveDecision,
+    NativeReserveRequest, ReportedRiskCensus,
 };
 mod reserve_source;
 pub(crate) use reservation::{native_reservation_receipt_sql, reserve_native_sql};
@@ -197,6 +197,12 @@ pub(crate) enum UnifiedFinanceWrite {
         input: crate::risk::ReserveInput,
         census: crate::risk::VerifiedCensus,
     },
+    ReserveCashSpot {
+        campaign: String,
+        input: crate::risk::ReserveInput,
+        census: crate::risk::VerifiedCensus,
+        observation: Box<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
+    },
     InstallReportedOpening {
         source: crate::risk::NativeOpeningSource,
         census: ReportedOpeningCensus,
@@ -277,6 +283,18 @@ pub(crate) enum UnifiedFinanceWrite {
         account: String,
         decision: crate::Decision,
         intent: crate::NewIntent,
+    },
+    /// Manual cash PREPARE through the original command/savepoint.
+    /// Preparation alone cannot create a reserve or authorize a venue POST.
+    PrepareCashSpot {
+        account: String,
+        decision: crate::Decision,
+        intent: Box<crate::NewIntent<crate::CashSpotIntentPlan>>,
+    },
+    PrepareCashSpotSale {
+        account: String,
+        decision: crate::Decision,
+        intent: Box<crate::NewIntent<crate::CashSpotSaleIntentPlan>>,
     },
     /// An installation-wide policy update, including all original account
     /// policy rows and the campaign RiskBook CAS revision, in ONE COMMIT.

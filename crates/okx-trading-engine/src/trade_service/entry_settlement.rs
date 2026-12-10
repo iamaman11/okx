@@ -22,6 +22,7 @@ pub(super) enum EntrySettlementOutcome {
     AlreadyConfirmed,
     LateRevisionAcknowledged,
     TerminalReplayConfirmed,
+    ZeroFillEvidenceBound,
     RevisionAcknowledged,
 }
 
@@ -94,17 +95,64 @@ pub(super) async fn settle_incremental_entry(
     governance: &RwLock<Option<CentralGovernanceSnapshot>>,
     sql_deadline: fn() -> Instant,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
-    settle_inner(account, i, order, store, risk, governance, sql_deadline).await
+    let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+        .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition);
+    settle_inner(
+        account,
+        i,
+        order,
+        store,
+        risk,
+        governance,
+        sql_deadline,
+        partition,
+        verified_order_readback,
+    )
+    .await
 }
 
-async fn settle_inner(
+pub(super) async fn settle_cash_entry(
     account: &AccountKey,
-    i: &StoredIntent,
+    i: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+    order: &TradeOrderDetails,
+    store: &ExecutionStore,
+    risk: &NativeRiskClient,
+    governance: &RwLock<Option<CentralGovernanceSnapshot>>,
+    sql_deadline: fn() -> Instant,
+) -> Result<EntrySettlementOutcome, EntrySettlementError> {
+    settle_inner(
+        account,
+        i,
+        Some(order),
+        store,
+        risk,
+        governance,
+        sql_deadline,
+        Some("SPOT"),
+        |intent, venue| {
+            let (state, filled) = super::cash_spot::verify_cash_order(intent, venue)?;
+            if state != intent.state {
+                return Err("SPOT_ORDER_READBACK_STATE_CONFLICT".into());
+            }
+            Ok(filled)
+        },
+    )
+    .await
+}
+
+// Only the order verifier and source partition differ by product. The
+// original source receipts, money CAS and acknowledgement remain common.
+#[allow(clippy::too_many_arguments)]
+async fn settle_inner<P>(
+    account: &AccountKey,
+    i: &StoredIntent<P>,
     order: Option<&TradeOrderDetails>,
     store: &ExecutionStore,
     risk: &NativeRiskClient,
     governance: &RwLock<Option<CentralGovernanceSnapshot>>,
     sql_deadline: fn() -> Instant,
+    partition: Option<&str>,
+    verify_order: impl FnOnce(&StoredIntent<P>, &TradeOrderDetails) -> Result<Decimal, String>,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
     use EntrySettlementStage as Stage;
     use SettlementFailureKind as Kind;
@@ -145,15 +193,21 @@ async fn settle_inner(
             "PARTIAL_ENTRY_ORDER_STATE_UNVERIFIED".into(),
         ));
     }
-    let filled = verified_order_readback(i, venue).map_err(|reason| {
-        let kind = if reason == "ORDER_READBACK_IDENTITY_MISMATCH" {
+    let filled = verify_order(i, venue).map_err(|reason| {
+        let kind = if matches!(
+            reason.as_str(),
+            "ORDER_READBACK_IDENTITY_MISMATCH" | "SPOT_ORDER_READBACK_IDENTITY_MISMATCH"
+        ) {
             Kind::Conflict
         } else {
             Kind::Failed
         };
         failure(Stage::Identity, kind, reason)
     })?;
-    if filled <= Decimal::ZERO {
+    let cash_zero_fill = partition == Some("SPOT")
+        && filled == Decimal::ZERO
+        && i.state == okx_trade_execution::IntentState::Cancelled;
+    if filled <= Decimal::ZERO && !cash_zero_fill {
         return Err(failure(
             Stage::VenueVerification,
             Kind::Failed,
@@ -172,15 +226,13 @@ async fn settle_inner(
         .central_receipt(sql_deadline(), id)
         .await
         .map_err(store_failure)?;
-    let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-        .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition)
-        .ok_or_else(|| {
-            failure(
-                Stage::SourceCoverage,
-                Kind::Failed,
-                "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
-            )
-        })?;
+    let partition = partition.ok_or_else(|| {
+        failure(
+            Stage::SourceCoverage,
+            Kind::Failed,
+            "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
+        )
+    })?;
     let fill_cursor = store
         .cursor(sql_deadline(), "fills".into(), partition.into())
         .await
@@ -282,15 +334,41 @@ async fn settle_inner(
                 )
                 .await
                 .map_err(store_failure)?;
-            return if recorded.is_some_and(|w| w.kind == "ENTRY_SETTLEMENT_PROVEN") {
-                Ok(EntrySettlementOutcome::AlreadyConfirmed)
-            } else {
-                Err(failure(
+            if !recorded.is_some_and(|w| w.kind == "ENTRY_SETTLEMENT_PROVEN") {
+                return Err(failure(
                     Stage::Settlement,
                     Kind::Failed,
                     "RELEASED_ENTRY_TERMINAL_SOURCE_MISSING".into(),
-                ))
-            };
+                ));
+            }
+            if cash_zero_fill {
+                // A released zero-fill proof must still match today's
+                // original sources. Never hide a later contradictory fill
+                // or bill behind the previous release acknowledgement.
+                let proof = store
+                    .bind_terminal_entry_settlement(
+                        sql_deadline(),
+                        i.intent_id.clone(),
+                        venue_at,
+                        filled,
+                        through,
+                    )
+                    .await
+                    .map_err(store_failure)?;
+                if proof.reservation_key != receipt.reservation_key
+                    || proof.plan_hash != i.plan_hash
+                    || proof.venue_order_id != venue.order_id
+                    || proof.venue_filled_quantity != Decimal::ZERO
+                    || proof.cumulative_entry_usd != Decimal::ZERO
+                {
+                    return Err(failure(
+                        Stage::Identity,
+                        Kind::Conflict,
+                        "SPOT_ZERO_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+                    ));
+                }
+            }
+            return Ok(EntrySettlementOutcome::AlreadyConfirmed);
         }
         if !i.state.terminal() {
             return Err(failure(
@@ -383,6 +461,34 @@ async fn settle_inner(
             Kind::AwaitingEvidence,
             "LATE_ENTRY_SETTLEMENT_CAS_BUSY".into(),
         ));
+    }
+    if cash_zero_fill {
+        // The original SQL owner checks the durable terminal quantity, POST
+        // causality and complete signed fill/bill coverage. Binding this
+        // zero-money proof does not settle RiskBook or release its reserve.
+        let proof = store
+            .bind_terminal_entry_settlement(
+                sql_deadline(),
+                i.intent_id.clone(),
+                venue_at,
+                filled,
+                through,
+            )
+            .await
+            .map_err(store_failure)?;
+        if proof.reservation_key != receipt.reservation_key
+            || proof.plan_hash != i.plan_hash
+            || proof.venue_order_id != venue.order_id
+            || proof.venue_filled_quantity != Decimal::ZERO
+            || proof.cumulative_entry_usd != Decimal::ZERO
+        {
+            return Err(failure(
+                Stage::Identity,
+                Kind::Conflict,
+                "SPOT_ZERO_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+            ));
+        }
+        return Ok(EntrySettlementOutcome::ZeroFillEvidenceBound);
     }
     // A terminal settlement may already have been bound during an earlier
     // Status which could not RELEASE because another terminal reservation
@@ -502,6 +608,42 @@ async fn settle_inner(
                 .acknowledge_partial_entry_settlement(sql_deadline(), committed)
                 .await
                 .map_err(store_failure)?;
+            if partition == "SPOT" {
+                if proof.venue_filled_quantity != filled {
+                    // The preceding immutable revision was recovered. Do not
+                    // claim that today's larger execution is already settled.
+                    return Err(failure(
+                        Stage::Settlement,
+                        Kind::AwaitingEvidence,
+                        "SPOT_ENTRY_NEW_FILL_SETTLEMENT_PENDING".into(),
+                    ));
+                }
+                if i.state.terminal() {
+                    // Protection needs the terminal acquisition proof while
+                    // owned BASE remains. Do not wait for flat-position release.
+                    let terminal = store
+                        .bind_terminal_entry_settlement(
+                            sql_deadline(),
+                            i.intent_id.clone(),
+                            venue_at,
+                            filled,
+                            through,
+                        )
+                        .await
+                        .map_err(store_failure)?;
+                    if terminal.reservation_key != receipt.reservation_key
+                        || terminal.plan_hash != i.plan_hash
+                        || terminal.venue_order_id != venue.order_id
+                        || terminal.venue_filled_quantity != filled
+                    {
+                        return Err(failure(
+                            Stage::Identity,
+                            Kind::Conflict,
+                            "SPOT_TERMINAL_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+                        ));
+                    }
+                }
+            }
             return Ok(EntrySettlementOutcome::RevisionAcknowledged);
         }
         if !matches!(

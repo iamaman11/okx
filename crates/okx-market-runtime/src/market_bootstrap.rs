@@ -61,6 +61,16 @@ pub struct ResearchReferenceCapture {
     pub http_delivery: CapturedHttpDelivery,
 }
 
+/// Cash market evidence from the original public reference and ticker endpoints.
+#[derive(Debug, Clone)]
+pub struct SpotQuoteCapture {
+    pub reference: ResearchReferenceCapture,
+    pub ticker: okx_observation::TickerState,
+    pub raw_body: Vec<u8>,
+    pub acquired_at_ms: String,
+    pub http_delivery: CapturedHttpDelivery,
+}
+
 #[derive(Debug, Error)]
 pub enum MarketBootstrapError {
     #[error("instrument '{0}' is not present in the reference registry")]
@@ -251,7 +261,17 @@ impl MarketBootstrapper {
         &self,
         instrument_id: &str,
     ) -> Result<ResearchReferenceCapture, MarketBootstrapError> {
-        let instrument_type = InstrumentType::Swap;
+        self.current_reference(InstrumentType::Swap, instrument_id)
+            .await
+    }
+
+    /// The original typed public reference source, including cash SPOT.
+    /// No derivative contract size, funding or settlement currency is invented.
+    pub async fn current_reference(
+        &self,
+        instrument_type: InstrumentType,
+        instrument_id: &str,
+    ) -> Result<ResearchReferenceCapture, MarketBootstrapError> {
         let captured = self
             .public_data
             .instrument_captured(instrument_type, instrument_id)
@@ -272,6 +292,37 @@ impl MarketBootstrapper {
         })
     }
 
+    /// Capture cash top of book without requesting derivative-only sources.
+    pub async fn spot_quote(
+        &self,
+        instrument_id: &str,
+    ) -> Result<SpotQuoteCapture, MarketBootstrapError> {
+        let reference = self
+            .current_reference(InstrumentType::Spot, instrument_id)
+            .await?;
+        if reference.instrument.state != "live" {
+            return Err(MarketError::InstrumentNotLive(instrument_id.to_owned()).into());
+        }
+        let captured = self
+            .api
+            .ticker_captured(InstrumentType::Spot, instrument_id)
+            .await?;
+        let acquired_at_ms = Timestamp::now().as_millisecond().max(1).to_string();
+        let row = captured
+            .rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| okx_api::OkxError::Response("PUBLIC_TICKER_CARDINALITY".into()))?;
+        let ticker = okx_observation::market::spot_ticker_from_public(&reference.instrument, row)?;
+        Ok(SpotQuoteCapture {
+            reference,
+            ticker,
+            raw_body: captured.raw_body,
+            acquired_at_ms,
+            http_delivery: captured.http_delivery,
+        })
+    }
+
     pub async fn snapshot(
         &self,
         reference: &ReferenceRegistry,
@@ -281,6 +332,9 @@ impl MarketBootstrapper {
             MarketBootstrapError::ReferenceInstrumentNotFound(instrument_id.to_owned())
         })?;
         let instrument_type = instrument.instrument_type;
+        if instrument_type == InstrumentType::Spot {
+            return Err(MarketError::UnsupportedInstrumentType("SPOT".into()).into());
+        }
         let funding_required = match instrument.funding_requirement {
             FundingRequirement::Required => true,
             FundingRequirement::NotApplicable => false,
@@ -519,6 +573,7 @@ mod tests {
                 max_market_size: "100000".to_owned(),
                 max_limit_amount: String::new(),
                 max_market_amount: String::new(),
+                max_stop_size: String::new(),
                 contract_type: "linear".to_owned(),
                 contract_value: "1000".to_owned(),
                 contract_value_currency: "DOGE".to_owned(),

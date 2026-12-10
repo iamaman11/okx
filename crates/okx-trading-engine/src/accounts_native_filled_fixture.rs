@@ -257,7 +257,7 @@ pub(super) async fn opened_market_with_public_client(
     (stop, task, socket, public)
 }
 
-pub(super) async fn install_fixture_opening(fixture: &NativeFixture) {
+pub(crate) async fn install_fixture_opening(fixture: &NativeFixture) {
     // `fixture()` has already connected the complete governed cohort and
     // committed all six independently captured history frontiers. Invoke the
     // exact strict policy application and captured-source opening producer

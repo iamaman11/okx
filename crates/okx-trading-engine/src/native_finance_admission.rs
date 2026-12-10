@@ -88,6 +88,55 @@ fn checked(result: RiskResult) -> Result<RiskResult, &'static str> {
     }
 }
 
+/// Translate the already verified cohort proof once for all native products.
+pub(crate) fn native_post_request(
+    command: &RiskCommand,
+    strategy_finance: Option<okx_trade_execution::FinancialAdmissionRequest>,
+) -> Result<NativePostRequest, &'static str> {
+    let RiskCommandAction::BeginPost {
+        reservation_key,
+        plan_sha256,
+        policy_revision,
+        expected_risk_book_sequence,
+        source_proof_sha256,
+        census,
+        causal_proof,
+    } = &command.action
+    else {
+        return Err("NATIVE_POST_COMMAND_REQUIRED");
+    };
+    if !command.valid() {
+        return Err("NATIVE_POST_PRODUCER_INVALID");
+    }
+    Ok(NativePostRequest {
+        strategy_finance,
+        reservation_key: AdmissionReservationKey::new(reservation_key.clone())
+            .map_err(|_| "NATIVE_ADMISSION_IDENTITY_REQUIRED")?,
+        plan_sha256: plan_sha256.clone(),
+        source_proof_digest: source_proof_sha256.clone(),
+        policy_revision: *policy_revision,
+        expected_sequence: *expected_risk_book_sequence,
+        census: reported(census)?,
+        causal: PostCausalProof {
+            reserve_anchor: causal_proof.reserve_anchor.clone(),
+            native_incarnation: causal_proof.native_incarnation.clone(),
+            elapsed_to_proof_ms: causal_proof.elapsed_to_proof_ms,
+            account_reads: causal_proof
+                .account_reads
+                .iter()
+                .map(|a| PostAccountRead {
+                    account_key: a.account_key.clone(),
+                    private_generation: a.private_generation,
+                    source_read_id: a.source_read_id.clone(),
+                    content_digest: a.content_digest.clone(),
+                    started_after_held_ms: a.started_after_held_ms,
+                    completed_after_held_ms: a.completed_after_held_ms,
+                })
+                .collect(),
+        },
+    })
+}
+
 impl NativeFinanceRisk {
     pub(crate) async fn reserve_produced(
         &self,
@@ -202,43 +251,13 @@ impl NativeFinanceRisk {
         }
         let RiskCommandAction::BeginPost {
             reservation_key,
-            plan_sha256,
             policy_revision,
-            expected_risk_book_sequence,
-            source_proof_sha256,
-            census,
-            causal_proof,
+            ..
         } = &command.action
         else {
             return Err(input("NATIVE_POST_COMMAND_REQUIRED"));
         };
-        let request = NativePostRequest {
-            strategy_finance,
-            reservation_key: AdmissionReservationKey::new(reservation_key.clone())
-                .map_err(|_| input("NATIVE_ADMISSION_IDENTITY_REQUIRED"))?,
-            plan_sha256: plan_sha256.clone(),
-            source_proof_digest: source_proof_sha256.clone(),
-            policy_revision: *policy_revision,
-            expected_sequence: *expected_risk_book_sequence,
-            census: reported(census).map_err(input)?,
-            causal: PostCausalProof {
-                reserve_anchor: causal_proof.reserve_anchor.clone(),
-                native_incarnation: causal_proof.native_incarnation.clone(),
-                elapsed_to_proof_ms: causal_proof.elapsed_to_proof_ms,
-                account_reads: causal_proof
-                    .account_reads
-                    .iter()
-                    .map(|a| PostAccountRead {
-                        account_key: a.account_key.clone(),
-                        private_generation: a.private_generation,
-                        source_read_id: a.source_read_id.clone(),
-                        content_digest: a.content_digest.clone(),
-                        started_after_held_ms: a.started_after_held_ms,
-                        completed_after_held_ms: a.completed_after_held_ms,
-                    })
-                    .collect(),
-            },
-        };
+        let request = native_post_request(&command, strategy_finance).map_err(input)?;
         let decision = self
             .owner
             .begin_post_reported(self.campaign.clone(), request)

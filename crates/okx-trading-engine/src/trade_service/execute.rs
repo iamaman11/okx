@@ -273,6 +273,23 @@ fn place_ack_verdict(
     }
 }
 
+fn completion_ack_verdict(
+    reply: &okx_api::TradeResponse<okx_api::OrderOperationAck>,
+    client_order_id: &str,
+    cash_sale: bool,
+) -> PlaceAckVerdict {
+    let verdict = place_ack_verdict(reply, client_order_id);
+    if cash_sale && verdict == PlaceAckVerdict::ExplicitRejected {
+        let ack = &reply.data[0];
+        if !ack.order_id.is_empty()
+            || !okx_trade_execution::finance::cash_sale_definitive_rejection(&ack.status_code)
+        {
+            return PlaceAckVerdict::Unknown;
+        }
+    }
+    verdict
+}
+
 struct PostFxFence<'a> {
     owner: &'a AccountResources,
     conversion: &'a UsdConversion,
@@ -995,7 +1012,7 @@ impl TradeService {
         let prior = r
             .execution
             .store
-            .lookup_intent(
+            .lookup_product_intent(
                 until,
                 crate::execution_store::IntentLookup::new(
                     okx_trade_execution::TradeIntentLookup::IdempotencyKey(key),
@@ -1005,10 +1022,27 @@ impl TradeService {
             .await
             .map_err(err)?;
         if let Some(i) = prior {
-            if !existing_request_hash_matches(&i.request_hash, &body_hash, &historical_raw_hash) {
+            let (intent_id, request_hash) = match i {
+                okx_trade_execution::TradeIntentReadback::Contract(i) => {
+                    (i.intent_id, i.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpot(i) => {
+                    (i.intent_id, i.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpotSale(i) => {
+                    (i.intent_id, i.request_hash)
+                }
+            };
+            if !existing_request_hash_matches(&request_hash, &body_hash, &historical_raw_hash) {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            return self.replay_bound_intent(r, &i.intent_id, capacity).await;
+            return self.replay_bound_intent(r, &intent_id, capacity).await;
+        }
+        // New cash exposure stays fenced until execution, settlement and
+        // protection are all supported. Existing requests still use Status.
+        let cash = super::cash_spot::cash_pair_address(instrument);
+        if cash && !super::cash_spot::CASH_EXECUTION_ACCEPTED {
+            return Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into());
         }
         // If this key is NEW, an unavailable semaphore remains a strict
         // no-send rejection. A concurrent task that created the intent
@@ -1062,6 +1096,19 @@ impl TradeService {
                 "BUDGET_BOUND_BREACH",
                 ExecuteRiskReleaseState::NotReserved,
             );
+        }
+        if cash {
+            return self
+                .execute_cash_buy(
+                    r,
+                    &state,
+                    &control,
+                    request,
+                    body_hash,
+                    until,
+                    (_capacity, _new_risk_admission),
+                )
+                .await;
         }
         let plan = self
             .plan_execute_until(
@@ -1370,9 +1417,280 @@ impl TradeService {
 
         drop(_new_risk_admission);
         drop(_capacity);
-        self.finish_execute_outcome(r, &id, &client_id, result, central)
+        self.finish_execute_outcome(r, &id, &client_id, result, central, false)
             .await
     }
+    /// The cash producer uses the existing preparation, reservation, cohort
+    /// and one-shot transport. Public admission stays fenced until the owned
+    /// sale and protection lifecycle is accepted; no alternate executor.
+    #[allow(clippy::too_many_arguments)] // The existing command, authority and permits.
+    async fn execute_cash_buy(
+        &self,
+        r: &Arc<AccountResources>,
+        state: &CentralGovernanceSnapshot,
+        control: &AccountControl,
+        request: &TradeRequest,
+        body_hash: String,
+        until: Instant,
+        permits: (
+            tokio::sync::SemaphorePermit<'_>,
+            Option<tokio::sync::SemaphorePermit<'_>>,
+        ),
+    ) -> Result<TradeOutcome, String> {
+        use okx_trade_execution::account_worker::{
+            AdmissionIntentId, AdmissionRunId, NativeCashReserveRequest, NativePostDecision,
+            NativeReserveDecision,
+        };
+        let TradeRequest::Execute {
+            idempotency_key,
+            operation,
+            strategy_instance,
+            instrument,
+            side,
+            sizing,
+            order,
+            protection,
+            ..
+        } = request
+        else {
+            return Err("EXECUTE_REQUIRED".into());
+        };
+        if *operation != TradeOperation::Open
+            || *side != PositionSide::Long
+            || strategy_instance != "manual"
+            || r.configuration.account_key.environment
+                != okx_ipc_contracts::accounts::Environment::Real
+        {
+            return Err("SPOT_MANUAL_REAL_BUY_REQUIRED".into());
+        }
+        let (owner, account) = r.execution.store.scope();
+        owner
+            .ensure_manual_instance(until, account.to_owned())
+            .await
+            .map_err(err)?;
+        let preview = self
+            .preview_cash_spot_buy(
+                r,
+                control,
+                state.state.revision,
+                instrument,
+                sizing,
+                order,
+                protection.as_ref(),
+                until,
+            )
+            .await?;
+        let plan = preview.intent_plan;
+        // The current native risk owner has an explicit USDT cash contract.
+        if plan.purchase.quote_currency() != "USDT" {
+            return Err("SPOT_NATIVE_USDT_REQUIRED".into());
+        }
+        let client_id = body_hash[..32].to_owned();
+        let id = format!("intent_{client_id}");
+        let mut intent = NewIntent {
+            intent_id: id.clone(),
+            idempotency_key: idempotency_key.clone(),
+            request_hash: body_hash.clone(),
+            client_order_id: client_id.clone(),
+            deadline: now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
+            plan_hash: String::new(),
+            policy_revision: state.state.revision as i64,
+            risk_increase: true,
+            instrument_id: instrument.clone(),
+            plan,
+        };
+        intent.plan_hash = intent
+            .cash_plan_hash(owner.installation_id(), account)
+            .map_err(err)?;
+        let decision = Decision {
+            decision_id: format!("decision_{client_id}"),
+            instance_id: None,
+            decision_at: now(),
+            input_digest: digest(&(body_hash, &intent.plan))?,
+            policy_revision: intent.policy_revision,
+            code_version: crate::accounts::build_release().into(),
+        };
+        let prepared = owner
+            .prepare_cash_spot_admission(until, account.to_owned(), decision, intent)
+            .await
+            .map_err(err)?;
+        tracing::Span::current().record("intent_id", prepared.intent_id.as_str());
+        if prepared.state != IntentState::Prepared {
+            drop(permits);
+            return self.status_intent(r, &prepared.intent_id, None).await;
+        }
+        let venue = super::cash_spot::cash_buy_venue_terms(&prepared.plan.purchase)?
+            .with_client_order_id(&prepared.client_order_id)
+            .map_err(err)?;
+        let generation = r.private_ws.status().await.connection_generation;
+        let before_reserve = async {
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
+            let census = self.census_until(state, until).await?;
+            if generation == 0 || r.private_ws.status().await.connection_generation != generation {
+                return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+            }
+            Ok::<_, String>((
+                current,
+                sources,
+                crate::native_finance_admission::reported(&census)?,
+            ))
+        }
+        .await;
+        let (current, sources, census) = match before_reserve {
+            Ok(value) => value,
+            Err(reason) => return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await,
+        };
+        let key = self.risk_reservation_key(r, &prepared);
+        let reserve = NativeCashReserveRequest {
+            uid: r.configuration.account_key.verified_uid.clone(),
+            run_id: AdmissionRunId::new("continuous_engine".into()).map_err(err)?,
+            intent_id: AdmissionIntentId::new(prepared.intent_id.clone()).map_err(err)?,
+            plan_sha256: prepared.plan_hash.clone(),
+            policy_revision: state.state.revision,
+            native_incarnation: native_process_incarnation()?.to_owned(),
+            current,
+            sources,
+        };
+        r.execution
+            .store
+            .mark_reserve_attempt(until, prepared.intent_id.clone(), key.clone())
+            .await
+            .map_err(err)?;
+        let campaign = state.state.campaign_id.clone();
+        let (receipt, sequence) = match owner
+            .reserve_cash_spot_reported(until, campaign.clone(), reserve, census)
+            .await
+        {
+            Ok(NativeReserveDecision::Held {
+                receipt,
+                book_sequence,
+                ..
+            }) => (receipt, book_sequence),
+            Ok(NativeReserveDecision::Denied { reason }) => {
+                if owner
+                    .reject_denied_reserve(
+                        deadline(),
+                        account.to_owned(),
+                        id.clone(),
+                        reason.clone(),
+                    )
+                    .await
+                    .is_err()
+                {
+                    return Ok(uncertain(
+                        &id,
+                        "NATIVE_RESERVE_DENIAL_COMMIT_UNCONFIRMED_NO_RESUBMIT",
+                    ));
+                }
+                return completed_no_send_rejection(
+                    Some(&id),
+                    RejectionOrigin::Local,
+                    &reason,
+                    ExecuteRiskReleaseState::NotReserved,
+                );
+            }
+            Err(_) => return Ok(uncertain(&id, "SPOT_RESERVE_OUTCOME_UNPROVEN_NO_RESUBMIT")),
+        };
+        let held_received = Instant::now();
+        if receipt.reservation_key != key
+            || receipt.intent_id != id
+            || receipt.plan_hash != prepared.plan_hash
+            || receipt.account_key != account
+        {
+            return Ok(uncertain(&id, "SPOT_RESERVATION_RECEIPT_MISMATCH"));
+        }
+        let post = async {
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
+            let (census, causal_proof) = self
+                .census_after_held(
+                    state,
+                    held_received,
+                    until,
+                    &key,
+                    (account, &exact(current.usd_per_quote)),
+                    None,
+                )
+                .await?;
+            if r.private_ws.status().await.connection_generation != generation
+                || !r.source_identity_ready().await
+            {
+                return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
+            }
+            let command = self.risk_command(
+                state,
+                format!("fence_{client_id}"),
+                RiskCommandAction::BeginPost {
+                    reservation_key: key.clone(),
+                    plan_sha256: prepared.plan_hash.clone(),
+                    policy_revision: state.state.revision,
+                    expected_risk_book_sequence: sequence,
+                    source_proof_sha256: digest(&census)?,
+                    census,
+                    causal_proof,
+                },
+            );
+            let packet = crate::native_finance_admission::native_post_request(&command, None)?;
+            match owner
+                .begin_cash_spot_post_reported(until, campaign, packet, current, sources)
+                .await
+                .map_err(err)?
+            {
+                NativePostDecision::Authorized { claim, .. } => Ok(claim),
+                NativePostDecision::Denied { reason } => Err(reason),
+            }
+        }
+        .await;
+        let claim = match post {
+            Ok(claim) => claim,
+            Err(reason) => {
+                // A committed BEGIN_POST wins the same SQL writer order.
+                // Never treat a lost reply as permission to send again.
+                return match owner
+                    .reject_and_release_unsent(
+                        deadline(),
+                        account.to_owned(),
+                        id.clone(),
+                        prepared.plan_hash.clone(),
+                        reason.clone(),
+                    )
+                    .await
+                {
+                    Ok(_) => completed_no_send_rejection(
+                        Some(&id),
+                        RejectionOrigin::Local,
+                        &reason,
+                        ExecuteRiskReleaseState::Released,
+                    ),
+                    Err(error) => Ok(uncertain_with_unproved_unsent_resolution(
+                        &id,
+                        &reason,
+                        &err(error),
+                    )),
+                };
+            }
+        };
+        let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
+        let timing = clock
+            .mutation_timing(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+            )
+            .map_err(err)?;
+        if r.private_ws.status().await.connection_generation != generation
+            || !r.source_identity_ready().await
+        {
+            return Ok(uncertain(&id, "SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT"));
+        }
+        let result = self
+            .send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
+            .await?;
+        drop(permits);
+        self.finish_execute_outcome(r, &id, &client_id, result, None, false)
+            .await
+    }
+
     // A transient source capture may be retried only inside the original
     // admission deadline. This phase cannot prepare SQL, reserve risk or POST.
     #[allow(clippy::too_many_arguments)] // The typed Execute fields are one admission command.
@@ -1430,9 +1748,9 @@ impl TradeService {
     /// Every refusal after PREPARE but before RESERVE needs an original
     /// terminal no-send proof, including unsupported entry-cost dimensions.
     /// A failed owner commit remains UNKNOWN, never permission to resubmit.
-    async fn reject_pre_reserve_no_send(
+    async fn reject_pre_reserve_no_send<P>(
         r: &AccountResources,
-        prepared: &StoredIntent,
+        prepared: &StoredIntent<P>,
         reason: &str,
     ) -> Result<TradeOutcome, String> {
         let rejected = prepared.intent_id.clone();
@@ -1542,7 +1860,7 @@ impl TradeService {
             },
         )?;
         let quote = entry_cost_proof.quote.clone();
-        let ceiling = entry_budget::enforced_entry_ceiling(
+        let ceiling = order_terms::enforced_entry_ceiling(
             true,
             true,
             control
@@ -1779,7 +2097,22 @@ impl TradeService {
             price: exact(plan.limit_price),
             attached_algo_orders: if increase { attached } else { Vec::new() },
         };
-        let rate = r.execution.trade.admit_place_order(&venue).map_err(err)?;
+        let claim = native_send_claim.ok_or("NATIVE_SEND_CLAIM_MISSING_NO_POST")?;
+        self.send_claimed_order(r, prepared, (&venue).into(), &timing, until, claim)
+            .await
+    }
+
+    // One typed venue transport and durable send/outcome path for every product.
+    pub(super) async fn send_claimed_order<P>(
+        &self,
+        r: &AccountResources,
+        prepared: &StoredIntent<P>,
+        venue: okx_api::trade::VenuePlaceOrder<'_>,
+        timing: &okx_api::MutationTiming,
+        until: Instant,
+        claim: okx_trade_execution::CommittedVenueSend,
+    ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
+        let rate = r.execution.trade.admit_place_order(venue).map_err(err)?;
         let send = || async {
             if self
                 .governance
@@ -1795,40 +2128,37 @@ impl TradeService {
             }
             r.execution
                 .trade
-                .place_order_after_admission(&venue, &timing, &rate)
+                .place_order_after_admission(venue, timing, &rate)
                 .await
                 .map_err(err)
         };
-        if let Some(claim) = native_send_claim {
-            let owner = self.risk.finance_owner();
-            submission::post_committed_native(
-                &owner,
-                self.accounts.installation_id(),
-                &r.configuration.account_key.wire(),
-                prepared,
-                claim,
-                until,
-                send,
-            )
-            .await
-        } else {
-            Err("NATIVE_SEND_CLAIM_MISSING_NO_POST".into())
-        }
+        let owner = self.risk.finance_owner();
+        submission::post_committed_native(
+            &owner,
+            self.accounts.installation_id(),
+            &r.configuration.account_key.wire(),
+            prepared,
+            claim,
+            until,
+            send,
+        )
+        .await
     }
 
     // POST acknowledgment is not a retry grant. Persist the exact bound
     // outcome first; only an independently verified acceptance can advance
     // through Status. In particular a missing/mismatched ack remains UNKNOWN.
-    async fn finish_execute_outcome(
+    pub(super) async fn finish_execute_outcome(
         &self,
         r: &Arc<AccountResources>,
         id: &str,
         client_order_id: &str,
         result: Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>,
         central: Option<RiskResult>,
+        cash_sale: bool,
     ) -> Result<TradeOutcome, String> {
         match result {
-            Some(response) => match place_ack_verdict(&response, client_order_id) {
+            Some(response) => match completion_ack_verdict(&response, client_order_id, cash_sale) {
                 PlaceAckVerdict::Accepted => {
                     let order_id = response.data[0].order_id.clone();
                     self.record_execute_outcome(
@@ -1851,7 +2181,14 @@ impl TradeService {
                             intent_id: id.to_owned(),
                             state: IntentState::Rejected,
                             exchange_order_id: None,
-                            evidence: "exchange-explicit-rejection".into(),
+                            evidence: if cash_sale {
+                                format!(
+                                    "exchange-explicit-rejection:{}",
+                                    response.data[0].status_code
+                                )
+                            } else {
+                                "exchange-explicit-rejection".into()
+                            },
                             observed_at: now(),
                         },
                     )
@@ -1950,7 +2287,7 @@ impl TradeService {
         build_risk_command(state, id, action)
     }
 
-    fn risk_reservation_key(&self, r: &AccountResources, intent: &StoredIntent) -> String {
+    fn risk_reservation_key<P>(&self, r: &AccountResources, intent: &StoredIntent<P>) -> String {
         [
             "okx",
             "real",
@@ -2133,8 +2470,8 @@ impl TradeService {
                     held_received,
                     until,
                     &key,
-                    &fx.conversion.usd_per_usdt,
-                    &selected,
+                    (&selected.account_key, &fx.conversion.usd_per_usdt),
+                    Some(&selected),
                 )
                 .await?;
             let command = self.risk_command(
@@ -2528,6 +2865,29 @@ mod tests {
             place_ack_verdict(&duplicate_row, client),
             PlaceAckVerdict::Unknown,
         );
+    }
+
+    #[test]
+    fn cash_sale_rejection_requires_definitive_bound_no_order_ack() {
+        let client = "cash-sale-client";
+        for code in ["51000", "51008"] {
+            let reply = venue_ack_fixture("1", client, code, "");
+            assert_eq!(
+                completion_ack_verdict(&reply, client, true),
+                PlaceAckVerdict::ExplicitRejected
+            );
+        }
+        for reply in [
+            venue_ack_fixture("1", client, "50004", ""),
+            venue_ack_fixture("1", client, "51011", ""),
+            venue_ack_fixture("1", client, "51008", "existing-order"),
+            venue_ack_fixture("1", "other-client", "51008", ""),
+        ] {
+            assert_eq!(
+                completion_ack_verdict(&reply, client, true),
+                PlaceAckVerdict::Unknown
+            );
+        }
     }
 
     #[test]
@@ -3103,6 +3463,7 @@ mod tests {
             intent_id: &terminal.intent_id,
             reservation_key: &receipt.reservation_key,
             plan_hash: &terminal.plan_hash,
+            cash_base: None,
         };
         // The pending terminal receipt is allowed ONLY in its own release
         // census; ordinary admission/readiness still denies it.

@@ -99,12 +99,14 @@ impl TradeService {
         intent_id: &str,
         reservation_key: &str,
         plan_hash: &str,
+        cash_base: Option<&str>,
     ) -> Result<NativeRiskCensus, String> {
         let scope = TerminalReleaseCensusScope {
             account_key,
             intent_id,
             reservation_key,
             plan_hash,
+            cash_base,
         };
         Self::census_with_reads(&self.accounts, state, None, None, None, None, Some(scope))
             .await
@@ -117,16 +119,16 @@ impl TradeService {
         held_received: Instant,
         until: Instant,
         reservation: &str,
-        reserved_usd_per_usdt: &str,
-        selected: &PostHeldSelected,
+        selected_fx: (&str, &str),
+        selected: Option<&PostHeldSelected>,
     ) -> Result<(NativeRiskCensus, CausalPostProof), String> {
         let (census, account_reads) = Self::census_with_reads(
             &self.accounts,
             state,
             Some(held_received),
-            Some((&selected.account_key, reserved_usd_per_usdt)),
+            Some(selected_fx),
             Some(until),
-            Some(selected),
+            selected,
             None,
         )
         .await?;
@@ -191,8 +193,28 @@ impl TradeService {
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
                 // a potentially rate-admitted sequence of algo GETs.
-                let algos = if held_received.is_none() {
-                    if let Some(until) = until {
+                // The selected positive cash close uses the entire account's
+                // algo inventory instead of the derivative-only inventory.
+                let cash_algos = if release_scope.is_some_and(|s| s.cash_base.is_some()) {
+                    let inventory = r
+                        .observer
+                        .pending_account_algo_risk_until(deadline())
+                        .await
+                        .map_err(err)?;
+                    if !inventory.complete_within_bound
+                        || inventory.rows != 0
+                        || !inventory.samples.is_empty()
+                    {
+                        return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
+                    }
+                    Some(inventory)
+                } else {
+                    None
+                };
+                let algos = if cash_algos.is_some() {
+                    None
+                } else if held_received.is_none() {
+                    Some(if let Some(until) = until {
                         r.observer
                             .pending_derivative_risk_algos_until(until)
                             .await
@@ -202,20 +224,22 @@ impl TradeService {
                             .pending_derivative_risk_algos()
                             .await
                             .map_err(|e| report("ALGO_INVENTORY_NORMAL", err(e)))?
-                    }
+                    })
                 } else {
-                    // POST-HELD is still within the original Execute's
-                    // monotonic deadline. Previously this branch made 16
-                    // derivative-algo GETs with immediate local rate admission,
-                    // turning a safe NO-SEND throttle into a definitive reject
-                    // of an already durable HELD intent. Use the same bounded
-                    // authenticated read admission as pre-reserve; a missing
-                    // page, changed generation or expired deadline still
-                    // prevents BEGIN_POST.
-                    r.observer
-                        .pending_derivative_risk_algos_until(until.ok_or("POST_DEADLINE_MISSING")?)
-                        .await
-                        .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?
+                    // POST-HELD retains the original bounded read budget.
+                    Some(
+                        r.observer
+                            .pending_derivative_risk_algos_until(
+                                until.ok_or("POST_DEADLINE_MISSING")?,
+                            )
+                            .await
+                            .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?,
+                    )
+                };
+                let (algo_complete, algo_received, algo_samples) = match (&algos, &cash_algos) {
+                    (Some(a), None) => (a.complete_within_bound, a.received_at_ms, &a.samples),
+                    (None, Some(a)) => (a.complete_within_bound, a.received_at_ms, &a.samples),
+                    _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
                 let snapshot = if let Some(witness) = selected {
                     verify_post_held_selected(
@@ -267,15 +291,13 @@ impl TradeService {
                     let fresh_rate = Self::usd_conversion(&snapshot)?.usd_per_usdt;
                     verify_post_held_fx(original_rate, &fresh_rate)?;
                 }
-                if !algos.complete_within_bound
-                    || snapshot.account_uid_fingerprint != c.uid_fingerprint
-                {
+                if !algo_complete || snapshot.account_uid_fingerprint != c.uid_fingerprint {
                     return Err("COHORT_EVIDENCE_INCOMPLETE".into());
                 }
                 // This is the earliest REST response across every pending
                 // derivative-algo scope. Complete coverage is insufficient
                 // if the underlying source timestamp is absent or stale.
-                let algo_source_floor = verified_algo_source_time(algos.received_at_ms, now())
+                let algo_source_floor = verified_algo_source_time(algo_received, now())
                     .map_err(|e| report("ALGO_SOURCE_FRESHNESS", e))?;
                 let mut managed_algos = std::collections::BTreeSet::new();
                 // Native reads all local obligations and financial facts in
@@ -397,8 +419,7 @@ impl TradeService {
                         covered_order_count += 1;
                     }
                 }
-                let observed_algos = algos
-                    .samples
+                let observed_algos = algo_samples
                     .iter()
                     .map(|a| a.algo_order_id.clone())
                     .collect::<std::collections::BTreeSet<_>>();
@@ -420,7 +441,7 @@ impl TradeService {
                 // in the SAME SQL owner before allowing the first to RELEASE.
                 // A stale/unknown lot, live algo or pending order never qualifies.
                 let venue_empty_for_terminal_peers = release_scope.is_some()
-                    && algos.samples.is_empty()
+                    && algo_samples.is_empty()
                     && snapshot.pending_orders.is_empty()
                     && snapshot
                         .positions
@@ -436,11 +457,36 @@ impl TradeService {
                         std::collections::BTreeSet::new()
                     },
                 );
+                let cash_release_matched = native_census.cash_intents.iter().any(|entry| {
+                    entry.terminal_release.as_ref().is_some_and(|proof| {
+                        release_scope.is_some_and(|scope| {
+                            scope.intent_id == proof.intent_id
+                                && scope.account_key == proof.account_key
+                                && scope.plan_hash == proof.plan_hash
+                                && scope.reservation_key == proof.reservation_key
+                                && (entry.flat_close_digest.is_none() || scope.cash_base.is_some())
+                        })
+                    })
+                });
+                if let Some(base) = release_scope.and_then(|scope| scope.cash_base) {
+                    if !cash_release_matched
+                        || !snapshot.pending_orders.is_empty()
+                        || cash_algos.is_none()
+                    {
+                        return Err("SPOT_TERMINAL_ACCOUNT_OBLIGATIONS_UNRESOLVED".into());
+                    }
+                    verify_cash_terminal_balance(&snapshot.balance, base)?;
+                }
+                let contract_release_scope = if cash_release_matched {
+                    None
+                } else {
+                    release_scope
+                };
                 let local_intent_digest = verify_local_intent_coverage_with_managed(
                     &local_intents,
                     &pending_central,
                     &c.account_key,
-                    release_scope,
+                    contract_release_scope,
                     &verified_live_intents,
                     &verified_terminal_peers,
                 )?;
@@ -482,11 +528,16 @@ impl TradeService {
                     &snapshot,
                     &algos,
                     &local_intent_digest,
+                    &native_census.cash_intents,
                     financial.0.source_as_of,
                     &financial.0.daily_loss_usd,
                     &financial.0.drawdown_ratio,
                     &financial.1,
                 ))?;
+                let data = match &cash_algos {
+                    Some(inventory) => digest(&(&data, inventory))?,
+                    None => data,
+                };
                 // Exactly matched native positions, venue orders and
                 // protection algos are already covered by independently held
                 // central RiskBook reservations. External occupancy is zero
@@ -498,7 +549,7 @@ impl TradeService {
                     covered_position_count,
                     snapshot.pending_orders.len(),
                     covered_order_count,
-                    algos.samples.len(),
+                    algo_samples.len(),
                     managed_algos.len(),
                 )?;
                 let occupancy = RiskAccountOccupancy {
@@ -591,6 +642,48 @@ pub(super) fn verified_algo_source_time(
     Ok(source)
 }
 
+/// GET /account/balance is the complete native nonzero balance list. An
+/// absent BASE is zero, not a missing partial WS update. Existing free BASE
+/// belonging to another purchase does not disprove this original close.
+/// Reject liabilities, frozen or unavailable amounts instead of counting
+/// them as settled cash.
+fn verify_cash_terminal_balance(
+    balance: &okx_observation::AccountBalanceState,
+    base: &str,
+) -> Result<(), String> {
+    let mut rows = balance.details.iter().filter(|row| row.currency == base);
+    let Some(row) = rows.next() else {
+        return Ok(());
+    };
+    if rows.next().is_some() {
+        return Err("SPOT_TERMINAL_BASE_BALANCE_AMBIGUOUS".into());
+    }
+    let cash = dec(row
+        .cash_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_CASH_BALANCE_MISSING")?)?;
+    let available = dec(row
+        .available_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_AVAILABLE_BALANCE_MISSING")?)?;
+    let frozen = dec(row
+        .frozen_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_FROZEN_BALANCE_MISSING")?)?;
+    let liabilities = dec(row
+        .liabilities
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_LIABILITIES_MISSING")?)?;
+    if cash < Decimal::ZERO
+        || available != cash
+        || frozen != Decimal::ZERO
+        || liabilities != Decimal::ZERO
+    {
+        return Err("SPOT_TERMINAL_BASE_BALANCE_UNPROVEN".into());
+    }
+    Ok(())
+}
+
 /// A complete native census proves that all venue obligations are owned
 /// by currently held central risk, instead of requiring a flat account.
 /// Worker independently adds those central reservations to its risk book;
@@ -634,7 +727,7 @@ pub(super) fn verify_post_held_entry_sources(
     fx: &UsdConversion,
     observed_at_ms: i64,
 ) -> Result<(), String> {
-    let current_fee = entry_budget::verified_entry_fee_rate(
+    let current_fee = order_terms::verified_entry_fee_rate(
         fee,
         &quote.instrument_id,
         reference_generation,
@@ -690,6 +783,7 @@ pub(super) struct TerminalReleaseCensusScope<'a> {
     pub(super) intent_id: &'a str,
     pub(super) reservation_key: &'a str,
     pub(super) plan_hash: &'a str,
+    pub(super) cash_base: Option<&'a str>,
 }
 
 /// The SQL owner is the authority for the local send state. A missing venue

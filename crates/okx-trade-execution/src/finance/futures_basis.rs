@@ -2,9 +2,12 @@
 //! Pure math: caller must prove complete ordered signed history, account,
 //! product specification and the flat or previously reconciled reset anchor.
 //! This is not a source attestation, SQL mutation, or trading grant.
-use super::{FuturesPositionSide, FuturesVenueBasis, PositionLot, reduce_fifo};
+use super::{
+    FuturesPositionSide, FuturesVenueBasis, PositionLot,
+    exact_decimal::{self, units},
+    reduce_fifo,
+};
 use crate::{StoreError, StoreResult};
-use num_bigint::BigInt;
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
@@ -137,29 +140,16 @@ pub fn futures_strategy_attribution(
         .collect())
 }
 
-// Decimal checked multiplication/addition may round at its representable
-// precision boundary. Verify each result against exact integer arithmetic;
-// never silently round the venue basis to fit a reported PnL.
-fn units(value: Decimal) -> BigInt {
-    BigInt::from(value.mantissa()) * BigInt::from(10_u8).pow(28 - value.scale())
-}
-
 pub(super) fn exact_add(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
-    a.checked_add(b)
-        .filter(|result| units(*result) == units(a) + units(b))
-        .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
+    exact_decimal::add(a, b).ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
 }
 
 pub(super) fn exact_sub(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
-    a.checked_sub(b)
-        .filter(|result| units(*result) == units(a) - units(b))
-        .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
+    exact_decimal::sub(a, b).ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
 }
 
 pub(super) fn exact_mul(a: Decimal, b: Decimal) -> StoreResult<Decimal> {
-    a.checked_mul(b)
-        .filter(|result| units(*result) * BigInt::from(10_u8).pow(28) == units(a) * units(b))
-        .ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
+    exact_decimal::mul(a, b).ok_or(StoreError::Invalid("FUTURES_BASIS_PRECISION_UNPROVEN"))
 }
 
 fn notional(qty: Decimal, value: Decimal, price: Decimal) -> StoreResult<Decimal> {

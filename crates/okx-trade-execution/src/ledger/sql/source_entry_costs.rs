@@ -36,6 +36,18 @@ impl AccountStore {
         if through < meta.initialized_at {
             return Err(StoreError::Invalid("ENTRY_FILL_WINDOW_INVALID"));
         }
+        let cash = match scope {
+            Some(scope) => {
+                match Self::find_product_intent_sql(db, Some(scope), "intent_id", intent_id)? {
+                    Some(TradeIntentReadback::CashSpot(intent)) => Some(intent),
+                    Some(TradeIntentReadback::CashSpotSale(_)) => {
+                        return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        };
         let (
             plan_hash,
             instrument,
@@ -56,8 +68,26 @@ impl AccountStore {
             String,
             String,
             String,
-        ) = db
-            .query_row(
+        ) = if let Some(intent) = &cash {
+            (
+                intent.plan_hash.clone(),
+                intent.instrument_id.clone(),
+                String::new(),
+                false,
+                intent.plan.purchase.quote_currency().into(),
+                intent.risk_increase,
+                "buy".into(),
+                intent
+                    .plan
+                    .purchase
+                    .estimate()
+                    .gross_base
+                    .normalize()
+                    .to_string(),
+                intent.plan.purchase.limit_price().normalize().to_string(),
+            )
+        } else {
+            db.query_row(
                 match scope {
                     None => {
                         "SELECT i.plan_hash,i.instrument_id,p.contract_value,p.inverse,
@@ -91,13 +121,17 @@ impl AccountStore {
                 },
             )
             .optional()?
-            .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?;
-        // A symbol chooses the source address only. Dated executions must
-        // also match native immutable fill/bill provenance below.
-        let contract = crate::finance::LinearUsdtContract::parse(&instrument)
-            .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
-        let partition = contract.fill_partition();
-        let dated = contract.is_dated();
+            .ok_or(StoreError::Invalid("ENTRY_FILL_INTENT_NOT_FOUND"))?
+        };
+        // Cash uses native BASE units. Contract value is meaningful only
+        // for the original derivative path, never as a synthetic SPOT lot.
+        let (partition, dated) = if cash.is_some() {
+            ("SPOT", false)
+        } else {
+            let contract = crate::finance::LinearUsdtContract::parse(&instrument)
+                .ok_or(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"))?;
+            (contract.fill_partition(), contract.is_dated())
+        };
         if dated && scope.is_none() {
             return Err(StoreError::Invalid("ENTRY_FILL_INSTRUMENT_UNSUPPORTED"));
         }
@@ -161,7 +195,11 @@ impl AccountStore {
         if exchange_order_id.is_empty() || reservation_key.is_empty() || posted_at <= 0 {
             return Err(StoreError::Invalid("ENTRY_FILL_ORDER_UNVERIFIED"));
         }
-        let ct = decimal(contract_value.clone())?;
+        let ct = if cash.is_some() {
+            None
+        } else {
+            Some(decimal(contract_value.clone())?)
+        };
         let planned_qty = decimal(planned_quantity.clone())?;
         let price_bound = decimal(bound_price.clone())?;
         if !matches!(side.as_str(), "buy" | "sell")
@@ -170,7 +208,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("ENTRY_FILL_PLAN_INVALID"));
         }
-        if ct <= Decimal::ZERO {
+        if ct.is_some_and(|value| value <= Decimal::ZERO) {
             return Err(StoreError::Invalid("ENTRY_FILL_CONTRACT_INVALID"));
         }
         // A cursor watermark or private generation can advance after an
@@ -179,7 +217,11 @@ impl AccountStore {
         // Otherwise a lost Worker ACK changes digest on ordinary recapture.
         let mut hasher = Sha256::new();
         let header = serde_json::to_vec(&(
-            "okx.intent-fill-cost-evidence/v1",
+            if cash.is_some() {
+                "okx.intent-cash-fill-cost-evidence/v1"
+            } else {
+                "okx.intent-fill-cost-evidence/v1"
+            },
             meta.account_key.as_str(),
             meta.installation_id.as_str(),
             intent_id,
@@ -240,7 +282,7 @@ impl AccountStore {
             if source.1 != instrument
                 || source.4 < meta.initialized_at
                 || source.4 < posted_at
-                || source.8 != "USDT"
+                || (cash.is_none() && source.8 != "USDT")
                 || source.9 != side
                 || source.0.is_empty()
                 || source.2.is_empty()
@@ -268,15 +310,58 @@ impl AccountStore {
             if filled_qty > planned_qty {
                 return Err(StoreError::Invalid("ENTRY_FILL_QUANTITY_EXCEEDED"));
             }
-            let gross = qty
-                .checked_mul(ct)
-                .and_then(|v| v.checked_mul(price))
-                .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+            let (gross, fee_usdt) = if let Some(intent) = &cash {
+                let fill = Fill {
+                    fill_id: source.0.clone(),
+                    instrument_id: source.1.clone(),
+                    trade_id: source.2.clone(),
+                    exchange_order_id: source.3.clone(),
+                    intent_id: Some(intent_id.into()),
+                    time: source.4,
+                    qty,
+                    price,
+                    fee,
+                    currency: source.8.clone(),
+                    side: source.9.clone(),
+                };
+                let bill_id = Self::verified_spot_fill_bill_id_sql(
+                    db,
+                    scope,
+                    &fill,
+                    Some(&intent.client_order_id),
+                )?
+                .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
+                // This guard scans all attributed fills, including rows beyond
+                // the requested frontier. Run it once in the same SQL snapshot;
+                // each row still checks exact identity, time, size and price.
+                if count == 1 {
+                    let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_buy_fill_sql(db, scope, intent, &fill)?;
+                }
+                let effect = crate::finance::cash_spot_fill_effect(&fill)?;
+                let cost = effect
+                    .opening_cost_quote
+                    .ok_or(StoreError::Invalid("SPOT_ENTRY_FEE_VALUATION_UNPROVEN"))?;
+                let debit = cost
+                    .checked_sub(effect.gross_notional_quote)
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+                let proof = serde_json::to_vec(&bill_id)
+                    .map_err(|_| StoreError::Invalid("ENTRY_FILL_DIGEST_INVALID"))?;
+                hasher.update((proof.len() as u64).to_le_bytes());
+                hasher.update(proof);
+                (effect.gross_notional_quote, debit)
+            } else {
+                let gross = qty
+                    .checked_mul(ct.ok_or(StoreError::Invalid("ENTRY_FILL_CONTRACT_INVALID"))?)
+                    .and_then(|v| v.checked_mul(price))
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+                (gross, super::finance::entry_fee_debit(fee))
+            };
             notional = notional
                 .checked_add(gross)
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             fees = fees
-                .checked_add(super::finance::entry_fee_debit(fee))
+                .checked_add(fee_usdt)
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             // Preserve the established SWAP preimage. Dated executions
             // additionally bind the exact separately captured native bill.
@@ -501,9 +586,16 @@ impl AccountStore {
             bill_instrument_id: Option<String>,
         }
         let fill = Self::intent_fill_cost_evidence_sql(db, scope, intent_id, through)?;
-        let intent_instrument = Self::find_intent_sql(db, scope, "intent_id", intent_id)?
-            .ok_or(StoreError::Invalid("ENTRY_BILL_INTENT_MISSING"))?
-            .instrument_id;
+        let (intent_instrument, cash) =
+            match Self::find_product_intent_sql(db, scope, "intent_id", intent_id)?
+                .ok_or(StoreError::Invalid("ENTRY_BILL_INTENT_MISSING"))?
+            {
+                TradeIntentReadback::Contract(intent) => (intent.instrument_id, false),
+                TradeIntentReadback::CashSpot(intent) => (intent.instrument_id, true),
+                TradeIntentReadback::CashSpotSale(_) => {
+                    return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+                }
+            };
         if !Self::finance_proof_sealed_sql(db, scope)? {
             return Err(StoreError::Invalid("ENTRY_FINANCE_PROVENANCE_UNSEALED"));
         }
@@ -532,11 +624,11 @@ impl AccountStore {
         );
         let mut fee_rows = db.prepare(match scope {
             None => {
-                "SELECT fill_id,fee,currency,time FROM fills
+                "SELECT fill_id,fee,currency,time,qty,price,trade_id FROM fills
              WHERE intent_id=?1 AND time<=?2 ORDER BY fill_id LIMIT 10001"
             }
             Some(_) => entry_read!(
-                "SELECT fill_id,fee,currency,time FROM fills
+                "SELECT fill_id,fee,currency,time,qty,price,trade_id FROM fills
              WHERE intent_id=?3 AND time<=?4 ORDER BY fill_id LIMIT 10001"
             ),
         })?;
@@ -550,7 +642,7 @@ impl AccountStore {
                     EXISTS(SELECT 1 FROM finance_source_links lb
                       WHERE lb.entry_id=e.entry_id
                         AND lb.source_ref='bill:'||b.bill_id),
-                    origin.exchange_order_id,origin.instrument_id
+                    origin.exchange_order_id,origin.instrument_id,origin.trade_id
              FROM finance_source_links fl
              JOIN finance_entries e ON e.entry_id=fl.entry_id AND e.component='FEE'
              LEFT JOIN bills b ON b.economic_event_key=e.economic_event_key
@@ -564,7 +656,7 @@ impl AccountStore {
                     EXISTS(SELECT 1 FROM finance_source_links lb
                       WHERE lb.entry_id=e.entry_id
                         AND lb.source_ref='bill:'||b.bill_id),
-                    origin.exchange_order_id,origin.instrument_id
+                    origin.exchange_order_id,origin.instrument_id,origin.trade_id
              FROM finance_source_links fl
              JOIN finance_entries e ON e.entry_id=fl.entry_id AND e.component='FEE'
              LEFT JOIN bills b ON b.economic_event_key=e.economic_event_key
@@ -618,6 +710,7 @@ impl AccountStore {
                 bill_order_id: source.get(12)?,
                 bill_instrument_id: source.get(13)?,
             };
+            let bill_trade: Option<String> = source.get(14)?;
             if rows.next()?.is_some() {
                 return Err(StoreError::Invalid("ENTRY_FEE_BILL_LINK_AMBIGUOUS"));
             }
@@ -749,13 +842,83 @@ impl AccountStore {
             {
                 return Err(StoreError::Invalid("ENTRY_FEE_BILL_SOURCE_MISMATCH"));
             }
+            let debit = if cash {
+                let trade_id: String = row.get(6)?;
+                let cash_fill = Fill {
+                    fill_id: id.clone(),
+                    instrument_id: intent_instrument.clone(),
+                    trade_id: trade_id.clone(),
+                    exchange_order_id: fill.exchange_order_id.clone(),
+                    intent_id: Some(intent_id.into()),
+                    time: fill_time,
+                    qty: decimal(row.get::<_, String>(4)?)?,
+                    price: decimal(row.get::<_, String>(5)?)?,
+                    fee,
+                    currency: currency.clone(),
+                    side: "buy".into(),
+                };
+                let original = Self::verified_spot_fill_bill_id_sql(db, scope, &cash_fill, None)?
+                    .ok_or(StoreError::Invalid("SPOT_FILL_SOURCE_MISSING"))?;
+                if original.is_empty()
+                    || proof.bill_id.as_deref() != Some(original.as_str())
+                    || proof.bill_order_id.as_deref() != Some(fill.exchange_order_id.as_str())
+                    || proof.bill_instrument_id.as_deref() != Some(intent_instrument.as_str())
+                    || bill_trade.as_deref() != Some(trade_id.as_str())
+                    || !proof
+                        .bill_kind
+                        .as_deref()
+                        .is_some_and(|kind| kind.starts_with("2:"))
+                {
+                    return Err(StoreError::Invalid("SPOT_ENTRY_BILL_SOURCE_MISMATCH"));
+                }
+                let effect = crate::finance::cash_spot_fill_effect(&cash_fill)?;
+                effect
+                    .opening_cost_quote
+                    .ok_or(StoreError::Invalid("SPOT_ENTRY_FEE_VALUATION_UNPROVEN"))?
+                    .checked_sub(effect.gross_notional_quote)
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?
+            } else {
+                super::finance::entry_fee_debit(fee)
+            };
             total = total
-                .checked_add(super::finance::entry_fee_debit(fee))
+                .checked_add(debit)
                 .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             let data = serde_json::to_vec(&(id, fee_source, currency, fill_time, proof))
                 .map_err(|_| StoreError::Invalid("ENTRY_FEE_BILL_DIGEST_INVALID"))?;
             hasher.update((data.len() as u64).to_le_bytes());
             hasher.update(data);
+        }
+        // No unmatched fee for the same cash order may disappear from
+        // entry turnover. Until independently attributed, it blocks settlement.
+        if cash {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            let unmatched: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bill_order_sources o
+                 JOIN bills b USING(installation_id,account_key,bill_id)
+                 JOIN finance_entries e ON e.installation_id=b.installation_id
+                  AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
+                  AND e.component='FEE' AND e.allocation_leg='account'
+                 WHERE o.installation_id=?1 AND o.account_key=?2
+                  AND o.exchange_order_id=?3 AND o.instrument_id=?4 AND b.time<=?5
+                  AND NOT EXISTS(SELECT 1 FROM finance_source_links l
+                    JOIN fills f ON l.source_ref='fill:'||f.fill_id
+                     AND l.installation_id=f.installation_id AND l.account_key=f.account_key
+                    WHERE l.installation_id=e.installation_id AND l.account_key=e.account_key
+                     AND l.entry_id=e.entry_id AND f.intent_id=?6 AND f.time<=?5))",
+                params![
+                    installation,
+                    account,
+                    fill.exchange_order_id,
+                    intent_instrument,
+                    through,
+                    intent_id
+                ],
+                |r| r.get(0),
+            )?;
+            if unmatched {
+                return Err(StoreError::Invalid("SPOT_ENTRY_EXTRA_FEE_UNPROVEN"));
+            }
         }
         if count != fill.fill_count || count == 0 || total != fill.conservative_fee_usdt {
             return Err(StoreError::Invalid("ENTRY_FEE_BILL_TOTAL_MISMATCH"));

@@ -43,22 +43,33 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         p: &ProtectionReceipt,
     ) -> StoreResult<()> {
-        let intent = Self::find_intent_sql(db, scope, "intent_id", &p.intent_id)?
+        let product = Self::find_product_intent_sql(db, scope, "intent_id", &p.intent_id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        let required_side = if intent.plan.side == "buy" {
-            "sell"
-        } else {
-            "buy"
-        };
-        if p.algo_id.is_empty()
-            || p.side != required_side
-            || p.quantity <= Decimal::ZERO
-            || p.quantity > intent.plan.quantity
-            || Some(p.trigger_price) != intent.plan.stop_price
-            || p.trigger_basis != "mark"
-            || p.source_digest.is_empty()
-        {
-            return Err(StoreError::Invalid("PROTECTION_VERIFICATION_FAILED"));
+        match product {
+            TradeIntentReadback::CashSpot(_) => {
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                Self::verify_cash_stop_receipt_sql(db, scope, p)?;
+            }
+            TradeIntentReadback::CashSpotSale(_) => {
+                return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
+            }
+            TradeIntentReadback::Contract(intent) => {
+                let required_side = if intent.plan.side == "buy" {
+                    "sell"
+                } else {
+                    "buy"
+                };
+                if p.algo_id.is_empty()
+                    || p.side != required_side
+                    || p.quantity <= Decimal::ZERO
+                    || p.quantity > intent.plan.quantity
+                    || Some(p.trigger_price) != intent.plan.stop_price
+                    || p.trigger_basis != "mark"
+                    || p.source_digest.is_empty()
+                {
+                    return Err(StoreError::Invalid("PROTECTION_VERIFICATION_FAILED"));
+                }
+            }
         }
         match scope {
             None => {

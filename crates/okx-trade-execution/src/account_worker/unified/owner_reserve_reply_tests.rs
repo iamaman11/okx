@@ -938,3 +938,331 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
     assert_durable(&owner, &receipt, true).await;
     cleanup(root, owner).await;
 }
+
+#[tokio::test]
+async fn risk_book_contract_cash_native_prepare_reserve_release() {
+    cash_native_lifecycle(false).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_cash_native_once_post_and_readback() {
+    cash_native_lifecycle(true).await;
+}
+
+async fn cash_native_lifecycle(post_order: bool) {
+    use crate::account_worker::{AdmissionIntentId, AdmissionRunId, NativeCashReserveRequest};
+    use crate::risk::{CashSpotBuyInput, CashSpotBuyPlan, CashSpotOrderType, SpotBuyFeeCurrency};
+    use crate::{CashSpotIntentPlan, CashSpotPlanSources, TradeIntentReadback};
+
+    let (root, owner, _) = setup_before_reserve_attempt().await;
+    let definition = owner
+        .ensure_manual_instance(deadline(), account())
+        .await
+        .unwrap();
+    let at = now();
+    let current = CashSpotBuyInput {
+        quote_budget: Decimal::from(10),
+        available_quote: Decimal::from(100),
+        limit_price: Decimal::from(100),
+        tick_size: Decimal::new(1, 1),
+        lot_size: Decimal::new(1, 2),
+        min_base: Decimal::new(1, 2),
+        max_base: Decimal::from(10),
+        max_notional_usd: Decimal::from(1000),
+        usd_per_quote: Decimal::ONE,
+        fee_rate: Decimal::new(1, 3),
+        fee_currency: SpotBuyFeeCurrency::Base,
+    };
+    let sources = CashSpotPlanSources {
+        reference_generation: "cash_reference".into(),
+        fee_generation: "cash_fee".into(),
+        reference_received_at_ms: at,
+        quote_received_at_ms: at,
+        quote_exchange_at_ms: at,
+        funds_received_at_ms: at,
+        fee_received_at_ms: at,
+        fee_exchange_at_ms: at,
+        observed_at_ms: at,
+    };
+    let mut intent = NewIntent {
+        intent_id: "native_cash_reserve_001".into(),
+        idempotency_key: "native_cash_command_001".into(),
+        request_hash: "b".repeat(64),
+        client_order_id: "nativecashreserve001".into(),
+        deadline: at + 30_000,
+        plan_hash: String::new(),
+        policy_revision: 1,
+        risk_increase: true,
+        instrument_id: "BTC-USDT".into(),
+        plan: CashSpotIntentPlan::manual_buy(
+            CashSpotBuyPlan::calculate("BTC-USDT", CashSpotOrderType::Fok, &current).unwrap(),
+            definition,
+            Decimal::from(95),
+            20,
+            Decimal::from(10),
+            sources.clone(),
+        )
+        .unwrap(),
+    };
+    intent.plan_hash = intent.cash_plan_hash(INSTALLATION, &account()).unwrap();
+    let prepared = owner
+        .prepare_cash_spot_admission(
+            deadline(),
+            account(),
+            Decision {
+                decision_id: "native_cash_decision_001".into(),
+                instance_id: None,
+                decision_at: at,
+                input_digest: "b".repeat(64),
+                policy_revision: 1,
+                code_version: "a".repeat(40),
+            },
+            intent,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepared.state, IntentState::Prepared);
+    let at_nav = now();
+    nav(&owner, at_nav).await;
+    let mut reported = census(now());
+    reported.read_floor_ms = CensusReadFloorMs::new(at_nav).unwrap();
+    let request = NativeCashReserveRequest {
+        uid: "a".repeat(64),
+        run_id: AdmissionRunId::new("cash_run_001".into()).unwrap(),
+        intent_id: AdmissionIntentId::new(prepared.intent_id.clone()).unwrap(),
+        plan_sha256: prepared.plan_hash.clone(),
+        policy_revision: 1,
+        native_incarnation: "f".repeat(32),
+        current,
+        sources,
+    };
+    let before = owner.campaign_summary(campaign()).await.unwrap();
+    let mut invalid = request.clone();
+    invalid.sources.fee_generation = "different_fee".into();
+    assert!(matches!(
+        owner
+            .reserve_cash_spot_reported(deadline(), campaign(), invalid, reported.clone())
+            .await,
+        Err(StoreError::Invalid(
+            "SPOT_RESERVE_SOURCE_GENERATION_CHANGED"
+        ))
+    ));
+    assert_eq!(owner.campaign_summary(campaign()).await.unwrap(), before);
+    let decision = owner
+        .reserve_cash_spot_reported(deadline(), campaign(), request.clone(), reported.clone())
+        .await
+        .unwrap();
+    let NativeReserveDecision::Held {
+        receipt,
+        book_sequence,
+        ..
+    } = decision
+    else {
+        panic!("valid cash reserve denied");
+    };
+    let held_at = Instant::now();
+    assert_eq!(receipt.plan_hash, prepared.plan_hash);
+    assert_eq!(receipt.requested_loss_usd, prepared.plan.planned_loss_usd);
+    let replay = owner
+        .reserve_cash_spot_reported(deadline(), campaign(), request.clone(), reported)
+        .await
+        .unwrap();
+    assert!(matches!(
+        replay,
+        NativeReserveDecision::Held { receipt: replay, book_sequence: sequence, .. }
+            if replay.receipt_hash == receipt.receipt_hash && sequence == book_sequence
+    ));
+    let read = owner
+        .lookup_product_intent(
+            account(),
+            TradeIntentLookup::IntentId(prepared.intent_id.clone()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        read,
+        TradeIntentReadback::CashSpot(read) if read.state == IntentState::Reserved
+    ));
+    if post_order {
+        // This is the real joint owner BEGIN_POST transaction. The
+        // capability is consumed by a counter, never by an exchange API.
+        let mut post = post(&owner, book_sequence, held_at).await;
+        post.reservation_key =
+            super::AdmissionReservationKey::new(receipt.reservation_key.clone()).unwrap();
+        post.plan_sha256 = prepared.plan_hash.clone();
+        post.causal.reserve_anchor = receipt.reservation_key;
+        let held = owner.campaign_summary(campaign()).await.unwrap();
+        assert!(matches!(
+            owner.begin_post_reported(campaign(), post.clone()).await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_OBSERVATION_REQUIRED"))
+        ));
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    request.current.clone(),
+                    request.sources.clone(),
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_SOURCE_UNPROVEN"))
+        ));
+        let at = post.census.generated_at_ms.raw_millis();
+        let fresh = crate::CashSpotPlanSources {
+            reference_received_at_ms: at,
+            quote_received_at_ms: at,
+            quote_exchange_at_ms: at,
+            funds_received_at_ms: at,
+            fee_received_at_ms: at,
+            fee_exchange_at_ms: at,
+            observed_at_ms: at,
+            ..request.sources.clone()
+        };
+        let mut insufficient = request.current.clone();
+        insufficient.available_quote = Decimal::ZERO;
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    insufficient,
+                    fresh.clone(),
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_RESERVE_OWN_FUNDS_INSUFFICIENT"))
+        ));
+        assert_eq!(owner.campaign_summary(campaign()).await.unwrap(), held);
+        let NativePostDecision::Authorized { claim, .. } = owner
+            .begin_cash_spot_post_reported(
+                deadline(),
+                campaign(),
+                post.clone(),
+                request.current.clone(),
+                fresh.clone(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("cash post denied");
+        };
+        assert!(claim.matches(
+            INSTALLATION,
+            &account(),
+            &prepared.intent_id,
+            &prepared.plan_hash
+        ));
+        let sends = AtomicUsize::new(0);
+        claim
+            .send(|| async {
+                sends.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert!(matches!(
+            owner
+                .begin_cash_spot_post_reported(
+                    deadline(),
+                    campaign(),
+                    post.clone(),
+                    request.current,
+                    fresh,
+                )
+                .await,
+            Err(StoreError::Invalid("SPOT_POST_HELD_RESERVATION_REQUIRED"))
+        ));
+        assert_no_second_send(&owner, post, &sends).await;
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        // Original signed-order observation owner: a full recorded fill
+        // changes the lifecycle, but cannot settle money or release risk.
+        owner
+            .record_order_readback(
+                deadline(),
+                account(),
+                prepared.intent_id.clone(),
+                "recorded-cash-order".into(),
+                IntentState::Filled,
+                prepared.plan.purchase.estimate().gross_base,
+            )
+            .await
+            .unwrap();
+        let read = owner
+            .lookup_product_intent(
+                account(),
+                TradeIntentLookup::IntentId(prepared.intent_id.clone()),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            read,
+            TradeIntentReadback::CashSpot(read)
+                if read.state == IntentState::Filled
+                    && read.exchange_order_id.as_deref() == Some("recorded-cash-order")
+        ));
+        assert!(
+            owner
+                .reject_and_release_unsent(
+                    deadline(),
+                    account(),
+                    prepared.intent_id,
+                    prepared.plan_hash,
+                    "TEST_POSTED_MUST_NOT_RELEASE".into(),
+                )
+                .await
+                .is_err()
+        );
+        cleanup(root, owner).await;
+        return;
+    }
+    owner
+        .reject_and_release_unsent(
+            deadline(),
+            account(),
+            prepared.intent_id.clone(),
+            prepared.plan_hash,
+            "TEST_NO_SEND".into(),
+        )
+        .await
+        .unwrap();
+    let after = owner.campaign_summary(campaign()).await.unwrap();
+    assert_eq!(after.global_reserved_usdt, before.global_reserved_usdt);
+    assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
+    let intent_id = prepared.intent_id;
+    let states = owner
+        .submit(move |db| {
+            Ok(db.query_row(
+                "SELECT i.state,i.begin_post_at,r.state,e.state
+                 FROM intents i JOIN risk_receipts r
+                   ON i.installation_id=r.installation_id AND i.account_key=r.account_key
+                   AND i.intent_id=r.intent_id
+                 JOIN risk_entries e ON e.installation_id=r.installation_id
+                   AND e.account_key=r.account_key AND e.reservation_key=r.reservation_key
+                 WHERE i.intent_id=?1",
+                [intent_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        states,
+        (
+            "REJECTED".into(),
+            None,
+            "RELEASED".into(),
+            "RELEASED".into()
+        )
+    );
+    cleanup(root, owner).await;
+}

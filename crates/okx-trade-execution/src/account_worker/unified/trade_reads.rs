@@ -1,6 +1,8 @@
 //! Typed trading reads on the one installation SQL FIFO; no mutation capability.
 use super::UnifiedFinanceHandle;
-use crate::{AccountStore, StoreResult, StoredIntent, StoredLot, TradeIntentLookup};
+use crate::{
+    AccountStore, StoreResult, StoredIntent, StoredLot, TradeIntentLookup, TradeIntentReadback,
+};
 use std::time::Instant;
 
 impl UnifiedFinanceHandle {
@@ -28,6 +30,30 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    /// Product-aware scheduling through the same bounded SQL query.
+    pub async fn recovery_candidates(
+        &self,
+        account: String,
+        limit: usize,
+        offset: usize,
+        deadline: Instant,
+    ) -> StoreResult<Vec<crate::RecoveryCandidate>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let candidates = AccountStore::recovery_candidates_sql(
+                &tx,
+                (&installation, &account),
+                limit,
+                offset,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit()?;
+            Ok(candidates)
+        })
+        .await
+    }
+
     pub async fn lookup_intent(
         &self,
         account: String,
@@ -42,6 +68,24 @@ impl UnifiedFinanceHandle {
                 Some((&installation, &account)),
                 &lookup,
             )?;
+            tx.commit()?;
+            Ok(intent)
+        })
+        .await
+    }
+
+    /// One product-aware read through the original account SQL FIFO.
+    pub async fn lookup_product_intent(
+        &self,
+        account: String,
+        lookup: TradeIntentLookup,
+        deadline: Instant,
+    ) -> StoreResult<Option<TradeIntentReadback>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let intent =
+                AccountStore::lookup_product_intent_sql(&tx, (&installation, &account), &lookup)?;
             tx.commit()?;
             Ok(intent)
         })

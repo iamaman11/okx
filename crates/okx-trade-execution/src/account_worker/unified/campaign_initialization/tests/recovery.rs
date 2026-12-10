@@ -6,6 +6,7 @@ fn proof(at: i64) -> NativeRecoveryProof {
         generation: 1,
         observed_at_ms: at,
         expected_receipts_digest: format!("{:x}", Sha256::digest(b"[]")),
+        expected_cash_protections_digest: format!("{:x}", Sha256::digest(b"[]")),
         active_reservations: 0,
         occupied_loss_usd: "0".into(),
         cumulative_loss_usd: "0".into(),
@@ -107,6 +108,14 @@ async fn risk_book_contract_native_storage_recovery_scoped_sources_and_reopen() 
             .await
             .is_err()
     );
+    let mut changed_cash = proof(at);
+    changed_cash.expected_cash_protections_digest = "b".repeat(64);
+    assert!(matches!(
+        owner
+            .commit_storage_recovery(deadline(), key('a'), changed_cash)
+            .await,
+        Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_PROOF_CHANGED"))
+    ));
     let mut changed_budget = proof(at);
     changed_budget.cumulative_loss_usd = "1".into();
     assert!(

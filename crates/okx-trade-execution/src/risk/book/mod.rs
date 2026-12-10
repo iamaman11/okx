@@ -154,6 +154,71 @@ pub(crate) fn reserve_unified_native(
     }
 }
 
+/// Both products use the original joint RiskBook/account savepoint.
+pub(crate) fn reserve_cash_spot_unified_native(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    campaign: &str,
+    input: &ReserveInput,
+    census: &VerifiedCensus,
+    receipt: &crate::CentralReceipt,
+    observation: (&crate::risk::CashSpotBuyInput, &crate::CashSpotPlanSources),
+) -> Result<UnifiedRiskDecision, &'static str> {
+    use store::{ReserveDecision, RiskBookStore};
+    let decision = RiskBookStore::reserve_unified_account_transaction_with_owner(
+        tx,
+        installation,
+        campaign,
+        input,
+        census,
+        receipt,
+        || {
+            crate::AccountStore::reserve_cash_spot_sql(
+                tx,
+                (installation, &receipt.account_key),
+                receipt,
+                input,
+                observation,
+            )
+        },
+    )
+    .map_err(|e| original_finance_error(&e))?;
+    match decision {
+        ReserveDecision::Held(receipt) => Ok(UnifiedRiskDecision::Reserved {
+            reservation_key: receipt.reservation_key,
+            book_sequence: receipt.book_sequence,
+            replayed: receipt.replayed,
+        }),
+        ReserveDecision::Rejected(reason) => Ok(UnifiedRiskDecision::Denied {
+            reason: reason.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn trial_cash_spot_reserve(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    campaign: &str,
+    input: &ReserveInput,
+    census: &VerifiedCensus,
+    receipt: &crate::CentralReceipt,
+    observation: (&crate::risk::CashSpotBuyInput, &crate::CashSpotPlanSources),
+) -> Result<bool, &'static str> {
+    match reserve_cash_spot_unified_native(
+        tx,
+        installation,
+        campaign,
+        input,
+        census,
+        receipt,
+        observation,
+    )? {
+        UnifiedRiskDecision::Reserved { replayed, .. } => Ok(replayed),
+        _ => Err("SPOT_RESERVE_NOT_HELD"),
+    }
+}
+
 pub(crate) fn begin_post_unified_native(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,

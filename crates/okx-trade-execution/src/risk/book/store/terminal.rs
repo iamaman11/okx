@@ -358,6 +358,30 @@ impl RiskBookStore {
             return Err(RiskStoreError::Invalid("TERMINAL_LOCAL_EXPOSURE_REMAINS"));
         }
         let census = &input.census;
+        // A cash asset does not appear in the derivatives position census.
+        // For a positive SPOT entry, require original native conservation
+        // and terminal reducing-sale receipts in this very transaction.
+        let cash_open: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intent_plans WHERE installation_id=?1
+             AND account_key=?2 AND intent_id=?3 AND product='spot' AND operation='open')",
+            params![installation, &input.account, &input.intent],
+            |r| r.get(0),
+        )?;
+        let cash_close_digest =
+            if cash_open && source.venue_filled_quantity > rust_decimal::Decimal::ZERO {
+                Some(
+                    crate::AccountStore::cash_spot_flat_close_sql(
+                        tx,
+                        (installation, &input.account),
+                        &input.intent,
+                        &source,
+                        census.read_floor_ms,
+                    )
+                    .map_err(sql_source)?,
+                )
+            } else {
+                None
+            };
         if let Some(reason) = terminal_census_time_error(
             census.read_floor_ms,
             census.generated_at_ms,
@@ -394,21 +418,40 @@ impl RiskBookStore {
         // A terminal no-fill still has revision 1 with zero consumed entry.
         // An unverified newer late bill remains pending; this operation never
         // refunds entry capacity until original cumulative debit is accepted.
-        let release_digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                "okx.native-terminal-release/v1",
-                installation,
-                campaign,
-                &input.account,
-                &input.intent,
-                &input.reservation,
-                &plan,
-                &source.source_digest,
-                &terminal_evidence,
-                &census.source_digest,
-            ))?)
-        );
+        let release_digest = if let Some(close) = cash_close_digest {
+            format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    "okx.native-cash-terminal-release/v1",
+                    installation,
+                    campaign,
+                    &input.account,
+                    &input.intent,
+                    &input.reservation,
+                    &plan,
+                    &source.source_digest,
+                    &terminal_evidence,
+                    &census.source_digest,
+                    close,
+                ))?)
+            )
+        } else {
+            format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    "okx.native-terminal-release/v1",
+                    installation,
+                    campaign,
+                    &input.account,
+                    &input.intent,
+                    &input.reservation,
+                    &plan,
+                    &source.source_digest,
+                    &terminal_evidence,
+                    &census.source_digest,
+                ))?)
+            )
+        };
         // The original risk algorithm owns monotonic per-account loss watermarks
         // and campaign consumed loss. A later error rolls this back with the
         // remainder of the same finance transaction.

@@ -98,6 +98,27 @@ enum LoopAction {
 }
 
 impl PublicWsHandle {
+    /// Read-only cash quote using the same environment-bound HTTP source.
+    /// No derivative subscription or live-market state is manufactured.
+    pub async fn spot_quote_until(
+        &self,
+        instrument_id: &str,
+        deadline: std::time::Instant,
+    ) -> Result<crate::market_bootstrap::SpotQuoteCapture, PublicRuntimeError> {
+        if deadline <= std::time::Instant::now() {
+            return Err(PublicRuntimeError::ReferenceRefresh("SPOT_QUOTE_DEADLINE"));
+        }
+        let client = self
+            .reference_client
+            .as_ref()
+            .map_err(|error| PublicRuntimeError::ReferenceSource(error.clone()))?;
+        let source = crate::market_bootstrap::MarketBootstrapper::new(client.clone());
+        tokio::time::timeout_at(deadline.into(), source.spot_quote(instrument_id))
+            .await
+            .map_err(|_| PublicRuntimeError::ReferenceRefresh("SPOT_QUOTE_DEADLINE"))?
+            .map_err(|error| PublicRuntimeError::ReferenceSource(error.to_string()))
+    }
+
     pub async fn demand_instrument(
         &self,
         instrument_id: impl Into<String>,

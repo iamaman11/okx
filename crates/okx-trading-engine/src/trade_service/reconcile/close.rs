@@ -2,6 +2,179 @@
 use super::*;
 
 impl TradeService {
+    async fn close_cash_spot(
+        &self,
+        r: &Arc<AccountResources>,
+        key: &str,
+        body_hash: String,
+        original: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
+        expires: u64,
+        governance: Option<&CentralGovernanceSnapshot>,
+    ) -> Result<TradeOutcome, String> {
+        use super::super::cash_spot::cash_sale_venue_terms;
+        use okx_trade_execution::{CashSpotSaleIntentPlan, finance::cash_spot_sell_quantity};
+        self.verify_runtime_finance_route(r)?;
+        if r.configuration.account_key.environment != okx_ipc_contracts::accounts::Environment::Real
+        {
+            return Err("SPOT_MANUAL_REAL_CLOSE_REQUIRED".into());
+        }
+        let until = Instant::now() + Duration::from_millis(expires);
+        let capacity = r
+            .mutation_capacity
+            .try_acquire()
+            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+        let (state, _) = self.authority(r, governance).await?;
+        // The owner retains this explicit Close even before a sale can be
+        // prepared. Status cannot rearm during the same command's handoff.
+        let (owner, account) = r.execution.store.scope();
+        let expires_at = owner
+            .bind_cash_close_request(
+                until,
+                account.to_owned(),
+                original.intent_id.clone(),
+                digest(&key)?,
+                body_hash.clone(),
+                now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
+            )
+            .await
+            .map_err(err)?;
+        let remaining =
+            u64::try_from(expires_at.saturating_sub(now())).map_err(|_| "COMMAND_EXPIRED")?;
+        if remaining == 0 {
+            return Err("COMMAND_EXPIRED".into());
+        }
+        let until = until.min(Instant::now() + Duration::from_millis(remaining));
+        if self.clear_cash_stop_for_close(r, original, until).await? {
+            drop(capacity);
+            return self.status_intent(r, &original.intent_id, None).await;
+        }
+        let generation = r.private_ws.status().await.connection_generation;
+        let (input, sources, limit_price, tick_size) = self
+            .observe_cash_sale(r, original, Decimal::ZERO, until)
+            .await?;
+        let client_id = body_hash[..32].to_owned();
+        let id = format!("intent_{client_id}");
+        let plan = CashSpotSaleIntentPlan {
+            original_intent_id: original.intent_id.clone(),
+            original_plan_hash: original.plan_hash.clone(),
+            order_type: okx_trade_execution::risk::CashSpotOrderType::Ioc,
+            limit_price,
+            tick_size,
+            quote: cash_spot_sell_quantity(&input).map_err(err)?,
+            input,
+            strategy_definition_version: original.plan.strategy_definition_version.clone(),
+            strategy_parameters_digest: original.plan.strategy_parameters_digest.clone(),
+            sources,
+        };
+        let mut intent = NewIntent {
+            intent_id: id.clone(),
+            idempotency_key: key.to_owned(),
+            request_hash: body_hash.clone(),
+            client_order_id: client_id.clone(),
+            deadline: expires_at
+                .min(now() + until.saturating_duration_since(Instant::now()).as_millis() as i64),
+            plan_hash: String::new(),
+            policy_revision: state.state.revision as i64,
+            risk_increase: false,
+            instrument_id: original.instrument_id.clone(),
+            plan,
+        };
+        intent.plan_hash = intent
+            .cash_sale_plan_hash(owner.installation_id(), account)
+            .map_err(err)?;
+        let decision = Decision {
+            decision_id: format!("decision_{client_id}"),
+            instance_id: None,
+            decision_at: now(),
+            input_digest: digest(&(body_hash, &intent.plan))?,
+            policy_revision: intent.policy_revision,
+            code_version: crate::accounts::build_release().into(),
+        };
+        let prepared = owner
+            .prepare_cash_spot_sale_admission(until, account.to_owned(), decision, intent)
+            .await
+            .map_err(err)?;
+        if prepared.state != IntentState::Prepared {
+            drop(capacity);
+            return self.status_intent(r, &prepared.intent_id, None).await;
+        }
+        let id = prepared.intent_id.clone();
+        let venue = cash_sale_venue_terms(&prepared.instrument_id, &prepared.plan)?
+            .with_client_order_id(&prepared.client_order_id)
+            .map_err(err)?;
+        let requested = prepared.plan.input.requested_base_debit;
+        let result = async {
+            let (current, sources, _, tick) = self
+                .observe_cash_sale(r, original, requested, until)
+                .await?;
+            if tick != prepared.plan.tick_size
+                || r.private_ws.status().await.connection_generation != generation
+            {
+                return Err("SPOT_SALE_SOURCE_CHANGED".into());
+            }
+            owner
+                .reserve_cash_spot_sale(until, account.to_owned(), id.clone(), current, sources)
+                .await
+                .map_err(err)?;
+            let (current, sources, limit, tick) = self
+                .observe_cash_sale(r, original, requested, until)
+                .await?;
+            if tick != prepared.plan.tick_size
+                || limit > prepared.plan.limit_price
+                || r.private_ws.status().await.connection_generation != generation
+            {
+                return Err("SPOT_SALE_SOURCE_CHANGED".into());
+            }
+            let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
+            let timing = clock
+                .mutation_timing(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+                )
+                .map_err(err)?;
+            let claim = owner
+                .claim_cash_spot_sale_send(
+                    until,
+                    account.to_owned(),
+                    id.clone(),
+                    prepared.plan_hash.clone(),
+                    prepared.policy_revision,
+                    current,
+                    sources,
+                )
+                .await
+                .map_err(err)?
+                .ok_or("SPOT_SALE_CLAIM_UNPROVEN")?;
+            if r.private_ws.status().await.connection_generation != generation
+                || !r.source_identity_ready().await
+            {
+                return Err("SPOT_SALE_POST_SOURCE_CHANGED".into());
+            }
+            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
+                .await
+        }
+        .await;
+        match result {
+            Ok(response) => {
+                drop(capacity);
+                self.finish_execute_outcome(r, &id, &prepared.client_order_id, response, None, true)
+                    .await
+            }
+            Err(reason) => {
+                // The original owner proves no-send or retains a possibly posted intent.
+                let _ = r
+                    .execution
+                    .store
+                    .reject_unsent(deadline(), id.clone(), reason)
+                    .await;
+                drop(capacity);
+                self.status_intent(r, &id, None).await
+            }
+        }
+    }
+
     pub(in crate::trade_service) async fn close(
         &self,
         r: &Arc<AccountResources>,
@@ -30,7 +203,7 @@ impl TradeService {
         if let Some(prior) = r
             .execution
             .store
-            .lookup_intent(
+            .lookup_product_intent(
                 deadline(),
                 crate::execution_store::IntentLookup::new(
                     okx_trade_execution::TradeIntentLookup::IdempotencyKey(k),
@@ -40,14 +213,57 @@ impl TradeService {
             .await
             .map_err(err)?
         {
-            if prior.request_hash != bound_hash {
+            let (intent_id, request_hash) = match prior {
+                okx_trade_execution::TradeIntentReadback::Contract(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
+                okx_trade_execution::TradeIntentReadback::CashSpotSale(intent) => {
+                    (intent.intent_id, intent.request_hash)
+                }
+            };
+            if request_hash != bound_hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
             return self
-                .replay_bound_intent(r, &prior.intent_id, r.mutation_capacity.try_acquire().ok())
+                .replay_bound_intent(r, &intent_id, r.mutation_capacity.try_acquire().ok())
                 .await;
         }
-        let original = self.find_intent(r, reference).await?;
+        let original = r
+            .execution
+            .store
+            .lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference.to_owned()),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND")?;
+        let original = match original {
+            okx_trade_execution::TradeIntentReadback::Contract(intent) => *intent,
+            okx_trade_execution::TradeIntentReadback::CashSpotSale(_) => {
+                return Err("SPOT_CLOSE_ORIGINAL_BUY_REQUIRED".into());
+            }
+            okx_trade_execution::TradeIntentReadback::CashSpot(intent) => {
+                if activation.is_some() {
+                    return Err("SPOT_MANUAL_CLOSE_REQUIRED".into());
+                }
+                if !matches!(intent.state, IntentState::Filled | IntentState::Cancelled) {
+                    return Err("SPOT_CLOSE_ENTRY_NOT_TERMINAL".into());
+                }
+                if !super::super::cash_spot::CASH_EXECUTION_ACCEPTED {
+                    return Err("SPOT_CLOSE_EXECUTION_NOT_IMPLEMENTED".into());
+                }
+                return self
+                    .close_cash_spot(r, key, bound_hash, &intent, expires, governance)
+                    .await;
+            }
+        };
         if activation.as_ref().is_some_and(|(origin, _)| {
             origin.claim.instance_id != original.plan.strategy_instance
                 || origin.original_intent_id != original.intent_id

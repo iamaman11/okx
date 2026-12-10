@@ -42,11 +42,14 @@ pub use financial_admission::{
 };
 #[path = "account_trade_reads.rs"]
 mod trade_reads;
-pub use trade_reads::{TradeDiagnosticSubject, TradeIntentLookup, TradeSubjectDiagnosticSnapshot};
+pub use trade_reads::{
+    TradeDiagnosticSubject, TradeIntentLookup, TradeIntentReadback, TradeSubjectDiagnosticSnapshot,
+};
 #[path = "account_census_reads.rs"]
 mod census_reads;
 pub use census_reads::{
-    AccountCensusRequest, AccountCensusSnapshot, AccountPositionCensus, TerminalPeerSources,
+    AccountCensusRequest, AccountCensusSnapshot, AccountPositionCensus, CashSpotCensusEntry,
+    RecoveryCandidate, TerminalPeerSources,
 };
 
 #[path = "account_captured_fills.rs"]
@@ -143,9 +146,12 @@ pub struct Decision {
     pub policy_revision: i64,
     pub code_version: String,
 }
+/// One intent identity and lifecycle for every product. The plan parameter
+/// carries the actual product mechanics; a contract plan remains the
+/// concrete type accepted by today's executable path.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct NewIntent {
-    pub plan: IntentPlan,
+pub struct NewIntent<P = IntentPlan> {
+    pub plan: P,
     pub intent_id: String,
     pub idempotency_key: String,
     pub request_hash: String,
@@ -202,8 +208,8 @@ impl IntentState {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredIntent {
-    pub plan: IntentPlan,
+pub struct StoredIntent<P = IntentPlan> {
+    pub plan: P,
     pub intent_id: String,
     pub idempotency_key: String,
     pub request_hash: String,
@@ -218,6 +224,27 @@ pub struct StoredIntent {
     pub exchange_order_id: Option<String>,
     pub incident: Option<String>,
 }
+impl StoredIntent<()> {
+    fn with_plan<P>(self, plan: P) -> StoredIntent<P> {
+        StoredIntent {
+            plan,
+            intent_id: self.intent_id,
+            idempotency_key: self.idempotency_key,
+            request_hash: self.request_hash,
+            client_order_id: self.client_order_id,
+            state: self.state,
+            revision: self.revision,
+            deadline: self.deadline,
+            plan_hash: self.plan_hash,
+            policy_revision: self.policy_revision,
+            risk_increase: self.risk_increase,
+            instrument_id: self.instrument_id,
+            exchange_order_id: self.exchange_order_id,
+            incident: self.incident,
+        }
+    }
+}
+
 /// Exact durable SQL witness that no local POST claim was ever committed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnsentSqlReceipt {
@@ -322,6 +349,9 @@ pub struct EntrySettlementEvidence {
     pub source_digest: String,
 }
 
+/// Existing durable contract plan. Its persisted schema and hash are
+/// derivative-specific. A cash asset pair must never be represented using
+/// fictitious contract value, inverse flag or long/short position side.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IntentPlan {
     pub strategy_definition_id: String,
@@ -341,6 +371,67 @@ pub struct IntentPlan {
     pub planned_loss_usd: Decimal,
     pub source_generation: i64,
 }
+/// Conservative read of outstanding local cash purchase debits. Not a
+/// reservation, venue balance certificate or permission to submit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CashSpotPeerDebits {
+    pub quote_currency: String,
+    pub pending_quote_debit: Decimal,
+    pub peer_count: usize,
+    pub balance_observed_at_ms: i64,
+    pub read_at_ms: i64,
+}
+
+/// Captured source identifiers and local receipt times. They must be
+/// independently authenticated at admission; a plan hash alone is not proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotPlanSources {
+    pub reference_generation: String,
+    pub fee_generation: String,
+    pub reference_received_at_ms: i64,
+    pub quote_received_at_ms: i64,
+    pub quote_exchange_at_ms: i64,
+    pub funds_received_at_ms: i64,
+    pub fee_received_at_ms: i64,
+    pub fee_exchange_at_ms: i64,
+    pub observed_at_ms: i64,
+}
+
+/// Immutable cash purchase plan. The protected-loss model and the economic
+/// entry cap are different values. Neither authorizes a venue mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotIntentPlan {
+    pub purchase: crate::risk::CashSpotBuyPlan,
+    pub strategy_instance: String,
+    pub strategy_definition_id: String,
+    pub strategy_definition_version: String,
+    pub strategy_parameters_digest: String,
+    pub planned_loss_usd: Decimal,
+    pub stop_price: Decimal,
+    pub max_slippage_bps: u32,
+    pub effective_entry_cap_usd: Decimal,
+    pub sources: CashSpotPlanSources,
+}
+
+/// An immutable reduction of one original cash purchase. Both the fixed
+/// order and its maximum base debit are recomputed from the stored inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotSaleIntentPlan {
+    pub original_intent_id: String,
+    pub original_plan_hash: String,
+    pub order_type: crate::risk::CashSpotOrderType,
+    pub limit_price: Decimal,
+    pub tick_size: Decimal,
+    pub input: crate::finance::CashSpotSellInput,
+    pub quote: crate::finance::CashSpotSellQuote,
+    pub strategy_definition_version: String,
+    pub strategy_parameters_digest: String,
+    pub sources: CashSpotPlanSources,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProtectionReceipt {
     pub intent_id: String,

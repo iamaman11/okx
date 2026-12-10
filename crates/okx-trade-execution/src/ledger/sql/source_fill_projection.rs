@@ -98,6 +98,106 @@ impl AccountStore {
                 ..Default::default()
             });
         }
+        // A managed cash buy owns only the acquired net base quantity.
+        // The signed fee is already in the original source page. External
+        // cash executions never manufacture a managed position or short.
+        if Self::verified_spot_fill_source_sql(db, scope, &fill)? {
+            let mut lots = Vec::new();
+            if fill.intent_id.is_none()
+                && fill.side == "sell"
+                && let Some(scope) = scope
+                && let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
+                    db,
+                    scope,
+                    &fill.instrument_id,
+                    "",
+                    &fill.exchange_order_id,
+                    fill.time,
+                )?
+            {
+                Self::verify_cash_stop_fill_sql(db, scope, &trigger, &claim, &fill)?;
+                Self::verified_spot_fill_bill_id_sql(
+                    db,
+                    Some(scope),
+                    &fill,
+                    Some(&trigger.order_client_id),
+                )?
+                .ok_or(StoreError::Invalid("SPOT_STOP_FILL_SOURCE_UNPROVEN"))?;
+                Self::verify_cash_owned_inventory_sql(
+                    db,
+                    scope,
+                    &fill.instrument_id,
+                    &claim.original_intent_id,
+                    &claim.original_plan_hash,
+                )?;
+                let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
+                lots =
+                    crate::finance::cash_spot_stop_lot_updates(&trigger, &claim, &fill, &active)?;
+            }
+            if let Some(id) = &fill.intent_id {
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                let intent = Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?;
+                let intent = match intent {
+                    Some(TradeIntentReadback::CashSpot(intent)) => intent,
+                    Some(TradeIntentReadback::CashSpotSale(sale)) => {
+                        Self::verify_managed_spot_sale_fill_sql(db, scope, &sale, &fill)?;
+                        Self::verify_cash_sale_inventory_sql(
+                            db,
+                            scope,
+                            &fill.instrument_id,
+                            &sale.plan,
+                        )?;
+                        let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
+                        let updates = crate::finance::cash_spot_sale_lot_updates(
+                            &sale.plan.original_intent_id,
+                            &fill,
+                            &active,
+                        )?;
+                        return Ok(IngestPage {
+                            projected_fill_ids: vec![fill.fill_id.clone()],
+                            fills: vec![fill],
+                            lots: updates,
+                            cursor,
+                            ..Default::default()
+                        });
+                    }
+                    _ => return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH")),
+                };
+                Self::verify_managed_spot_buy_fill_sql(db, scope, &intent, &fill)?;
+                let effect = crate::finance::cash_spot_fill_effect(&fill)?;
+                let instance: Option<String> = db.query_row(
+                    "SELECT d.instance_id FROM decisions d JOIN intents i
+                     ON d.installation_id=i.installation_id AND d.account_key=i.account_key
+                     AND d.decision_id=i.decision_id
+                     WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3",
+                    params![scope.0, scope.1, id],
+                    |r| r.get(0),
+                )?;
+                lots.push(StoredLot {
+                    lot_id: format!("lot:{}", fill.fill_id),
+                    instance_id: instance,
+                    intent_id: Some(id.clone()),
+                    fill_id: Some(fill.fill_id.clone()),
+                    instrument_id: fill.instrument_id.clone(),
+                    side: "long".into(),
+                    remaining_qty: effect.base_delta,
+                    cost: fill.price,
+                    opened_at: fill.time,
+                });
+            }
+            return Ok(IngestPage {
+                projected_fill_ids: vec![fill.fill_id.clone()],
+                fills: vec![fill],
+                lots,
+                cursor,
+                ..Default::default()
+            });
+        }
+        // A two-asset address may be SPOT or MARGIN. Without an original
+        // native product receipt neither can be projected as a derivative.
+        if crate::finance::CashSpotPair::parse(&fill.instrument_id).is_some() {
+            return Err(StoreError::Invalid("CASH_FILL_PRODUCT_SOURCE_UNPROVEN"));
+        }
         let instance: Option<String> = if let Some(id) = &fill.intent_id {
             db.query_row(match scope { None => "SELECT instance_id FROM decisions JOIN intents USING(decision_id) WHERE intent_id=?1", Some(_) => "SELECT d.instance_id FROM decisions d JOIN intents i ON i.installation_id=d.installation_id AND i.account_key=d.account_key AND i.decision_id=d.decision_id WHERE i.intent_id=?1 AND i.installation_id=?2 AND i.account_key=?3" },params_from_iter(values(vec![id.clone().into()])),|r|r.get(0))?
         } else {
@@ -381,6 +481,13 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         fill: &Fill,
     ) -> StoreResult<FillEffect> {
+        if Self::verified_spot_fill_source_sql(db, scope, fill)? {
+            // The product-specific projector above ignores this legacy
+            // direction hint and proves its own asset movement.
+            return Ok(FillEffect::Open {
+                side: "long".into(),
+            });
+        }
         let plan = fill
             .intent_id
             .as_deref()

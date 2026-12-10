@@ -10,15 +10,20 @@ pub(crate) fn native_reservation_receipt_sql(
 ) -> StoreResult<CentralReceipt> {
     use rusqlite::OptionalExtension;
     let account = format!("{}:real:{}", input.venue, input.uid);
-    let intent = AccountStore::lookup_trade_intent_sql(
+    let intent = AccountStore::lookup_product_intent_sql(
         tx,
-        Some((installation, &account)),
+        (installation, &account),
         &crate::TradeIntentLookup::IntentId(input.intent_id.clone()),
     )?
     .ok_or(StoreError::Invalid("RESERVE_SOURCE_INTENT_MISSING"))?;
-    if intent.plan_hash != input.plan_sha256
-        || intent.policy_revision as u64 != input.policy_revision
-    {
+    let (plan_hash, policy_revision) = match intent {
+        crate::TradeIntentReadback::Contract(intent) => (intent.plan_hash, intent.policy_revision),
+        crate::TradeIntentReadback::CashSpot(intent) => (intent.plan_hash, intent.policy_revision),
+        crate::TradeIntentReadback::CashSpotSale(_) => {
+            return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+        }
+    };
+    if plan_hash != input.plan_sha256 || policy_revision as u64 != input.policy_revision {
         return Err(StoreError::Invalid(
             "NATIVE_RESERVE_SOURCE_IDENTITY_MISMATCH",
         ));

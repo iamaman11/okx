@@ -15,11 +15,11 @@ impl OutcomeOwner<'_> {
 }
 /// Native already owns the durable account claim. Consuming that first-COMMIT
 /// value avoids a second begin_post CAS; a read-only POSTING cannot call this.
-pub(crate) async fn post_committed_native<T, F, Fut>(
+pub(crate) async fn post_committed_native<P, T, F, Fut>(
     owner: &okx_trade_execution::account_worker::UnifiedFinanceHandle,
     installation: &str,
     account: &str,
-    intent: &StoredIntent,
+    intent: &StoredIntent<P>,
     claim: okx_trade_execution::CommittedVenueSend,
     until: Instant,
     send: F,
@@ -45,9 +45,9 @@ where
     )
     .await
 }
-async fn send_committed<T, F, Fut>(
+async fn send_committed<P, T, F, Fut>(
     owner: OutcomeOwner<'_>,
-    intent: &StoredIntent,
+    intent: &StoredIntent<P>,
     claim: okx_trade_execution::CommittedVenueSend,
     until: Instant,
     send: F,

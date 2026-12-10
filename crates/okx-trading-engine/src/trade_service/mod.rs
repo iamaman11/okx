@@ -25,6 +25,7 @@ use std::{
 };
 use tokio::sync::{Mutex, RwLock};
 mod admission_source;
+mod cash_spot;
 mod census;
 mod entry_budget;
 pub(crate) use admission_source::{ProducedPost, ProducedReserve};
@@ -66,6 +67,7 @@ tokio::task_local! {
 
 mod opening_source;
 pub(crate) use opening_source::ProducedOpening;
+mod order_terms;
 mod plan;
 mod protection_cleanup;
 mod protection_resize;
@@ -738,6 +740,7 @@ enum TradeResultBody {
     Capabilities(Box<CapabilitiesReadback>),
     Preflight(Box<PreflightReadback>),
     Preview(Box<CompletedTradeReadback<PreviewOperationReadback>>),
+    CashSpotPreview(Box<CompletedTradeReadback<cash_spot::CashSpotPreview>>),
     Outcome(Box<TradeOutcome>),
 }
 
@@ -755,7 +758,9 @@ impl TradeResult {
                     || !value.executor.verified()
                     || matches!(&value.governance, DiagnosticAccess::Busy { .. })
             }
-            TradeResultBody::Preflight(_) | TradeResultBody::Preview(_) => true,
+            TradeResultBody::Preflight(_)
+            | TradeResultBody::Preview(_)
+            | TradeResultBody::CashSpotPreview(_) => true,
             TradeResultBody::Outcome(value) => value.is_partial(),
         };
         if partial {
@@ -1384,6 +1389,28 @@ impl TradeService {
                 } => {
                     let (a, c) = self.preview_authority(&r, governance).await?;
                     let preview_until = Instant::now() + Duration::from_secs(10);
+                    if cash_spot::cash_pair_address(instrument) {
+                        if *operation != TradeOperation::Open
+                            || *side != PositionSide::Long
+                            || strategy_instance != "manual"
+                        {
+                            return Err("SPOT_PREVIEW_ONLY_MANUAL_BUY_SUPPORTED".into());
+                        }
+                        let report = Box::pin(self.preview_cash_spot_buy(
+                            &r,
+                            &c,
+                            a.state.revision,
+                            instrument,
+                            sizing,
+                            order,
+                            protection.as_ref(),
+                            preview_until,
+                        ))
+                        .await?;
+                        return Ok(TradeResult(TradeResultBody::CashSpotPreview(Box::new(
+                            completed_readback(report),
+                        ))));
+                    }
                     let plan = self
                         .plan(
                             &r,
@@ -1499,7 +1526,7 @@ impl TradeService {
                         )?;
                         let entry = proof.quote.clone();
                         let fx = dec(&conversion.usd_per_usdt)?;
-                        let entry_ceiling = entry_budget::enforced_entry_ceiling(
+                        let entry_ceiling = order_terms::enforced_entry_ceiling(
                             true,
                             c.environment
                                 == okx_ipc_contracts::account_governance::AccountEnvironment::Real,
@@ -1645,8 +1672,9 @@ impl TradeService {
                 }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
+                    instrument,
                     ..
-                } => self
+                } if !cash_spot::cash_pair_address(instrument) => self
                     .replace(&r, request, governance)
                     .await
                     .map(TradeResult::from_outcome),

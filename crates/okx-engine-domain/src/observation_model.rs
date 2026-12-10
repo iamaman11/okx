@@ -15,6 +15,7 @@ pub enum FundingRequirement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum InstrumentType {
+    Spot,
     Swap,
     Futures,
 }
@@ -22,6 +23,7 @@ pub enum InstrumentType {
 impl std::fmt::Display for InstrumentType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Spot => f.write_str("SPOT"),
             Self::Swap => f.write_str("SWAP"),
             Self::Futures => f.write_str("FUTURES"),
         }
@@ -466,6 +468,9 @@ pub struct InstrumentSpec {
     pub max_market_size: Option<String>,
     pub max_limit_amount: Option<String>,
     pub max_market_amount: Option<String>,
+    /// Native stop-market maximum: USDT for SPOT, contracts for derivatives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_stop_size: Option<String>,
     pub contract_type: Option<String>,
     pub contract_value: Option<String>,
     pub contract_value_currency: Option<String>,

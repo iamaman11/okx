@@ -1632,7 +1632,96 @@ impl AccountStore {
                     trade_id: b.trade_id.clone(),
                 });
             }
-            let owner = Self::source_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
+            let product =
+                Self::source_product_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
+            // A missing fee is not an explicit zero fee. Preserve a reported
+            // zero for managed cash sales in the same canonical fee ledger.
+            let stop = if product.is_none()
+                && b.bill_type == "2"
+                && b.bill_sub_type == "2"
+                && crate::finance::CashSpotPair::parse(&b.instrument_id).is_some()
+                && !b.order_id.is_empty()
+                && b.order_id != "0"
+            {
+                match scope {
+                    Some(scope) => Self::cash_stop_source_owner_sql(
+                        db,
+                        scope,
+                        &b.instrument_id,
+                        &b.client_order_id,
+                        &b.order_id,
+                        time,
+                    )?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let cash_sale =
+                stop.is_some() || matches!(&product, Some(TradeIntentReadback::CashSpotSale(_)));
+            let explicit_zero_sale_fee = cash_sale && b.fee == Some(Decimal::ZERO);
+            let (owner, cash_owner) = match product {
+                Some(TradeIntentReadback::Contract(intent)) => (Some(*intent), None),
+                Some(TradeIntentReadback::CashSpotSale(intent)) => {
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    if intent.instrument_id != b.instrument_id
+                        || b.order_id.is_empty()
+                        || b.order_id == "0"
+                        || b.bill_type != "2"
+                        || b.pnl.is_some_and(|pnl| pnl != Decimal::ZERO)
+                    {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_IDENTITY_INVALID"));
+                    }
+                    let posted: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+                         USING(installation_id,account_key,intent_id)
+                         WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+                         AND i.begin_post_at>0 AND i.begin_post_at<=?4
+                         AND r.plan_hash=i.plan_hash AND r.reservation_key='local:'||i.intent_id)",
+                        params![installation, account, intent.intent_id, time],
+                        |r| r.get(0),
+                    )?;
+                    if !posted {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_POST_UNPROVEN"));
+                    }
+                    (None, Some("manual".into()))
+                }
+                Some(TradeIntentReadback::CashSpot(intent)) => {
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    if intent.instrument_id != b.instrument_id
+                        || b.order_id.is_empty()
+                        || b.order_id == "0"
+                        || b.bill_type != "2"
+                        || b.pnl.is_some_and(|pnl| pnl != Decimal::ZERO)
+                    {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_IDENTITY_INVALID"));
+                    }
+                    let posted: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM intents
+                         WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                         AND begin_post_at>0 AND begin_post_at<=?4)",
+                        params![installation, account, intent.intent_id, time],
+                        |r| r.get(0),
+                    )?;
+                    if !posted {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_POST_UNPROVEN"));
+                    }
+                    (None, Some(intent.plan.strategy_instance))
+                }
+                None if stop.is_some() => {
+                    let pair = crate::finance::CashSpotPair::parse(&b.instrument_id)
+                        .ok_or(StoreError::Invalid("SPOT_MANAGED_BILL_IDENTITY_INVALID"))?;
+                    if b.pnl.is_some_and(|pnl| pnl != Decimal::ZERO)
+                        || (b.currency != pair.base && b.currency != pair.quote)
+                    {
+                        return Err(StoreError::Invalid("SPOT_MANAGED_BILL_IDENTITY_INVALID"));
+                    }
+                    (None, Some("manual".into()))
+                }
+                None => (None, None),
+            };
             if owner
                 .as_ref()
                 .is_some_and(|intent| intent.instrument_id != b.instrument_id)
@@ -1673,9 +1762,16 @@ impl AccountStore {
                     fee_usdt: fee,
                 });
             }
-            let instance = owner.map(|i| i.plan.strategy_instance);
+            let managed_cash = cash_owner.is_some();
+            let instance = owner.map(|i| i.plan.strategy_instance).or(cash_owner);
             let amount = b.balance_change.unwrap_or(Decimal::ZERO);
-            let residual_component = captured_bill_residual_component(&b.bill_type, b.pnl, b.fee)?;
+            // A cash trade exchanges assets. Its principal is not realized
+            // PnL or an unattributed expense; retain it in the original bill.
+            let residual_component = if managed_cash {
+                None
+            } else {
+                captured_bill_residual_component(&b.bill_type, b.pnl, b.fee)?
+            };
             page.bills.push(Bill {
                 bill_id: b.bill_id.clone(),
                 kind: format!("{}:{}", b.bill_type, b.bill_sub_type),
@@ -1714,7 +1810,7 @@ impl AccountStore {
                     captured_bill_pnl(&b.bill_sub_type, b.pnl)?,
                 ),
             ] {
-                if value == Decimal::ZERO {
+                if value == Decimal::ZERO && !(component == "FEE" && explicit_zero_sale_fee) {
                     continue;
                 }
                 if component == "FUNDING" {

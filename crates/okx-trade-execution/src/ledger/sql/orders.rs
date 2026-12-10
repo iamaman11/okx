@@ -98,18 +98,103 @@ impl AccountStore {
         state: IntentState,
         cumulative_fill: Decimal,
         now: i64,
-    ) -> StoreResult<()> {
-        let i = Self::find_intent_sql(tx, scope, "intent_id", id)?
+    ) -> StoreResult<bool> {
+        let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        if cumulative_fill < Decimal::ZERO
-            || cumulative_fill > i.plan.quantity
-            || order_id.is_empty()
-        {
+        let (client_order_id, quantity, cash) = match product {
+            TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, None),
+            TradeIntentReadback::CashSpot(i) => (
+                i.client_order_id,
+                i.plan.purchase.estimate().gross_base,
+                Some((i.state, i.exchange_order_id)),
+            ),
+            TradeIntentReadback::CashSpotSale(i) => (
+                i.client_order_id,
+                i.plan.quote.order_base,
+                Some((i.state, i.exchange_order_id)),
+            ),
+        };
+        if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
         }
+        if let Some((original_state, exchange_order_id)) = cash {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            if exchange_order_id
+                .as_deref()
+                .is_some_and(|id| id != order_id)
+            {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_IDENTITY_CONFLICT"));
+            }
+            let valid = match state {
+                IntentState::Acknowledged => cumulative_fill == Decimal::ZERO,
+                IntentState::PartiallyFilled => {
+                    cumulative_fill > Decimal::ZERO && cumulative_fill < quantity
+                }
+                IntentState::Filled => cumulative_fill == quantity,
+                IntentState::Cancelled => cumulative_fill < quantity,
+                _ => false,
+            };
+            if !valid {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_INVALID"));
+            }
+            let prior: Option<(String, String, String, String)> = tx
+                .query_row(
+                    "SELECT intent_id,client_order_id,filled_qty,state FROM orders
+                     WHERE installation_id=?1 AND account_key=?2 AND order_id=?3",
+                    params![installation, account, order_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            if original_state.terminal() {
+                // A terminal replay is evidence verification, never another
+                // lifecycle transition or an opportunity to rewrite fills.
+                let Some((owner, client, filled, saved_state)) = prior else {
+                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
+                };
+                if original_state != state
+                    || exchange_order_id.as_deref() != Some(order_id)
+                    || owner != id
+                    || client != client_order_id
+                    || decimal(filled)? != cumulative_fill
+                    || saved_state != state.as_str()
+                {
+                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
+                }
+                return Ok(false);
+            }
+            if let Some((_, _, filled, _)) = prior
+                && cumulative_fill < decimal(filled)?
+            {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
+            }
+            // Captured executions can precede an independently read order.
+            // A stale cumulative quantity cannot erase those signed facts.
+            let mut query = tx.prepare(
+                "SELECT exchange_order_id,qty FROM fills
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+            )?;
+            let mut captured = Decimal::ZERO;
+            for row in query.query_map(params![installation, account, id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (fill_order, qty) = row?;
+                if fill_order != order_id {
+                    return Err(StoreError::Invalid(
+                        "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
+                    ));
+                }
+                captured = captured
+                    .checked_add(decimal(qty)?)
+                    .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
+            }
+            if cumulative_fill < captured {
+                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
+            }
+        }
         let changed=match scope {
-            Some((installation,account))=>tx.execute("INSERT INTO orders VALUES(?1,?2,?3,?3,?4,?5,NULL,?6,?7) ON CONFLICT(installation_id,account_key,order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![installation,account,order_id,id,i.client_order_id,exact(cumulative_fill),state.as_str()])?,
-            None=>tx.execute("INSERT INTO orders VALUES(?1,?1,?2,?3,NULL,?4,?5) ON CONFLICT(order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![order_id,id,i.client_order_id,exact(cumulative_fill),state.as_str()])?,
+            Some((installation,account))=>tx.execute("INSERT INTO orders VALUES(?1,?2,?3,?3,?4,?5,NULL,?6,?7) ON CONFLICT(installation_id,account_key,order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![installation,account,order_id,id,client_order_id,exact(cumulative_fill),state.as_str()])?,
+            None=>tx.execute("INSERT INTO orders VALUES(?1,?1,?2,?3,NULL,?4,?5) ON CONFLICT(order_id) DO UPDATE SET filled_qty=excluded.filled_qty,state=excluded.state WHERE intent_id=excluded.intent_id AND client_order_id=excluded.client_order_id",params![order_id,id,client_order_id,exact(cumulative_fill),state.as_str()])?,
         };
         if changed != 1 {
             return Err(StoreError::Invalid("ORDER_READBACK_IDENTITY_CONFLICT"));
@@ -122,7 +207,8 @@ impl AccountStore {
             Some(order_id),
             "authenticated-order-readback",
             now,
-        )
+        )?;
+        Ok(true)
     }
     /// Resolve a durable protection stop only after the caller has independently
     /// verified fresh flat venue state, complete finance/central settlement and

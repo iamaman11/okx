@@ -64,22 +64,41 @@ impl AccountStore {
         use sha2::{Digest, Sha256};
         let proof = Self::unsent_release_receipt_sql(tx, scope.map(|s| s.0), account, id)?
             .ok_or(StoreError::Invalid("LOCAL_UNSENT_SQL_PROOF_REQUIRED"))?;
-        let intent = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        let intent = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_UNSENT_INTENT_MISSING"))?;
+        let (increase, state, exchange_id, plan_hash, request_hash) = match intent {
+            TradeIntentReadback::Contract(i) => (
+                i.risk_increase,
+                i.state,
+                i.exchange_order_id,
+                i.plan_hash,
+                i.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(i) => (
+                i.risk_increase,
+                i.state,
+                i.exchange_order_id,
+                i.plan_hash,
+                i.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(_) => {
+                return Err(StoreError::Invalid("LOCAL_UNSENT_RELEASE_PROOF_MISMATCH"));
+            }
+        };
         let local_key = format!("local:{id}");
         let receipt = Self::reservation_receipt_sql(tx, scope, id, CentralReceiptView::Retained)?
             .ok_or(StoreError::Invalid("LOCAL_UNSENT_RECEIPT_MISSING"))?;
-        if intent.risk_increase
-            || intent.state != IntentState::Rejected
-            || intent.exchange_order_id.is_some()
+        if increase
+            || state != IntentState::Rejected
+            || exchange_id.is_some()
             || proof.reservation_key != local_key
             || proof.intent_id != id
             || proof.account_key != account
-            || proof.plan_hash != intent.plan_hash
-            || proof.request_hash != intent.request_hash
+            || proof.plan_hash != plan_hash
+            || proof.request_hash != request_hash
             || receipt.reservation_key != local_key
             || receipt.account_key != account
-            || receipt.plan_hash != intent.plan_hash
+            || receipt.plan_hash != plan_hash
             || Self::operation_sql(tx, scope, &format!("risk-reserve:{id}"))?.is_some()
         {
             return Err(StoreError::Invalid("LOCAL_UNSENT_RELEASE_PROOF_MISMATCH"));

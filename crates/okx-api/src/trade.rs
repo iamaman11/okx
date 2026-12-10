@@ -9,9 +9,13 @@ use crate::{
     RateRequestPlan, client::ApiEnvelope, error::OkxError,
 };
 
+mod cash_spot;
+pub use cash_spot::{CashPlaceOrderRequest, CashPlaceOrderTerms, CashStopOrderRequest};
+
 const PLACE_ORDER_PATH: &str = "/api/v5/trade/order";
 const CANCEL_ORDER_PATH: &str = "/api/v5/trade/cancel-order";
 const CANCEL_ALGO_PATH: &str = "/api/v5/trade/cancel-algos";
+const PLACE_ALGO_PATH: &str = "/api/v5/trade/order-algo";
 const AMEND_ORDER_PATH: &str = "/api/v5/trade/amend-order";
 const AMEND_ALGO_PATH: &str = "/api/v5/trade/amend-algos";
 const ORDER_DETAILS_PATH: &str = "/api/v5/trade/order";
@@ -124,6 +128,43 @@ pub struct PlaceOrderRequest {
     pub attached_algo_orders: Vec<AttachedAlgoOrderRequest>,
 }
 
+/// The existing place-order route accepts either exact native product
+/// body, without embedding a product tag into the exchange wire format.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub enum VenuePlaceOrder<'a> {
+    Contract(&'a PlaceOrderRequest),
+    Cash(&'a CashPlaceOrderRequest),
+}
+
+impl<'a> From<&'a PlaceOrderRequest> for VenuePlaceOrder<'a> {
+    fn from(value: &'a PlaceOrderRequest) -> Self {
+        Self::Contract(value)
+    }
+}
+
+impl<'a> From<&'a CashPlaceOrderRequest> for VenuePlaceOrder<'a> {
+    fn from(value: &'a CashPlaceOrderRequest) -> Self {
+        Self::Cash(value)
+    }
+}
+
+impl VenuePlaceOrder<'_> {
+    fn instrument_id(&self) -> &str {
+        match self {
+            Self::Contract(request) => &request.instrument_id,
+            Self::Cash(request) => request.instrument_id(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), OkxError> {
+        match self {
+            Self::Contract(request) => validate_place(request),
+            Self::Cash(request) => request.validate(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CancelOrderRequest {
@@ -142,6 +183,18 @@ pub struct CancelAlgoOrderRequest {
     pub instrument_id: String,
     #[serde(rename = "algoId")]
     pub algo_order_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PlaceAlgoOrderAck {
+    #[serde(rename = "algoId", default)]
+    pub algo_order_id: String,
+    #[serde(rename = "algoClOrdId", default)]
+    pub client_order_id: String,
+    #[serde(rename = "sCode", default)]
+    pub status_code: String,
+    #[serde(rename = "sMsg", default)]
+    pub status_message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -324,6 +377,14 @@ impl<T> From<ApiEnvelope<T>> for TradeResponse<T> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeOrderDetails {
+    #[serde(rename = "algoId", default, skip_serializing_if = "String::is_empty")]
+    pub parent_algo_id: String,
+    #[serde(
+        rename = "algoClOrdId",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub parent_algo_client_id: String,
     #[serde(rename = "instId", default)]
     pub instrument_id: String,
     #[serde(rename = "ordId", default)]
@@ -356,6 +417,28 @@ pub struct TradeOrderDetails {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeAlgoOrderDetails {
+    #[serde(rename = "actualSz", default, skip_serializing_if = "String::is_empty")]
+    pub actual_size: String,
+    #[serde(rename = "uTime", default, skip_serializing_if = "String::is_empty")]
+    pub update_time_ms: String,
+    #[serde(
+        rename = "subAlgoIdList",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub child_algo_ids: Vec<String>,
+    #[serde(rename = "ordId", default, skip_serializing_if = "String::is_empty")]
+    pub latest_order_id: String,
+    #[serde(rename = "ordIdList", default, skip_serializing_if = "Vec::is_empty")]
+    pub child_order_ids: Vec<String>,
+    #[serde(
+        rename = "triggerTime",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub trigger_time_ms: String,
+    #[serde(rename = "tgtCcy", default, skip_serializing_if = "String::is_empty")]
+    pub target_currency: String,
     #[serde(rename = "instId", default)]
     pub instrument_id: String,
     #[serde(rename = "algoId", default)]
@@ -818,14 +901,15 @@ impl TradeApi {
         normalize_account_algo_risk_inventory(responses)
     }
 
-    pub fn admit_place_order(
+    pub fn admit_place_order<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
     ) -> Result<RateRequestPlan, OkxError> {
-        validate_place(request)?;
+        let request = request.into();
+        request.validate()?;
         let rate_plan = self.client.rate_budget().trade_rest_plan(
             RateOperationClass::PlaceOrder,
-            &request.instrument_id,
+            request.instrument_id(),
             None,
         );
         self.client
@@ -835,18 +919,19 @@ impl TradeApi {
         Ok(rate_plan)
     }
 
-    pub async fn place_order_after_admission(
+    pub async fn place_order_after_admission<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
         timing: &MutationTiming,
         rate_plan: &RateRequestPlan,
     ) -> Result<TradeResponse<OrderOperationAck>, OkxError> {
-        validate_place(request)?;
+        let request = request.into();
+        request.validate()?;
         Ok(self
             .client
             .private_post_after_admission(
                 PLACE_ORDER_PATH,
-                request,
+                &request,
                 timing.request_timestamp(),
                 Some(timing.exp_time_ms()),
                 rate_plan,
@@ -855,11 +940,12 @@ impl TradeApi {
             .into())
     }
 
-    pub async fn place_order(
+    pub async fn place_order<'a>(
         &self,
-        request: &PlaceOrderRequest,
+        request: impl Into<VenuePlaceOrder<'a>>,
         timing: &MutationTiming,
     ) -> Result<TradeResponse<OrderOperationAck>, OkxError> {
+        let request = request.into();
         let rate_plan = self.admit_place_order(request)?;
         self.place_order_after_admission(request, timing, &rate_plan)
             .await
@@ -912,6 +998,51 @@ impl TradeApi {
         let rate_plan = self.admit_cancel_order(request)?;
         self.cancel_order_after_admission(request, timing, &rate_plan)
             .await
+    }
+
+    /// Reserve the native instrument-scoped algo POST rate budget.
+    pub fn admit_cash_stop_order(
+        &self,
+        request: &CashStopOrderRequest,
+    ) -> Result<RateRequestPlan, OkxError> {
+        let plan = self
+            .client
+            .rate_budget()
+            .place_algo_rest_plan(request.instrument_id());
+        self.client
+            .rate_budget()
+            .admit(&plan)
+            .map_err(|evidence| OkxError::RateLimited { evidence })?;
+        Ok(plan)
+    }
+
+    /// One request only. The caller must own the committed send claim;
+    /// timeout or missing ACK is not permission to repeat the operation.
+    pub async fn place_cash_stop_order_after_admission(
+        &self,
+        request: &CashStopOrderRequest,
+        timing: &MutationTiming,
+        plan: &RateRequestPlan,
+    ) -> Result<TradeResponse<PlaceAlgoOrderAck>, OkxError> {
+        if *plan
+            != self
+                .client
+                .rate_budget()
+                .place_algo_rest_plan(request.instrument_id())
+        {
+            return Err(OkxError::Config("SPOT_STOP_RATE_PLAN_MISMATCH".into()));
+        }
+        Ok(self
+            .client
+            .private_post_after_admission(
+                PLACE_ALGO_PATH,
+                request,
+                timing.request_timestamp(),
+                None,
+                plan,
+            )
+            .await?
+            .into())
     }
 
     pub fn admit_cancel_algo_order(
@@ -1170,6 +1301,44 @@ impl TradeApi {
             ));
         }
         Ok(order)
+    }
+
+    /// A triggered regular order need not carry the original client ID.
+    /// The signed exchange order ID and instrument are exact lookup keys.
+    pub async fn order_by_exchange_id_until(
+        &self,
+        instrument_id: &str,
+        order_id: &str,
+        until: Instant,
+    ) -> Result<TradeOrderDetails, OkxError> {
+        validate_instrument_id(instrument_id)?;
+        if order_id.is_empty() || !order_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(OkxError::Config("EXCHANGE_ORDER_ID_INVALID".into()));
+        }
+        let params = [
+            ("instId", instrument_id.to_owned()),
+            ("ordId", order_id.to_owned()),
+        ];
+        let mut rows: Vec<TradeOrderDetails> = tokio::time::timeout_at(
+            until.into(),
+            self.client.private_get_wait(
+                ORDER_DETAILS_PATH,
+                &params,
+                until.saturating_duration_since(Instant::now()),
+            ),
+        )
+        .await
+        .map_err(|_| OkxError::Response("ORDER_READBACK_DEADLINE_EXCEEDED".into()))??;
+        if rows.len() != 1 {
+            return Err(OkxError::Response("ORDER_READBACK_CARDINALITY".into()));
+        }
+        let row = rows.remove(0);
+        if row.instrument_id != instrument_id || row.order_id != order_id {
+            return Err(OkxError::Response(
+                "ORDER_READBACK_IDENTITY_CONFLICT".into(),
+            ));
+        }
+        Ok(row)
     }
 
     pub async fn algo_order_by_client_id(
@@ -1653,7 +1822,12 @@ mod tests {
 
     #[test]
     fn long_short_place_payload_is_exact_and_has_no_reduce_only_field() {
-        let encoded = serde_json::to_value(place()).expect("serialize");
+        let request = place();
+        let encoded = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(
+            serde_json::to_value(VenuePlaceOrder::from(&request)).unwrap(),
+            encoded
+        );
         assert_eq!(encoded["instId"], "DOGE-USDT-SWAP");
         assert_eq!(encoded["tdMode"], "cross");
         assert_eq!(encoded["side"], "buy");

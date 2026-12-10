@@ -143,6 +143,18 @@ impl ExecutionStore {
             .await
     }
 
+    pub async fn recovery_candidates(
+        &self,
+        deadline: Instant,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<okx_trade_execution::RecoveryCandidate>> {
+        let Self { owner, account } = self;
+        owner
+            .recovery_candidates(account.wire.clone(), limit, offset, deadline)
+            .await
+    }
+
     pub async fn entry_late_pending(&self, deadline: Instant, id: String) -> StoreResult<bool> {
         let Self { owner, account } = self;
         owner
@@ -451,6 +463,17 @@ impl ExecutionStore {
             .lookup_intent(account.wire.clone(), lookup.0, deadline)
             .await
     }
+    pub async fn lookup_product_intent(
+        &self,
+        deadline: Instant,
+        lookup: IntentLookup,
+    ) -> StoreResult<Option<okx_trade_execution::TradeIntentReadback>> {
+        let Self { owner, account } = self;
+        owner
+            .lookup_product_intent(account.wire.clone(), lookup.0, deadline)
+            .await
+    }
+
     pub async fn bind_entry_evidence(
         &self,
         deadline: Instant,
@@ -646,6 +669,23 @@ impl ExecutionStore {
             .unsent_before_reserve(deadline, account.wire.clone(), intent)
             .await
     }
+    pub async fn cash_spot_peer_debits(
+        &self,
+        deadline: Instant,
+        quote_currency: String,
+        balance_observed_at_ms: i64,
+    ) -> StoreResult<okx_trade_execution::CashSpotPeerDebits> {
+        let Self { owner, account } = self;
+        owner
+            .cash_spot_peer_debits(
+                account.wire.clone(),
+                quote_currency,
+                balance_observed_at_ms,
+                deadline,
+            )
+            .await
+    }
+
     pub async fn reserve_source(
         &self,
         deadline: Instant,

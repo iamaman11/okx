@@ -6,11 +6,12 @@ use okx_api::{
     InstrumentType, PublicFundingRate, PublicIndexTicker, PublicMarkPrice, PublicOpenInterest,
     PublicTicker,
 };
+use rust_decimal::Decimal;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{FundingRequirement, ReferenceRegistry};
+use crate::{FundingRequirement, InstrumentSpec, ReferenceRegistry};
 
 pub const MARKET_SNAPSHOT_SCHEMA_V1: &str = "okx.market-snapshot/v1";
 pub const SNAPSHOT_QUALITY_SCHEMA_V1: &str = "okx.snapshot-quality/v1";
@@ -139,6 +140,12 @@ pub enum MarketError {
         field: &'static str,
     },
 
+    #[error("invalid cash SPOT ticker field '{0}'")]
+    InvalidSpotTicker(&'static str),
+
+    #[error("cash SPOT ticker has a crossed top of book")]
+    CrossedSpotTicker,
+
     #[error("market snapshot requires funding-rate data for this instrument")]
     FundingRequired,
 
@@ -157,6 +164,60 @@ pub enum MarketError {
     Serialization(#[from] serde_json::Error),
 }
 
+/// Normalize a cash quote in quote currency per base unit. This is an observed
+/// top of book, not a fill guarantee or a freshness/admission certificate.
+pub fn spot_ticker_from_public(
+    instrument: &InstrumentSpec,
+    row: PublicTicker,
+) -> Result<TickerState, MarketError> {
+    if instrument.instrument_type != InstrumentType::Spot {
+        return Err(MarketError::UnsupportedInstrumentType(
+            instrument.instrument_type.to_string(),
+        ));
+    }
+    if row.instrument_type != "SPOT" {
+        return Err(MarketError::UnsupportedInstrumentType(row.instrument_type));
+    }
+    if instrument.state != "live" {
+        return Err(MarketError::InstrumentNotLive(
+            instrument.instrument_id.clone(),
+        ));
+    }
+    require_instrument("spot ticker", &instrument.instrument_id, &row.instrument_id)?;
+    let positive = |field: &'static str, value: &str| {
+        Decimal::from_str_exact(value)
+            .ok()
+            .filter(|number| *number > Decimal::ZERO)
+            .ok_or(MarketError::InvalidSpotTicker(field))
+    };
+    positive("last", &row.last)?;
+    let ask = positive("askPx", &row.ask_price)?;
+    let bid = positive("bidPx", &row.bid_price)?;
+    positive("askSz", &row.ask_size)?;
+    positive("bidSz", &row.bid_size)?;
+    positive("lastSz", &row.last_size)?;
+    if bid > ask {
+        return Err(MarketError::CrossedSpotTicker);
+    }
+    if !row.ts.parse::<i64>().is_ok_and(|value| value > 0) {
+        return Err(MarketError::InvalidSpotTicker("ts"));
+    }
+    Ok(TickerState {
+        last: row.last,
+        last_size: row.last_size,
+        best_ask: row.ask_price,
+        best_ask_size: row.ask_size,
+        best_bid: row.bid_price,
+        best_bid_size: row.bid_size,
+        open_24h: optional(row.open_24h),
+        high_24h: optional(row.high_24h),
+        low_24h: optional(row.low_24h),
+        volume_currency_24h: optional(row.volume_currency_24h),
+        volume_24h: optional(row.volume_24h),
+        exchange_timestamp_ms: row.ts,
+    })
+}
+
 pub fn market_snapshot_from_bootstrap(
     reference: &ReferenceRegistry,
     instrument_id: &str,
@@ -173,6 +234,10 @@ pub fn market_snapshot_from_bootstrap(
         .ok_or_else(|| MarketError::InstrumentNotFound(instrument_id.to_owned()))?;
     if instrument.state != "live" {
         return Err(MarketError::InstrumentNotLive(instrument_id.to_owned()));
+    }
+
+    if instrument.instrument_type == InstrumentType::Spot {
+        return Err(MarketError::UnsupportedInstrumentType("SPOT".into()));
     }
 
     let underlying = instrument
@@ -355,6 +420,45 @@ mod tests {
     use super::*;
     use okx_api::PublicInstrument;
 
+    #[test]
+    fn cash_ticker_preserves_native_units_and_rejects_bad_book() {
+        let reference: PublicInstrument = serde_json::from_str(
+            r#"{"instType":"SPOT","instId":"BTC-USDT","state":"live","baseCcy":"BTC",
+                "quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.00001","minSz":"0.0001"}"#,
+        )
+        .unwrap();
+        let instrument = crate::reference::instrument_spec_from_public(reference).unwrap();
+        let row: PublicTicker = serde_json::from_str(
+            r#"{"instType":"SPOT","instId":"BTC-USDT","last":"95000.1","lastSz":"0.1",
+                "askPx":"95000.2","askSz":"0.01234","bidPx":"95000.1","bidSz":"0.04321",
+                "vol24h":"12.3","volCcy24h":"1168500","ts":"1796774400000"}"#,
+        )
+        .unwrap();
+        let quote = spot_ticker_from_public(&instrument, row.clone()).unwrap();
+        assert_eq!(quote.best_ask, "95000.2");
+        assert_eq!(quote.best_ask_size, "0.01234");
+        assert_eq!(quote.best_bid_size, "0.04321");
+        assert_eq!(quote.volume_currency_24h.as_deref(), Some("1168500"));
+        let mut crossed = row.clone();
+        crossed.bid_price = "95000.3".into();
+        assert!(matches!(
+            spot_ticker_from_public(&instrument, crossed),
+            Err(MarketError::CrossedSpotTicker)
+        ));
+        let mut missing = row.clone();
+        missing.ask_size.clear();
+        assert!(matches!(
+            spot_ticker_from_public(&instrument, missing),
+            Err(MarketError::InvalidSpotTicker("askSz"))
+        ));
+        let mut wrong = row.clone();
+        wrong.instrument_id = "ETH-USDT".into();
+        assert!(spot_ticker_from_public(&instrument, wrong).is_err());
+        let mut time = row;
+        time.ts = "0".into();
+        assert!(spot_ticker_from_public(&instrument, time).is_err());
+    }
+
     fn reference() -> ReferenceRegistry {
         ReferenceRegistry::from_public(
             "2026-09-27T00:00:00.000Z",
@@ -375,6 +479,7 @@ mod tests {
                 max_market_size: "100000".to_owned(),
                 max_limit_amount: String::new(),
                 max_market_amount: String::new(),
+                max_stop_size: String::new(),
                 contract_type: "linear".to_owned(),
                 contract_value: "1000".to_owned(),
                 contract_value_currency: "DOGE".to_owned(),

@@ -122,7 +122,7 @@ async fn readback(
 async fn pc_01_first_send_complete_readback_and_replay_are_idempotent() {
     let f = fixture().await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-01", "hash-01")
+        protection_cleanup_step(&f.store, "pc-01", "hash-01", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::SendOnce
@@ -146,7 +146,7 @@ async fn pc_01_first_send_complete_readback_and_replay_are_idempotent() {
         "VERIFIED_CANCELED"
     );
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-01", "hash-01")
+        protection_cleanup_step(&f.store, "pc-01", "hash-01", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::Confirmed
@@ -158,14 +158,14 @@ async fn pc_01_first_send_complete_readback_and_replay_are_idempotent() {
 async fn pc_02_lost_ack_requires_signed_proof_without_second_send() {
     let f = fixture().await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-02", "hash-02")
+        protection_cleanup_step(&f.store, "pc-02", "hash-02", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::SendOnce
     );
     let begun = operation(&f.store, "pc-02").await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-02", "hash-02")
+        protection_cleanup_step(&f.store, "pc-02", "hash-02", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::Inspect
@@ -199,7 +199,7 @@ async fn pc_02_lost_ack_requires_signed_proof_without_second_send() {
     .await
     .unwrap();
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-02", "hash-02")
+        protection_cleanup_step(&f.store, "pc-02", "hash-02", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::Confirmed
@@ -211,7 +211,7 @@ async fn pc_02_lost_ack_requires_signed_proof_without_second_send() {
 async fn pc_03_incomplete_and_stale_observations_leave_sql_posting() {
     let f = fixture().await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-03", "hash-03")
+        protection_cleanup_step(&f.store, "pc-03", "hash-03", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::SendOnce
@@ -255,7 +255,7 @@ async fn pc_03_incomplete_and_stale_observations_leave_sql_posting() {
 async fn pc_04_foreign_identity_wrong_algo_scope_and_late_exposure_fail_closed() {
     let f = fixture().await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-04", "hash-04")
+        protection_cleanup_step(&f.store, "pc-04", "hash-04", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::SendOnce
@@ -316,7 +316,7 @@ async fn pc_04_foreign_identity_wrong_algo_scope_and_late_exposure_fail_closed()
 async fn pc_05_restart_recovers_the_same_sql_begin_without_new_send() {
     let f = fixture().await;
     assert_eq!(
-        protection_cleanup_step(&f.store, "pc-05", "hash-05")
+        protection_cleanup_step(&f.store, "pc-05", "hash-05", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::SendOnce
@@ -344,7 +344,7 @@ async fn pc_05_restart_recovers_the_same_sql_begin_without_new_send() {
     .unwrap();
     let reopened = ExecutionStore::native(owner, account_key).unwrap();
     assert_eq!(
-        protection_cleanup_step(&reopened, "pc-05", "hash-05")
+        protection_cleanup_step(&reopened, "pc-05", "hash-05", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::Inspect
@@ -366,7 +366,7 @@ async fn pc_05_restart_recovers_the_same_sql_begin_without_new_send() {
         "VERIFIED_CANCELED"
     );
     assert_eq!(
-        protection_cleanup_step(&reopened, "pc-05", "hash-05")
+        protection_cleanup_step(&reopened, "pc-05", "hash-05", deadline())
             .await
             .unwrap(),
         ProtectionCleanupStep::Confirmed
@@ -388,8 +388,8 @@ async fn pc_05_restart_recovers_the_same_sql_begin_without_new_send() {
 async fn pc_06_two_callers_share_one_begin_and_old_read_never_confirms() {
     let f = fixture().await;
     let (a, b) = tokio::join!(
-        protection_cleanup_step(&f.store, "pc-06", "hash-06"),
-        protection_cleanup_step(&f.store, "pc-06", "hash-06"),
+        protection_cleanup_step(&f.store, "pc-06", "hash-06", deadline()),
+        protection_cleanup_step(&f.store, "pc-06", "hash-06", deadline()),
     );
     let pair = [a.unwrap(), b.unwrap()];
     assert_eq!(

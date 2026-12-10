@@ -1,5 +1,19 @@
 use super::super::*;
 
+/// Borrowed common plan facts used by the original PREPARE transaction.
+/// No product mechanics or duplicated durable financial state.
+pub(super) struct PreparePlanFields<'a> {
+    pub(super) quantity: Decimal,
+    pub(super) limit_price: Decimal,
+    pub(super) planned_loss_usd: Decimal,
+    pub(super) stop_price: Option<Decimal>,
+    pub(super) side: &'a str,
+    pub(super) strategy_instance: &'a str,
+    pub(super) strategy_definition_id: &'a str,
+    pub(super) strategy_definition_version: &'a str,
+    pub(super) strategy_parameters_digest: &'a str,
+}
+
 /// Older manual SQL commands persist NULL as the decision/receipt owner while
 /// their plan is explicitly manual. Preserve that representation and its replay;
 /// NULL is never an implicit owner for a named strategy's new intent or grant.
@@ -656,7 +670,40 @@ impl AccountStore {
         // debit. Preserve the risk obligation and accept only that exact
         // AccountStore source revision; UNKNOWN itself grants no second POST.
         if !matches!(state.as_deref(), Some("OPEN" | "POSTED" | "UNKNOWN")) {
-            return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            // A cash IOC can be canceled after a positive partial execution.
+            // Its original reservation remains held in TERMINAL_PENDING_CENTRAL.
+            // Acknowledge only the existing exact debit, not a release or POST.
+            let scope = Some((installation, account));
+            let cash_cancelled = matches!(
+                Self::find_product_intent_sql(tx, scope, "intent_id", &accepted.intent_id)?,
+                Some(TradeIntentReadback::CashSpot(intent))
+                    if intent.state == IntentState::Cancelled && intent.risk_increase
+            );
+            if state.as_deref() != Some("TERMINAL_PENDING_CENTRAL") || !cash_cancelled {
+                return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            }
+            let filled: Option<String> = tx
+                .query_row(
+                    "SELECT filled_qty FROM orders
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                       AND order_id=?4 AND state='CANCELLED'",
+                    rusqlite::params![
+                        installation,
+                        account,
+                        &accepted.intent_id,
+                        &accepted.venue_order_id
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if accepted.venue_filled_quantity <= Decimal::ZERO
+                || filled
+                    .map(decimal)
+                    .transpose()?
+                    .is_none_or(|qty| qty < accepted.venue_filled_quantity)
+            {
+                return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            }
         }
         let operation = format!(
             "entry-partial-settled:{}:r{}",
@@ -1145,12 +1192,48 @@ impl AccountStore {
         decision: &Decision,
         intent: &NewIntent,
     ) -> StoreResult<bool> {
+        if crate::finance::CashSpotPair::parse(&intent.instrument_id).is_some() {
+            return Err(StoreError::Invalid("CASH_PRODUCT_REQUIRES_TYPED_PLAN"));
+        }
         if intent.plan.contract_value <= Decimal::ZERO
             || intent.plan.settlement_currency.is_empty()
             || !matches!(intent.plan.position_side.as_str(), "long" | "short")
         {
             return Err(StoreError::Invalid("INVALID_CONTRACT_MECHANICS"));
         }
+        Self::prepare_intent_sql(
+            tx,
+            scope,
+            decision,
+            intent,
+            PreparePlanFields {
+                quantity: intent.plan.quantity,
+                limit_price: intent.plan.limit_price,
+                planned_loss_usd: intent.plan.planned_loss_usd,
+                stop_price: intent.plan.stop_price,
+                side: &intent.plan.side,
+                strategy_instance: &intent.plan.strategy_instance,
+                strategy_definition_id: &intent.plan.strategy_definition_id,
+                strategy_definition_version: &intent.plan.strategy_definition_version,
+                strategy_parameters_digest: &intent.plan.strategy_parameters_digest,
+            },
+            || Self::insert_contract_plan_sql(tx, scope, intent),
+        )
+    }
+
+    /// The one PREPARED transition, independent of the product's economics.
+    /// The plan writer is called exactly once, in the same transaction, after
+    /// identity, policy, strategy version and decision ownership checks.
+    /// Replay returns before either insert; errors propagate to the original
+    /// caller's transaction/savepoint. No public header-only write exists.
+    pub(super) fn prepare_intent_sql<P>(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        decision: &Decision,
+        intent: &NewIntent<P>,
+        plan: PreparePlanFields<'_>,
+        write_plan: impl FnOnce() -> StoreResult<()>,
+    ) -> StoreResult<bool> {
         if let Some((installation, account)) = scope {
             if installation.is_empty() || account.is_empty() {
                 return Err(StoreError::Invalid("UNIFIED_PREPARE_SCOPE_INVALID"));
@@ -1193,11 +1276,11 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("INVALID_INTENT_DEADLINE_OR_POLICY"));
         }
-        if intent.plan.quantity <= Decimal::ZERO
-            || intent.plan.limit_price <= Decimal::ZERO
-            || intent.plan.planned_loss_usd < Decimal::ZERO
-            || !matches!(intent.plan.side.as_str(), "buy" | "sell")
-            || intent.plan.stop_price.is_some_and(|p| p <= Decimal::ZERO)
+        if plan.quantity <= Decimal::ZERO
+            || plan.limit_price <= Decimal::ZERO
+            || plan.planned_loss_usd < Decimal::ZERO
+            || !matches!(plan.side, "buy" | "sell")
+            || plan.stop_price.is_some_and(|p| p <= Decimal::ZERO)
         {
             return Err(StoreError::Invalid("INVALID_INTENT_PLAN"));
         }
@@ -1211,7 +1294,7 @@ impl AccountStore {
                   AND v.version=i.definition_version
                   AND v.parameters_digest=i.parameters_digest
                  WHERE i.installation_id=?1 AND i.account_key=?2 AND i.instance_id=?3",
-                params![installation, account, intent.plan.strategy_instance],
+                params![installation, account, plan.strategy_instance],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?,
             None => tx.query_row(
@@ -1221,20 +1304,17 @@ impl AccountStore {
                   AND v.version=i.definition_version
                   AND v.parameters_digest=i.parameters_digest
                  WHERE i.instance_id=?1",
-                [&intent.plan.strategy_instance],
+                [&plan.strategy_instance],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?,
         };
-        if definition.0 != intent.plan.strategy_definition_id
-            || definition.1 != intent.plan.strategy_definition_version
-            || definition.2 != intent.plan.strategy_parameters_digest
+        if definition.0 != plan.strategy_definition_id
+            || definition.1 != plan.strategy_definition_version
+            || definition.2 != plan.strategy_parameters_digest
         {
             return Err(StoreError::Invalid("STRATEGY_VERSION_CHANGED"));
         }
-        if !strategy_owner_matches_plan(
-            decision.instance_id.as_deref(),
-            &intent.plan.strategy_instance,
-        ) {
+        if !strategy_owner_matches_plan(decision.instance_id.as_deref(), plan.strategy_instance) {
             return Err(StoreError::Invalid("STRATEGY_OWNER_MISMATCH"));
         }
         let claimed_strategy = decision.decision_id.starts_with("strategy:");
@@ -1328,9 +1408,62 @@ impl AccountStore {
                         decision.decision_at
                     ],
                 )?;
+            }
+            None => {
                 tx.execute(
-                    "INSERT INTO intent_plans VALUES(
-                     ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                    "INSERT INTO intents(intent_id,idempotency_key,request_hash,decision_id,state,revision,client_order_id,deadline,plan_hash,policy_revision,risk_increase,instrument_id,created_at,updated_at)
+                     VALUES(?1,?2,?3,?4,'PREPARED',0,?5,?6,?7,?8,?9,?10,?11,?11)",
+                    params![
+                        intent.intent_id, intent.idempotency_key, intent.request_hash,
+                        decision.decision_id, intent.client_order_id, intent.deadline,
+                        intent.plan_hash, intent.policy_revision, intent.risk_increase,
+                        intent.instrument_id, decision.decision_at
+                    ],
+                )?;
+            }
+        }
+        write_plan()?;
+        if claimed_strategy {
+            match scope {
+                Some((installation, account)) => {
+                    tx.execute(
+                        "UPDATE strategy_instances SET last_decision_key=?4
+                         WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3",
+                        params![
+                            installation,
+                            account,
+                            plan.strategy_instance,
+                            intent.idempotency_key
+                        ],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "UPDATE strategy_instances SET last_decision_key=?2 WHERE instance_id=?1",
+                        params![plan.strategy_instance, intent.idempotency_key],
+                    )?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The existing derivative record uses explicit columns, rather than a
+    /// positional INSERT tied to the entire table's shape.
+    fn insert_contract_plan_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        intent: &NewIntent,
+    ) -> StoreResult<()> {
+        match scope {
+            Some((installation, account)) => {
+                tx.execute(
+                    "INSERT INTO intent_plans(
+                     installation_id,account_key,intent_id,operation,side,quantity,limit_price,
+                     stop_price,strategy_instance,planned_loss_usd,source_generation,position_side,
+                     private_source_generation,contract_value,inverse,settlement_currency,
+                     strategy_definition_id,strategy_definition_version,strategy_parameters_digest)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
                     params![
                         installation,
                         account,
@@ -1356,53 +1489,35 @@ impl AccountStore {
             }
             None => {
                 tx.execute(
-                    "INSERT INTO intents(intent_id,idempotency_key,request_hash,decision_id,state,revision,client_order_id,deadline,plan_hash,policy_revision,risk_increase,instrument_id,created_at,updated_at)
-                     VALUES(?1,?2,?3,?4,'PREPARED',0,?5,?6,?7,?8,?9,?10,?11,?11)",
+                    "INSERT INTO intent_plans(
+                     intent_id,operation,side,quantity,limit_price,stop_price,strategy_instance,
+                     planned_loss_usd,source_generation,position_side,private_source_generation,
+                     contract_value,inverse,settlement_currency,strategy_definition_id,
+                     strategy_definition_version,strategy_parameters_digest)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                     params![
-                        intent.intent_id, intent.idempotency_key, intent.request_hash,
-                        decision.decision_id, intent.client_order_id, intent.deadline,
-                        intent.plan_hash, intent.policy_revision, intent.risk_increase,
-                        intent.instrument_id, decision.decision_at
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO intent_plans VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
-                    params![
-                        intent.intent_id, intent.plan.operation, intent.plan.side,
-                        exact(intent.plan.quantity), exact(intent.plan.limit_price),
-                        intent.plan.stop_price.map(exact), intent.plan.strategy_instance,
-                        exact(intent.plan.planned_loss_usd), intent.plan.source_generation,
-                        intent.plan.position_side, intent.plan.private_source_generation,
-                        exact(intent.plan.contract_value), intent.plan.inverse,
-                        intent.plan.settlement_currency, intent.plan.strategy_definition_id,
-                        intent.plan.strategy_definition_version, intent.plan.strategy_parameters_digest
+                        intent.intent_id,
+                        intent.plan.operation,
+                        intent.plan.side,
+                        exact(intent.plan.quantity),
+                        exact(intent.plan.limit_price),
+                        intent.plan.stop_price.map(exact),
+                        intent.plan.strategy_instance,
+                        exact(intent.plan.planned_loss_usd),
+                        intent.plan.source_generation,
+                        intent.plan.position_side,
+                        intent.plan.private_source_generation,
+                        exact(intent.plan.contract_value),
+                        intent.plan.inverse,
+                        intent.plan.settlement_currency,
+                        intent.plan.strategy_definition_id,
+                        intent.plan.strategy_definition_version,
+                        intent.plan.strategy_parameters_digest
                     ],
                 )?;
             }
         }
-        if claimed_strategy {
-            match scope {
-                Some((installation, account)) => {
-                    tx.execute(
-                        "UPDATE strategy_instances SET last_decision_key=?4
-                         WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3",
-                        params![
-                            installation,
-                            account,
-                            intent.plan.strategy_instance,
-                            intent.idempotency_key
-                        ],
-                    )?;
-                }
-                None => {
-                    tx.execute(
-                        "UPDATE strategy_instances SET last_decision_key=?2 WHERE instance_id=?1",
-                        params![intent.plan.strategy_instance, intent.idempotency_key],
-                    )?;
-                }
-            }
-        }
-        Ok(true)
+        Ok(())
     }
 
     pub fn prepare(
@@ -1480,6 +1595,48 @@ impl AccountStore {
         column: &str,
         key: &str,
     ) -> StoreResult<Option<StoredIntent>> {
+        match Self::find_product_intent_sql(db, scope, column, key)? {
+            Some(TradeIntentReadback::Contract(intent)) => Ok(Some(*intent)),
+            Some(TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)) => {
+                Err(StoreError::Invalid("SPOT_EXECUTION_LIFECYCLE_NOT_READY"))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The same immutable plan decoder for Status and the contract-only
+    /// mutation path. Cash records are never reconstructed as contracts.
+    pub(crate) fn find_product_intent_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        column: &str,
+        key: &str,
+    ) -> StoreResult<Option<TradeIntentReadback>> {
+        let Some(header) = Self::find_intent_header_sql(db, scope, column, key)? else {
+            return Ok(None);
+        };
+        let intent = match Self::plan_sql(db, scope, &header.intent_id) {
+            Err(StoreError::Invalid("CONTRACT_PLAN_REQUIRED")) => {
+                let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                if let Some(plan) = Self::cash_spot_sale_plan_sql(db, scope, &header)? {
+                    TradeIntentReadback::CashSpotSale(Box::new(header.with_plan(plan)))
+                } else {
+                    let plan = Self::cash_spot_plan_sql(db, scope, &header)?
+                        .ok_or(StoreError::Invalid("SPOT_INTENT_PRODUCT_INVALID"))?;
+                    TradeIntentReadback::CashSpot(Box::new(header.with_plan(plan)))
+                }
+            }
+            result => TradeIntentReadback::Contract(Box::new(header.with_plan(result?))),
+        };
+        Ok(Some(intent))
+    }
+
+    pub(super) fn find_intent_header_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        column: &str,
+        key: &str,
+    ) -> StoreResult<Option<StoredIntent<()>>> {
         if !matches!(
             column,
             "intent_id" | "idempotency_key" | "client_order_id" | "exchange_order_id"
@@ -1509,7 +1666,7 @@ impl AccountStore {
             .query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| {
                 Ok((
                     StoredIntent {
-                        plan: IntentPlan::default(),
+                        plan: (),
                         intent_id: r.get(0)?,
                         idempotency_key: r.get(1)?,
                         request_hash: r.get(2)?,
@@ -1530,7 +1687,6 @@ impl AccountStore {
             .optional()?;
         raw.map(|(mut intent, state)| {
             intent.state = IntentState::parse(&state)?;
-            intent.plan = Self::plan_sql(db, scope, &intent.intent_id)?;
             Ok(intent)
         })
         .transpose()
@@ -1553,30 +1709,34 @@ impl AccountStore {
             values.push(Value::Text(installation.to_owned()));
             values.push(Value::Text(account.to_owned()));
         }
+        let row = db.query_row(sql, params_from_iter(values.iter()), |r| {
+            if r.get::<_, Option<String>>(10)?.is_none() {
+                return Ok(None);
+            }
+            Ok(Some((
+                IntentPlan {
+                    operation: r.get(0)?,
+                    side: r.get(1)?,
+                    strategy_instance: r.get(5)?,
+                    source_generation: r.get(7)?,
+                    position_side: r.get(8)?,
+                    private_source_generation: r.get(9)?,
+                    inverse: r.get(11)?,
+                    settlement_currency: r.get(12)?,
+                    strategy_definition_id: r.get(13)?,
+                    strategy_definition_version: r.get(14)?,
+                    strategy_parameters_digest: r.get(15)?,
+                    ..Default::default()
+                },
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(10)?,
+            )))
+        })?;
         let (mut p, q, price, stop, loss, cv) =
-            db.query_row(sql, params_from_iter(values.iter()), |r| {
-                Ok((
-                    IntentPlan {
-                        operation: r.get(0)?,
-                        side: r.get(1)?,
-                        strategy_instance: r.get(5)?,
-                        source_generation: r.get(7)?,
-                        position_side: r.get(8)?,
-                        private_source_generation: r.get(9)?,
-                        inverse: r.get(11)?,
-                        settlement_currency: r.get(12)?,
-                        strategy_definition_id: r.get(13)?,
-                        strategy_definition_version: r.get(14)?,
-                        strategy_parameters_digest: r.get(15)?,
-                        ..Default::default()
-                    },
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(10)?,
-                ))
-            })?;
+            row.ok_or(StoreError::Invalid("CONTRACT_PLAN_REQUIRED"))?;
         p.contract_value = decimal(cv)?;
         p.quantity = decimal(q)?;
         p.limit_price = decimal(price)?;
@@ -1609,6 +1769,20 @@ impl AccountStore {
         receipt: &CentralReceipt,
         now: i64,
     ) -> StoreResult<()> {
+        Self::reserve_sql_transaction_with_owner(tx, scope, receipt, now, || {
+            Ok(Self::plan_sql(tx, scope, &receipt.intent_id)?.strategy_instance)
+        })
+    }
+
+    /// The one original receipt/state transition; the product-specific
+    /// checker supplies the verified owner inside the caller's transaction.
+    pub(super) fn reserve_sql_transaction_with_owner(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        receipt: &CentralReceipt,
+        now: i64,
+        verify_plan_owner: impl FnOnce() -> StoreResult<String>,
+    ) -> StoreResult<()> {
         use rusqlite::{params_from_iter, types::Value};
         if let Some((installation, account)) = scope
             && (installation.is_empty()
@@ -1640,7 +1814,7 @@ impl AccountStore {
         let (state, plan_hash, policy_revision) =
             original.ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let state = IntentState::parse(&state)?;
-        let plan = Self::plan_sql(tx, scope, &receipt.intent_id)?;
+        let strategy_instance = verify_plan_owner()?;
         if receipt.plan_hash != plan_hash
             || receipt.policy_revision != policy_revision
             || receipt.receipt_hash.is_empty()
@@ -1685,7 +1859,7 @@ impl AccountStore {
             .optional()?
             .flatten();
         if owner != receipt.instance_id
-            || !strategy_owner_matches_plan(owner.as_deref(), &plan.strategy_instance)
+            || !strategy_owner_matches_plan(owner.as_deref(), &strategy_instance)
         {
             return Err(StoreError::Invalid("CENTRAL_INSTANCE_MISMATCH"));
         }
@@ -2021,9 +2195,37 @@ impl AccountStore {
         evidence: &str,
         now: i64,
     ) -> StoreResult<()> {
-        let original = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        // Validate the full immutable product plan before applying the
+        // shared state transition. Outcome identity is product-independent.
+        let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        let allowed = match original.state {
+        let cash = matches!(
+            &original,
+            TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)
+        );
+        let cash_sale_rejected = matches!(&original, TradeIntentReadback::CashSpotSale(_))
+            && state == IntentState::Rejected;
+        let (original_state, original_exchange_id, risk_increase, request_hash) = match original {
+            TradeIntentReadback::Contract(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+        };
+        let allowed = match original_state {
             IntentState::Posting | IntentState::Unknown => matches!(
                 state,
                 IntentState::Unknown
@@ -2044,17 +2246,58 @@ impl AccountStore {
                 state,
                 IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
             ),
-            _ => original.state == state,
+            _ => original_state == state,
         };
         if !allowed || evidence.is_empty() {
             return Err(StoreError::Invalid("INVALID_INTENT_TRANSITION"));
         }
-        if original
-            .exchange_order_id
+        if original_exchange_id
             .as_deref()
             .is_some_and(|old| Some(old) != exchange_order_id)
         {
             return Err(StoreError::Invalid("EXCHANGE_ID_CONFLICT"));
+        }
+        // A signed fill can arrive before the POST response or order GET.
+        // Never bind its intent to a different ordinary order afterwards.
+        if cash && let Some(order_id) = exchange_order_id {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            let conflict: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fills
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                 AND exchange_order_id<>?4)",
+                params![installation, account, id, order_id],
+                |row| row.get(0),
+            )?;
+            if conflict {
+                return Err(StoreError::Invalid(
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
+                ));
+            }
+        }
+        if cash_sale_rejected {
+            let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            if exchange_order_id.is_some() {
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_UNPROVEN"));
+            }
+            Self::verify_cash_sale_rejection_sql(tx, native, id, evidence)?;
+            if original_state == IntentState::Rejected {
+                let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+                let release =
+                    Self::operation_sql(tx, scope, &format!("local-terminal-release:{id}"))?;
+                if terminal.is_some_and(|v| {
+                    v.kind == "TERMINAL"
+                        && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) && release.is_some_and(|v| {
+                    v.kind == "LOCAL_TERMINAL_RELEASE"
+                        && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) {
+                    return Ok(());
+                }
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_RECEIPT_CONFLICT"));
+            }
         }
         let changed = match scope {
             Some((installation, account)) => tx.execute(
@@ -2081,7 +2324,7 @@ impl AccountStore {
         }
         let risk_state = if state == IntentState::Unknown {
             "UNKNOWN"
-        } else if original.risk_increase
+        } else if risk_increase
             && matches!(state, IntentState::Filled | IntentState::PartiallyFilled)
         {
             "OPEN"
@@ -2103,7 +2346,7 @@ impl AccountStore {
         };
         // A v6 increase with no ORIGINAL AccountStore risk receipt must never
         // acknowledge an order while the campaign budget is unproven.
-        if scope.is_some() && original.risk_increase && risk_rows != 1 {
+        if scope.is_some() && risk_increase && risk_rows != 1 {
             return Err(StoreError::Invalid("UNIFIED_OUTCOME_RISK_RECEIPT_MISSING"));
         }
         if state.terminal() {
@@ -2119,8 +2362,7 @@ impl AccountStore {
                         )
                         .optional()?;
                     if let Some((kind, hash, result)) = previous {
-                        if kind != "TERMINAL" || hash != original.request_hash || result != evidence
-                        {
+                        if kind != "TERMINAL" || hash != request_hash || result != evidence {
                             return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
                         }
                     } else {
@@ -2130,7 +2372,7 @@ impl AccountStore {
                              VALUES(?1,?2,?3,'TERMINAL',?4,?5,?6)",
                             params![
                                 installation, account, operation,
-                                original.request_hash, evidence, now
+                                request_hash, evidence, now
                             ],
                         )?;
                     }
@@ -2139,10 +2381,20 @@ impl AccountStore {
                     tx.execute(
                         "INSERT INTO operation_receipts VALUES(?1,'TERMINAL',?2,?3,?4)
                          ON CONFLICT(operation_id) DO NOTHING",
-                        params![operation, original.request_hash, evidence, now],
+                        params![operation, request_hash, evidence, now],
                     )?;
                 }
             }
+        }
+        if cash_sale_rejected {
+            Self::acknowledge_local_terminal_proof_sql(
+                tx,
+                scope,
+                id,
+                &request_hash,
+                evidence,
+                now,
+            )?;
         }
         Ok(())
     }
@@ -2183,10 +2435,10 @@ impl AccountStore {
                      WHERE i.installation_id=?1 AND i.account_key=?2
                        AND i.state='POSTING'
                        AND (i.begin_post_at IS NULL OR i.begin_post_at<=0
-                         OR (i.risk_increase=1 AND (
-                              r.intent_id IS NULL OR r.state!='POSTED'
-                              OR r.plan_hash!=i.plan_hash
-                              OR r.policy_revision!=i.policy_revision)))",
+                         OR r.intent_id IS NULL OR r.state!='POSTED'
+                         OR r.plan_hash!=i.plan_hash
+                         OR r.policy_revision!=i.policy_revision
+                         OR (i.risk_increase=0 AND r.reservation_key!='local:'||i.intent_id))",
                     params![installation, account],
                     |r| r.get(0),
                 )?;
@@ -2197,12 +2449,14 @@ impl AccountStore {
                 }
                 let originals: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM intents WHERE installation_id=?1
-                     AND account_key=?2 AND state='POSTING' AND risk_increase=1",
+                     AND account_key=?2 AND state='POSTING'",
                     params![installation, account],
                     |r| r.get(0),
                 )?;
-                // Only receipts for intents that are CURRENTLY POSTING may
-                // transition. Previously UNKNOWN/terminal entries retain
+                // Both central opening and local reduction receipts must
+                // follow their original POST fence in the same transaction.
+                // Only CURRENTLY POSTING receipts may transition.
+                // Previously UNKNOWN/terminal entries retain
                 // their exact durable evidence; repeated recovery is no-op.
                 let updated_receipts = tx.execute(
                     "UPDATE risk_receipts SET state='UNKNOWN'
@@ -2210,7 +2464,7 @@ impl AccountStore {
                        AND intent_id IN (
                          SELECT intent_id FROM intents
                          WHERE installation_id=?1 AND account_key=?2
-                           AND state='POSTING' AND risk_increase=1
+                           AND state='POSTING'
                        )",
                     params![installation, account],
                 )?;

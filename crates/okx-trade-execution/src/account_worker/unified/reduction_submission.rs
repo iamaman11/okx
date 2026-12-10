@@ -87,6 +87,80 @@ fn claim_reduction_sql(
 }
 
 impl UnifiedFinanceHandle {
+    /// Cash reduction uses the original local receipt and SQL writer.
+    /// The Engine must produce signed base/fee/rule observations, not user data.
+    pub async fn reserve_cash_spot_sale(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        current: crate::finance::CashSpotSellInput,
+        sources: crate::CashSpotPlanSources,
+    ) -> StoreResult<CentralReceipt> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let receipt = AccountStore::reserve_cash_spot_sale_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &current,
+                &sources,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(receipt)
+        })
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Bind immutable intent and post-HELD signed sources."
+    )]
+    pub async fn claim_cash_spot_sale_send(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        plan: String,
+        revision: i64,
+        current: crate::finance::CashSpotSellInput,
+        sources: crate::CashSpotPlanSources,
+    ) -> StoreResult<Option<CommittedVenueSend>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let claimed = AccountStore::claim_cash_spot_sale_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &plan,
+                revision,
+                &current,
+                &sources,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            if !claimed {
+                return Ok(None);
+            }
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(Some(CommittedVenueSend::after_commit(
+                installation,
+                account,
+                intent,
+                plan,
+            )))
+        })
+        .await
+    }
+
     pub async fn reserve_local_reduction(
         &self,
         deadline: Instant,

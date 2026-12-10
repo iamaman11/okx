@@ -53,6 +53,24 @@ fn apply_original_unified_finance_inner(
             input,
             census,
         } => super::reserve_native_sql(tx, installation, &campaign, &input, &census),
+        UnifiedFinanceWrite::ReserveCashSpot {
+            campaign,
+            input,
+            census,
+            observation,
+        } => {
+            let receipt =
+                super::native_reservation_receipt_sql(tx, installation, &campaign, &input)?;
+            risk_operation(risk::reserve_cash_spot_unified_native(
+                tx,
+                installation,
+                &campaign,
+                &input,
+                &census,
+                &receipt,
+                (&observation.0, &observation.1),
+            ))
+        }
         UnifiedFinanceWrite::InstallReportedOpening { source, census } => {
             super::opening_ingress::install_reported_opening_sql(
                 tx,
@@ -308,6 +326,13 @@ fn apply_original_unified_finance_inner(
             )?;
             if matches!(receipt, UnifiedFinanceWriteReceipt::SourcePageIngested) {
                 AccountStore::record_futures_fill_sources_sql(tx, installation, &account, &input)?;
+                AccountStore::record_spot_fill_sources_sql(
+                    tx,
+                    installation,
+                    &account,
+                    &input,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
             }
             Ok(receipt)
         }
@@ -359,6 +384,42 @@ fn apply_original_unified_finance_inner(
         UnifiedFinanceWrite::RecordSourceFills { account, fills } => {
             AccountStore::record_source_fills_sql(tx, Some((installation, &account)), &fills)?;
             Ok(UnifiedFinanceWriteReceipt::SourceFillsRecorded)
+        }
+        UnifiedFinanceWrite::PrepareCashSpot {
+            account,
+            decision,
+            intent,
+        } => {
+            let scope = (installation, account.as_str());
+            let inserted =
+                AccountStore::prepare_cash_spot_sql_transaction(tx, scope, &decision, &intent)?;
+            let saved =
+                AccountStore::read_cash_spot_intent_sql(tx, scope, &intent.idempotency_key)?
+                    .ok_or(StoreError::Invalid("SPOT_PREPARED_INTENT_MISSING"))?;
+            if saved.request_hash != intent.request_hash {
+                return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
+            }
+            Ok(UnifiedFinanceWriteReceipt::Prepared {
+                inserted,
+                intent_id: saved.intent_id,
+            })
+        }
+        UnifiedFinanceWrite::PrepareCashSpotSale {
+            account,
+            decision,
+            intent,
+        } => {
+            let scope = (installation, account.as_str());
+            let inserted = AccountStore::prepare_cash_spot_sale_sql_transaction(
+                tx, scope, &decision, &intent,
+            )?;
+            let saved =
+                AccountStore::read_cash_spot_sale_intent_sql(tx, scope, &intent.idempotency_key)?
+                    .ok_or(StoreError::Invalid("SPOT_SALE_PREPARED_INTENT_MISSING"))?;
+            Ok(UnifiedFinanceWriteReceipt::Prepared {
+                inserted,
+                intent_id: saved.intent_id,
+            })
         }
         UnifiedFinanceWrite::Prepare {
             account,

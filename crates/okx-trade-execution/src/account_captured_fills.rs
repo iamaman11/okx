@@ -1,5 +1,7 @@
 //! Parsed venue fill facts. Ownership and fee identity are bound by the SQL owner.
 use super::*;
+#[path = "account_captured_fills/cash_spot.rs"]
+mod cash_spot;
 #[derive(Debug, Clone)]
 pub struct CapturedFill {
     pub fill: Fill,
@@ -452,28 +454,77 @@ impl AccountStore {
             if fill.fill_id != id {
                 return Err(StoreError::Invalid("CAPTURE_FILL_IDENTITY_INVALID"));
             }
-            let owner = Self::source_order_owner_sql(
+            let owner = Self::source_product_order_owner_sql(
                 db,
                 scope,
                 &row.client_order_id,
                 &fill.exchange_order_id,
             )?;
-            if owner
-                .as_ref()
-                .is_some_and(|intent| intent.instrument_id != fill.instrument_id)
-            {
-                return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
-            }
+            let (intent_id, strategy) = match owner {
+                Some(TradeIntentReadback::Contract(intent)) => {
+                    if intent.instrument_id != fill.instrument_id || input.partition == "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    (Some(intent.intent_id), Some(intent.plan.strategy_instance))
+                }
+                Some(TradeIntentReadback::CashSpotSale(intent)) => {
+                    if input.partition != "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_sale_fill_sql(
+                        db,
+                        (installation, account),
+                        &intent,
+                        fill,
+                    )?;
+                    (Some(intent.intent_id), Some("manual".into()))
+                }
+                Some(TradeIntentReadback::CashSpot(intent)) => {
+                    if input.partition != "SPOT" {
+                        return Err(StoreError::Invalid("SOURCE_ORDER_IDENTITY_CONFLICT"));
+                    }
+                    let (installation, account) =
+                        scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    Self::verify_managed_spot_buy_fill_sql(
+                        db,
+                        (installation, account),
+                        &intent,
+                        fill,
+                    )?;
+                    (Some(intent.intent_id), Some(intent.plan.strategy_instance))
+                }
+                None if input.partition == "SPOT" && fill.side == "sell" && scope.is_some() => {
+                    let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    if let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
+                        db,
+                        scope,
+                        &fill.instrument_id,
+                        &row.client_order_id,
+                        &fill.exchange_order_id,
+                        fill.time,
+                    )? {
+                        Self::verify_cash_stop_fill_sql(db, scope, &trigger, &claim, fill)?;
+                        // The immutable child receipt links this sale to its
+                        // original lots. Do not mix it with the buy's fills.
+                        (None, Some("manual".into()))
+                    } else {
+                        (None, None)
+                    }
+                }
+                None => (None, None),
+            };
             let key = if row.bill_id.is_empty() {
                 format!("fill:{id}")
             } else {
                 format!("bill:{}", row.bill_id)
             };
-            // Without a bill identity the derivatives fill fee cannot be
-            // deduplicated against the later account bill. Preserve the fill,
-            // but let the bill supply the monetary event.
+            // Without a bill identity the fill fee cannot be deduplicated
+            // against the later account bill. Preserve the original SPOT or
+            // derivative fill, but let the bill supply the monetary event.
             if fill.fee != Decimal::ZERO
-                && !(matches!(input.partition.as_str(), "SWAP" | "FUTURES")
+                && !(matches!(input.partition.as_str(), "SPOT" | "SWAP" | "FUTURES")
                     && row.bill_id.is_empty())
             {
                 page.finance.push(FinanceEntry {
@@ -483,11 +534,14 @@ impl AccountStore {
                     allocation_leg: "account".into(),
                     amount: fill.fee,
                     currency: fill.currency.clone(),
-                    instance_id: owner.as_ref().map(|i| i.plan.strategy_instance.clone()),
+                    instance_id: strategy,
                     source_ref: format!("fill:{id}"),
                     time: fill.time,
                     reverses_entry_id: None,
                 });
+            }
+            if input.partition == "SPOT" {
+                cash_spot::validate_source(row)?;
             }
             if input.partition == "SWAP" {
                 let direction = swap_fill_direction(&row.sub_type, &fill.side, &row.position_side)?;
@@ -500,7 +554,7 @@ impl AccountStore {
                 });
             }
             let mut bound = fill.clone();
-            bound.intent_id = owner.map(|i| i.intent_id);
+            bound.intent_id = intent_id;
             page.fills.push(bound);
         }
         Ok(page)

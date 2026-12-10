@@ -69,6 +69,15 @@ pub struct AccountConfig {
     pub perm: String,
 }
 
+/// Exact SPOT borrowing configuration from the existing signed config endpoint.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpotCashAccountConfig {
+    #[serde(flatten)]
+    pub account: AccountConfig,
+    #[serde(rename = "enableSpotBorrow", default)]
+    pub enable_spot_borrow: Option<bool>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Instrument {
     #[serde(rename = "instType", default)]
@@ -480,6 +489,20 @@ impl AccountApi {
             .ok_or_else(|| OkxError::Config("OKX returned no account configuration".to_owned()))
     }
 
+    pub async fn spot_cash_config_wait(
+        &self,
+        max_wait: Duration,
+    ) -> Result<SpotCashAccountConfig, OkxError> {
+        let rows = self
+            .client
+            .private_get_wait::<SpotCashAccountConfig>("/api/v5/account/config", &[], max_wait)
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Err(OkxError::Response("SPOT_CONFIG_CARDINALITY".into()));
+        };
+        Ok(row.clone())
+    }
+
     pub async fn instruments(
         &self,
         instrument_type: InstrumentType,
@@ -626,6 +649,33 @@ impl AccountApi {
             .await
     }
 
+    /// SPOT tariffs are scoped to a pair, including incentive-program rates.
+    pub async fn fee_rates_for_spot(
+        &self,
+        instrument_id: &str,
+        max_wait: Option<Duration>,
+    ) -> Result<Vec<FeeRate>, OkxError> {
+        if instrument_id.trim().is_empty() {
+            return Err(OkxError::Response("SPOT_FEE_PAIR_MISSING".into()));
+        }
+        let params = [
+            ("instType", InstrumentType::Spot.to_string()),
+            ("instId", instrument_id.to_owned()),
+        ];
+        match max_wait {
+            Some(wait) => {
+                self.client
+                    .private_get_wait("/api/v5/account/trade-fee", &params, wait)
+                    .await
+            }
+            None => {
+                self.client
+                    .private_get("/api/v5/account/trade-fee", &params)
+                    .await
+            }
+        }
+    }
+
     pub async fn fee_rates_for_family(
         &self,
         instrument_type: InstrumentType,
@@ -680,6 +730,21 @@ impl AccountApi {
             .into_iter()
             .next()
             .ok_or_else(|| OkxError::Config("OKX returned no account balance snapshot".to_owned()))
+    }
+
+    /// Cash preview must not silently select one row from an ambiguous response.
+    pub async fn spot_cash_balance_wait(
+        &self,
+        max_wait: Duration,
+    ) -> Result<BalanceSnapshot, OkxError> {
+        let rows = self
+            .client
+            .private_get_wait::<BalanceSnapshot>("/api/v5/account/balance", &[], max_wait)
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Err(OkxError::Response("SPOT_BALANCE_CARDINALITY".into()));
+        };
+        Ok(row.clone())
     }
 
     pub async fn positions(&self) -> Result<Vec<Position>, OkxError> {

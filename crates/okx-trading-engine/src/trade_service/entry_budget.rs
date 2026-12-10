@@ -1,5 +1,7 @@
 //! Exact fee-inclusive linear entry sizing. Pure arithmetic shared by manual, strategy and preview.
-use super::*;
+#[cfg(test)]
+use super::order_terms::enforced_entry_ceiling;
+use super::{order_terms::verified_entry_fee_rate, *};
 use rust_decimal::RoundingStrategy;
 use std::str::FromStr;
 
@@ -625,64 +627,6 @@ pub(super) fn reserve_entry_evidence(
  * a correct maker/taker number from an old response is not current evidence.
  * This is only the known USDT quote fee, never the all-in debit authority.
  */
-pub(super) fn verified_entry_fee_rate(
-    fee: &okx_observation::FeeScheduleSnapshot,
-    instrument: &str,
-    reference_generation: &str,
-    observed_at_ms: i64,
-) -> Result<Decimal, String> {
-    if fee.schema != okx_observation::FEE_SCHEDULE_SCHEMA_V1
-        || fee.instrument_id != instrument
-        || !fee.exact_for_instrument
-        || fee.reference_generation != reference_generation
-    {
-        return Err("ENTRY_FEE_SOURCE_SCOPE_MISMATCH".into());
-    }
-    let source_time = jiff::Timestamp::from_str(&fee.source_received_at)
-        .map_err(|_| "ENTRY_FEE_SOURCE_TIME_INVALID")?
-        .as_millisecond();
-    if source_time <= 0
-        || source_time > observed_at_ms
-        || !crate::config::evidence_fresh(
-            source_time,
-            observed_at_ms,
-            crate::config::ACCOUNT_MAX_AGE_MS,
-        )
-    {
-        return Err("ENTRY_FEE_SOURCE_STALE".into());
-    }
-    let exchange_time = fee
-        .exchange_timestamp_ms
-        .parse::<i64>()
-        .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?;
-    if exchange_time <= 0 || exchange_time > observed_at_ms {
-        return Err("ENTRY_FEE_EXCHANGE_TIME_INVALID".into());
-    }
-    if !crate::config::evidence_fresh(
-        exchange_time,
-        observed_at_ms,
-        crate::config::ACCOUNT_MAX_AGE_MS,
-    ) {
-        return Err("ENTRY_FEE_EXCHANGE_TIME_STALE".into());
-    }
-    let canonical = serde_json::to_vec(&(
-        &fee.instrument_id,
-        &fee.reference_generation,
-        &fee.level,
-        &fee.maker_rate,
-        &fee.taker_rate,
-        fee.exact_for_instrument,
-    ))
-    .map_err(|_| "ENTRY_FEE_GENERATION_INVALID")?;
-    let generation = format!("sha256:{:x}", Sha256::digest(canonical));
-    if fee.fee_generation != generation {
-        return Err("ENTRY_FEE_GENERATION_INVALID".into());
-    }
-    let maker = dec(&fee.maker_rate)?;
-    let taker = dec(&fee.taker_rate)?;
-    Ok(maker.abs().max(taker.abs()))
-}
-
 /// Shared source-bound known quote for preview and actual SQL planning.
 /// Notional plus observed fee is NOT margin-account debit, and an equity
 /// USD/USDT ratio is not a certified maximum FX conversion for a live order.
@@ -800,29 +744,6 @@ pub(super) fn quote(
 
 /// The Real account policy owns the required ceiling. A command may only tighten it.
 /// No cap is inferred from the independent campaign LOSS limit or USDT notional.
-pub(super) fn enforced_entry_ceiling(
-    increase: bool,
-    real: bool,
-    account_cap: Option<Decimal>,
-    request_cap: Option<Decimal>,
-) -> Result<Option<Decimal>, String> {
-    if !increase {
-        return Ok(None);
-    }
-    if real && account_cap.is_none() {
-        return Err("ACCOUNT_ENTRY_CAP_UNCONFIGURED".into());
-    }
-    if account_cap.is_some_and(|cap| cap <= Decimal::ZERO)
-        || request_cap.is_some_and(|cap| cap <= Decimal::ZERO)
-    {
-        return Err("ENTRY_BUDGET_INVALID".into());
-    }
-    Ok(match (account_cap, request_cap) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    })
-}
 #[allow(clippy::too_many_arguments)] // One bounded, pure pricing calculation; no owner or IO.
 pub(super) fn size_order(
     sizing: &Sizing,
@@ -1035,6 +956,7 @@ mod tests {
             max_market_size: None,
             max_limit_amount: None,
             max_market_amount: None,
+            max_stop_size: None,
             contract_type: Some("linear".into()),
             contract_value: Some("0.01".into()),
             contract_value_currency: Some("BTC".into()),
