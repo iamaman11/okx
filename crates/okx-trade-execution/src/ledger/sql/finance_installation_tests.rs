@@ -1645,6 +1645,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             stop_client_id: claim.client_order_id.clone(),
             algo_id: "123".into(),
             order_id: "456".into(),
+            order_client_id: "stopchild456".into(),
             order_base: claim.quote.order_base,
             triggered_at_ms: 54,
             order_created_at_ms: 55,
@@ -1659,6 +1660,26 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         foreign = trigger.clone();
         foreign.order_base += input.lot_size;
         assert!(bind(&foreign).is_err());
+        let mut triggered_capture = capture.clone();
+        triggered_capture.cursor.watermark = 60;
+        triggered_capture.rows[0].client_order_id = trigger.order_client_id.clone();
+        triggered_capture.rows[0].bill_id = "stop-sale-bill".into();
+        triggered_capture.rows[0].sub_type = "2".into();
+        triggered_capture.rows[0].fill = crate::Fill {
+            fill_id: "BTC-USDT:trade-stop:456".into(),
+            trade_id: "trade-stop".into(),
+            exchange_order_id: "456".into(),
+            side: "sell".into(),
+            qty: Decimal::new(4, 2),
+            price: Decimal::from(70),
+            fee: Decimal::new(-4, 5),
+            time: 55,
+            ..capture.rows[0].fill.clone()
+        };
+        assert!(matches!(
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &triggered_capture),
+            Err(StoreError::Invalid("SPOT_STOP_SOURCE_BINDING_PENDING"))
+        ));
         assert_eq!(bind(&trigger).unwrap(), trigger);
         foreign = trigger.clone();
         foreign.source_digest = "c".repeat(64);
@@ -1670,6 +1691,36 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))
         ));
         assert!(stop(&input).unwrap().is_none());
+        let trigger_page = AccountStore::bind_captured_fills_sql(
+            &tx, Some(scope), &triggered_capture,
+        ).unwrap();
+        assert!(trigger_page.fills[0].intent_id.is_none());
+        AccountStore::record_source_fills_sql(&tx, Some(scope), &trigger_page.fills).unwrap();
+        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &triggered_capture, 60).unwrap();
+        let f = trigger_page.fills[0].clone();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
+        let projected = AccountStore::project_attributed_fill_sql(&tx, Some(scope), f.clone(), effect, None).unwrap();
+        assert_eq!(projected.lots.len(), 1);
+        assert_eq!(projected.lots[0].intent_id.as_deref(), Some("cash-intent"));
+        assert_eq!(projected.lots[0].remaining_qty, Decimal::new(5986, 5));
+        AccountStore::record_position_lots_sql(&tx, Some(scope), &projected.lots).unwrap();
+        AccountStore::acknowledge_projected_fills_sql(&tx, Some(scope), &projected.projected_fill_ids).unwrap();
+        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
+        assert!(AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None).unwrap().lots.is_empty());
+        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &trigger_page).unwrap();
+        let mut stop_bill = bill_page.clone();
+        stop_bill.rows[0].bill_id = "stop-sale-bill".into();
+        stop_bill.rows[0].client_order_id = trigger.order_client_id.clone();
+        stop_bill.rows[0].order_id = trigger.order_id.clone();
+        stop_bill.rows[0].trade_id = "trade-stop".into();
+        stop_bill.rows[0].bill_sub_type = "2".into();
+        stop_bill.rows[0].fee = Some(Decimal::new(-4, 5));
+        stop_bill.rows[0].balance_change = Some(Decimal::new(-4004, 5));
+        stop_bill.rows[0].time = 56;
+        stop_bill.cursor.watermark = 60;
+        let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &stop_bill).unwrap();
+        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
+        // The outstanding claim still excludes any manual competing sale.
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(
                 &tx,

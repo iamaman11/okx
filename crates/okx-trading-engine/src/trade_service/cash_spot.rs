@@ -889,6 +889,7 @@ impl TradeService {
         resource: &AccountResources,
         intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
         until: Instant,
+        allow_submit: bool,
     ) -> CashSpotProtectionReadback {
         let result: Result<CashSpotProtectionReadback, String> = async {
             let (owner, account) = resource.execution.store.scope();
@@ -898,7 +899,7 @@ impl TradeService {
                 .map_err(err)?
             {
                 Some(claim) => claim,
-                None if CASH_EXECUTION_ACCEPTED => {
+                None if allow_submit && CASH_EXECUTION_ACCEPTED => {
                     self.submit_cash_stop(resource, intent, until).await?
                 }
                 None => return Ok(CashSpotProtectionReadback::NotClaimed),
@@ -948,6 +949,7 @@ impl TradeService {
                     stop_client_id: claim.client_order_id,
                     algo_id: source.algo_order_id.clone(),
                     order_id: order.order_id.clone(),
+                    order_client_id: order.client_order_id.clone(),
                     order_base: dec(&order.size)?,
                     triggered_at_ms: source
                         .trigger_time_ms

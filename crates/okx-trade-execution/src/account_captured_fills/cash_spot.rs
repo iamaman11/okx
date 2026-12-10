@@ -283,6 +283,73 @@ impl AccountStore {
         Ok(())
     }
 
+    /// A native protective market sale has no minimum execution price.
+    /// The immutable child and cumulative BASE debit, including actual
+    /// base fees, are its bounds. No entry fill is created.
+    pub(crate) fn verify_cash_stop_fill_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        trigger: &crate::finance::CashSpotStopTrigger,
+        claim: &crate::finance::CashSpotStopClaim,
+        fill: &Fill,
+    ) -> StoreResult<()> {
+        let invalid = || StoreError::Invalid("SPOT_STOP_FILL_SOURCE_CONFLICT");
+        let pair = crate::finance::CashSpotPair::parse(&trigger.instrument_id).ok_or_else(invalid)?;
+        let mut quantity = Decimal::ZERO;
+        let mut debit = Decimal::ZERO;
+        let mut add = |row: &Fill| -> StoreResult<()> {
+            if row.intent_id.is_some() || row.instrument_id != trigger.instrument_id
+                || row.exchange_order_id != trigger.order_id || row.time < trigger.order_created_at_ms
+                || row.side != "sell" || (row.currency != pair.base && row.currency != pair.quote)
+            {
+                return Err(invalid());
+            }
+            let effect = crate::finance::cash_spot_fill_effect(row)?;
+            quantity = quantity.checked_add(row.qty).ok_or_else(invalid)?;
+            debit = debit.checked_sub(effect.base_delta).ok_or_else(invalid)?;
+            Ok(())
+        };
+        let mut query = db.prepare(
+            "SELECT fill_id,intent_id,time,qty,price,fee,currency,side,trade_id
+             FROM fills WHERE installation_id=?1 AND account_key=?2
+             AND instrument_id=?3 AND exchange_order_id=?4",
+        )?;
+        let mut rows = query.query(params![scope.0, scope.1, trigger.instrument_id, trigger.order_id])?;
+        let mut present = false;
+        while let Some(row) = rows.next()? {
+            let saved = Fill {
+                fill_id: row.get(0)?,
+                intent_id: row.get(1)?,
+                time: row.get(2)?,
+                qty: decimal(row.get::<_, String>(3)?)?,
+                price: decimal(row.get::<_, String>(4)?)?,
+                fee: decimal(row.get::<_, String>(5)?)?,
+                currency: row.get(6)?,
+                side: row.get(7)?,
+                trade_id: row.get(8)?,
+                ..fill.clone()
+            };
+            if saved.fill_id == fill.fill_id {
+                if saved.time != fill.time || saved.trade_id != fill.trade_id
+                    || saved.qty != fill.qty || saved.price != fill.price
+                    || saved.fee != fill.fee || saved.currency != fill.currency
+                    || saved.side != fill.side || saved.intent_id != fill.intent_id
+                {
+                    return Err(invalid());
+                }
+                present = true;
+            }
+            add(&saved)?;
+        }
+        if !present {
+            add(fill)?;
+        }
+        if quantity > trigger.order_base || debit > claim.quote.upper_base_debit {
+            return Err(StoreError::Invalid("SPOT_STOP_FILL_DEBIT_EXCEEDED"));
+        }
+        Ok(())
+    }
+
     /// Persist the native source receipt using the existing scoped operation
     /// receipt store, in the same savepoint as the raw fill and fee page.
     pub(crate) fn record_spot_fill_sources_sql(
@@ -326,6 +393,15 @@ impl AccountStore {
                         &intent,
                         &row.fill,
                     )?;
+                }
+                None if row.fill.side == "sell" => {
+                    let scope = (installation, account);
+                    if let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
+                        tx, scope, &row.fill.instrument_id, &row.client_order_id,
+                        &row.fill.exchange_order_id, row.fill.time,
+                    )? {
+                        Self::verify_cash_stop_fill_sql(tx, scope, &trigger, &claim, &row.fill)?;
+                    }
                 }
                 _ => {}
             }

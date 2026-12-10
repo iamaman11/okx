@@ -611,6 +611,15 @@ impl TradeService {
             (None, None)
         };
         let order_verified = venue_order.is_some();
+        // Recover an existing stop before capture: its child may already
+        // have executed, and the original source writer must know the link.
+        let previous_protection = if order_verified
+            && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+        {
+            self.recover_cash_stop(r, &intent, deadline(), false).await
+        } else {
+            super::super::cash_spot::CashSpotProtectionReadback::NotEvaluated
+        };
         let incremental_entry = match venue_order.as_ref() {
             Some(order)
                 if matches!(
@@ -737,9 +746,14 @@ impl TradeService {
                 incremental_entry,
                 IncrementalEntrySettlement::VerifiedOrNoChange
             ) {
-            self.recover_cash_stop(r, &intent, deadline()).await
+            match previous_protection {
+                super::super::cash_spot::CashSpotProtectionReadback::NotClaimed => {
+                    self.recover_cash_stop(r, &intent, deadline(), true).await
+                }
+                result => result,
+            }
         } else {
-            super::super::cash_spot::CashSpotProtectionReadback::NotEvaluated
+            previous_protection
         };
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"

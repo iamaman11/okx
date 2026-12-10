@@ -129,7 +129,7 @@ pub fn cash_spot_owned_base(
 }
 
 /// Derive updates to the original lots from one signed sell fill. The caller
-/// must bind the fill to its immutable close intent and run this inside the
+/// must bind the fill to its immutable close intent or protective child and run this inside the
 /// existing fill projection transaction, including its replay marker.
 /// No financial entries are created here: actual fee/bill sources own them.
 pub fn cash_spot_sale_lot_updates(
@@ -137,8 +137,7 @@ pub fn cash_spot_sale_lot_updates(
     fill: &Fill,
     lots: &[crate::StoredLot],
 ) -> StoreResult<Vec<crate::StoredLot>> {
-    if fill.side != "sell" || fill.time <= 0 || fill.intent_id.as_deref().is_none_or(str::is_empty)
-    {
+    if fill.side != "sell" || fill.time <= 0 || original_intent.is_empty() {
         return Err(StoreError::Invalid("SPOT_SELL_FILL_IDENTITY_INVALID"));
     }
     let effect = cash_spot_fill_effect(fill)?;
@@ -298,6 +297,7 @@ pub struct CashSpotStopTrigger {
     pub stop_client_id: String,
     pub algo_id: String,
     pub order_id: String,
+    pub order_client_id: String,
     pub order_base: Decimal,
     pub triggered_at_ms: i64,
     pub order_created_at_ms: i64,

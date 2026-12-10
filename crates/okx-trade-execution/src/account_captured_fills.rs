@@ -495,6 +495,20 @@ impl AccountStore {
                     )?;
                     (Some(intent.intent_id), Some(intent.plan.strategy_instance))
                 }
+                None if input.partition == "SPOT" && fill.side == "sell" && scope.is_some() => {
+                    let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+                    if let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
+                        db, scope, &fill.instrument_id, &row.client_order_id,
+                        &fill.exchange_order_id, fill.time,
+                    )? {
+                        Self::verify_cash_stop_fill_sql(db, scope, &trigger, &claim, fill)?;
+                        // The immutable child receipt links this sale to its
+                        // original lots. Do not mix it with the buy's fills.
+                        (None, Some("manual".into()))
+                    } else {
+                        (None, None)
+                    }
+                }
                 None => (None, None),
             };
             let key = if row.bill_id.is_empty() {
