@@ -1068,7 +1068,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-peer")).is_err());
         let (_, cash, _) =
             AccountStore::census_intents_sql(&tx, scope, 16, 46, Some("cash-intent")).unwrap();
-        assert_eq!(cash[0].terminal_zero_fill.as_ref(), Some(&zero));
+        assert_eq!(cash[0].terminal_release.as_ref(), Some(&zero));
+        assert!(cash[0].flat_close_digest.is_none());
         let input = crate::risk::TerminalResolveInput {
             account: account.clone(),
             intent: "cash-intent".into(),
@@ -1886,6 +1887,68 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 63).unwrap(),
             flat
         );
+        // Exercise the same joint central accounting operation as the zero
+        // fill case, now with actual consumed entry capital retained.
+        tx.execute(
+            "UPDATE risk_meta SET book_sequence=book_sequence+1 WHERE campaign_id='cash-campaign'",
+            [],
+        ).unwrap();
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-intent")).is_err());
+        let settled = apply_original_unified_finance_transaction(
+            &tx,
+            scope.0,
+            UnifiedFinanceWrite::SettleBoundEntry {
+                request: crate::account_worker::UnifiedFinanceBoundSettlement {
+                    campaign: "cash-campaign".into(),
+                    reservation_key: entry.reservation_key.clone(),
+                    plan_sha256: entry.plan_hash.clone(),
+                    expected_sequence: sequence(),
+                    cumulative_entry_usd: entry.cumulative_entry_usd.normalize().to_string(),
+                    settlement_revision: entry.settlement_revision,
+                    source_digest: entry.source_digest.clone(),
+                },
+            },
+        ).unwrap();
+        assert!(matches!(settled, UnifiedFinanceWriteReceipt::BoundEntrySettled(_)));
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, None).is_err());
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-peer")).is_err());
+        let (_, cash, _) =
+            AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-intent")).unwrap();
+        assert_eq!(cash[0].terminal_release.as_ref(), Some(&entry));
+        assert_eq!(cash[0].flat_close_digest.as_deref(), Some(flat.as_str()));
+        let positive_release = crate::risk::TerminalResolveInput {
+            account: account.clone(),
+            intent: "cash-intent".into(),
+            reservation: entry.reservation_key.clone(),
+            plan_sha256: entry.plan_hash.clone(),
+            generation: 7,
+            expected_sequence: sequence(),
+            now_ms: 64,
+            census: crate::risk::VerifiedCensus {
+                generated_at_ms: 63,
+                read_floor_ms: 62,
+                ..census.clone()
+            },
+        };
+        let resolve_positive = || apply_original_unified_finance_transaction(
+            &tx, scope.0, UnifiedFinanceWrite::ResolveTerminal {
+                campaign: "cash-campaign".into(), input: positive_release.clone(),
+            },
+        ).unwrap();
+        assert!(matches!(resolve_positive(), UnifiedFinanceWriteReceipt::Risk(
+            crate::risk::UnifiedRiskDecision::TerminalReleased { replayed: false, .. }
+        )));
+        let released_sequence = sequence();
+        assert!(matches!(resolve_positive(), UnifiedFinanceWriteReceipt::Risk(
+            crate::risk::UnifiedRiskDecision::TerminalReleased { replayed: true, .. }
+        )));
+        assert_eq!(sequence(), released_sequence);
+        let totals: (String, String, String, String) = tx.query_row(
+            "SELECT global_reserved_usdt,loss_reserved_usd,entry_reserved_usd,entry_consumed_usd
+             FROM risk_meta WHERE campaign_id='cash-campaign'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(totals, ("0".into(), "0".into(), "0".into(), entry.cumulative_entry_usd.normalize().to_string()));
         tx.execute_batch("ROLLBACK TO full_cash_stop; RELEASE full_cash_stop")
             .unwrap();
 

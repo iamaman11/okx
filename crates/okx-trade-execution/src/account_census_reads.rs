@@ -51,7 +51,9 @@ pub struct AccountCensusSnapshot {
 pub struct CashSpotCensusEntry {
     pub intent: StoredIntent<CashSpotIntentPlan>,
     pub reservation: Option<CentralReceipt>,
-    pub terminal_zero_fill: Option<EntrySettlementEvidence>,
+    pub terminal_release: Option<EntrySettlementEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flat_close_digest: Option<String>,
 }
 
 /// Scheduling address only, derived from the validated immutable plan.
@@ -319,8 +321,9 @@ impl AccountStore {
                         }
                         _ => false,
                     };
-                    let terminal_zero_fill = if intent.state == IntentState::Cancelled
-                        && unresolved
+                    let (terminal_release, flat_close_digest) = if matches!(
+                        intent.state, IntentState::Filled | IntentState::Cancelled
+                    ) && unresolved
                         && !no_post
                         && releasing == Some(id.as_str())
                         && intent.risk_increase
@@ -328,21 +331,23 @@ impl AccountStore {
                         let receipt = reservation
                             .as_ref()
                             .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
-                        Some(Self::cash_zero_release_proof_sql(
-                            db, scope, &intent, receipt,
-                        )?)
+                        let (proof, close) = Self::cash_terminal_release_proof_sql(
+                            db, scope, &intent, receipt, now,
+                        )?;
+                        (Some(proof), close)
                     } else {
-                        None
+                        (None, None)
                     };
                     if !intent.risk_increase
-                        || (!(no_post && valid) && terminal_zero_fill.is_none())
+                        || (!(no_post && valid) && terminal_release.is_none())
                     {
                         return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
                     }
                     cash.push(CashSpotCensusEntry {
                         intent: *intent,
                         reservation,
-                        terminal_zero_fill,
+                        terminal_release,
+                        flat_close_digest,
                     });
                 }
             }
@@ -353,18 +358,23 @@ impl AccountStore {
     // This exception is available only to the selected terminal release,
     // never to ordinary entry admission. Revalidate the original evidence
     // and its joint money acknowledgement in the same SQL snapshot.
-    fn cash_zero_release_proof_sql(
+    fn cash_terminal_release_proof_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         intent: &StoredIntent<CashSpotIntentPlan>,
         receipt: &CentralReceipt,
-    ) -> StoreResult<EntrySettlementEvidence> {
+        now: i64,
+    ) -> StoreResult<(EntrySettlementEvidence, Option<String>)> {
         let id = &intent.intent_id;
-        let denied = || StoreError::Invalid("COHORT_SPOT_ZERO_RELEASE_UNPROVEN");
+        let denied = || StoreError::Invalid("COHORT_SPOT_TERMINAL_RELEASE_UNPROVEN");
         let proof = Self::final_entry_settlement_receipt_sql(tx, scope.0, scope.1, id, false)?
             .ok_or_else(denied)?;
-        if proof.venue_filled_quantity != Decimal::ZERO
-            || proof.cumulative_entry_usd != Decimal::ZERO
+        if proof.venue_filled_quantity < Decimal::ZERO
+            || (proof.venue_filled_quantity == Decimal::ZERO
+                && (intent.state != IntentState::Cancelled
+                    || proof.cumulative_entry_usd != Decimal::ZERO))
+            || (proof.venue_filled_quantity > Decimal::ZERO
+                && proof.cumulative_entry_usd <= Decimal::ZERO)
             || proof.plan_hash != intent.plan_hash
             || proof.reservation_key != receipt.reservation_key
             || receipt.account_key != scope.1
@@ -382,7 +392,7 @@ impl AccountStore {
               AND o.operation_id='entry-terminal-settled:'||e.intent_id||':r'||e.entry_settlement_revision
               WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
               AND e.reservation_key=?4 AND e.plan_sha256=?5 AND e.state='OPEN'
-              AND e.entry_settled_usd='0' AND e.entry_settlement_revision=?6
+              AND e.entry_settled_usd=?8 AND e.entry_settlement_revision=?6
               AND e.entry_settlement_digest=?7 AND o.kind='ENTRY_TERMINAL_SETTLED'
               AND o.request_hash=e.plan_sha256 AND o.result_ref=e.entry_settlement_digest)",
             params![
@@ -392,12 +402,17 @@ impl AccountStore {
                 proof.reservation_key,
                 proof.plan_hash,
                 i64::try_from(proof.settlement_revision).map_err(|_| denied())?,
-                proof.source_digest
+                proof.source_digest,
+                proof.cumulative_entry_usd.normalize().to_string(),
             ],
             |row| row.get(0),
         )?;
         if !acknowledged {
             return Err(denied());
+        }
+        if proof.venue_filled_quantity > Decimal::ZERO {
+            let close = Self::cash_spot_flat_close_sql(tx, scope, id, &proof, now)?;
+            return Ok((proof, Some(close)));
         }
         let mut frontier = i64::MAX;
         for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
@@ -423,7 +438,7 @@ impl AccountStore {
         if original != proof || tx.total_changes() != changes {
             return Err(denied());
         }
-        Ok(proof)
+        Ok((proof, None))
     }
 
     pub(crate) fn census_snapshot_sql(

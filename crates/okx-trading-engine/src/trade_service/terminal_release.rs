@@ -67,18 +67,19 @@ fn source_covers_terminal(source: &SourceCursor, venue_updated_at: i64) -> bool 
         && source.watermark >= venue_updated_at
 }
 
-fn verified_cash_zero_order(
+fn verified_cash_terminal_order(
     intent: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
     order: &okx_api::TradeOrderDetails,
 ) -> Result<Decimal, String> {
     let (state, filled) = super::cash_spot::verify_cash_order(intent, order)?;
-    if state != IntentState::Cancelled
+    if !matches!(state, IntentState::Filled | IntentState::Cancelled)
         || intent.state != state
         || !intent.risk_increase
         || intent.exchange_order_id.as_deref() != Some(order.order_id.as_str())
-        || filled != Decimal::ZERO
+        || filled < Decimal::ZERO
+        || (filled == Decimal::ZERO && state != IntentState::Cancelled)
     {
-        return Err("SPOT_ZERO_FILL_TERMINAL_UNPROVEN".into());
+        return Err("SPOT_TERMINAL_ORDER_UNPROVEN".into());
     }
     Ok(filled)
 }
@@ -110,7 +111,7 @@ impl TradeService {
         .await
     }
 
-    pub(super) async fn release_cash_zero_terminal(
+    pub(super) async fn release_cash_terminal(
         &self,
         r: &AccountResources,
         i: &StoredIntent<okx_trade_execution::CashSpotIntentPlan>,
@@ -124,10 +125,10 @@ impl TradeService {
             None,
             Some("SPOT"),
             None,
-            verified_cash_zero_order,
+            verified_cash_terminal_order,
             |intent, order| {
                 let order = order.ok_or("TERMINAL_ORDER_READBACK_MISSING")?;
-                verified_cash_zero_order(intent, order)?;
+                verified_cash_terminal_order(intent, order)?;
                 terminal_order_update_time(Some(order))?
                     .ok_or_else(|| "TERMINAL_ORDER_READBACK_MISSING".into())
             },
@@ -498,6 +499,12 @@ impl TradeService {
                     &i.intent_id,
                     &receipt.reservation_key,
                     &i.plan_hash,
+                    if partition == "SPOT" && filled > Decimal::ZERO {
+                        Some(okx_trade_execution::finance::CashSpotPair::parse(&i.instrument_id)
+                            .ok_or("SPOT_TERMINAL_PAIR_INVALID")?.base)
+                    } else {
+                        None
+                    },
                 )
                 .await?;
             stage = TerminalReleaseStage::Release;

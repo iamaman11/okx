@@ -99,12 +99,14 @@ impl TradeService {
         intent_id: &str,
         reservation_key: &str,
         plan_hash: &str,
+        cash_base: Option<&str>,
     ) -> Result<NativeRiskCensus, String> {
         let scope = TerminalReleaseCensusScope {
             account_key,
             intent_id,
             reservation_key,
             plan_hash,
+            cash_base,
         };
         Self::census_with_reads(&self.accounts, state, None, None, None, None, Some(scope))
             .await
@@ -191,6 +193,21 @@ impl TradeService {
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
                 // a potentially rate-admitted sequence of algo GETs.
+                // The selected positive cash close additionally needs the
+                // entire account's algo inventory, not only derivatives.
+                // Keep its actual receipt time and content in the census.
+                let cash_algos = if release_scope.is_some_and(|s| s.cash_base.is_some()) {
+                    let inventory = r.execution.trade.pending_account_algo_risk_until(deadline())
+                        .await.map_err(err)?;
+                    if !inventory.complete_within_bound || inventory.rows != 0
+                        || !inventory.samples.is_empty()
+                    {
+                        return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
+                    }
+                    Some(inventory)
+                } else {
+                    None
+                };
                 let algos = if held_received.is_none() {
                     if let Some(until) = until {
                         r.observer
@@ -437,15 +454,22 @@ impl TradeService {
                     },
                 );
                 let cash_release_matched = native_census.cash_intents.iter().any(|entry| {
-                    entry.terminal_zero_fill.as_ref().is_some_and(|proof| {
+                    entry.terminal_release.as_ref().is_some_and(|proof| {
                         release_scope.is_some_and(|scope| {
                             scope.intent_id == proof.intent_id
                                 && scope.account_key == proof.account_key
                                 && scope.plan_hash == proof.plan_hash
                                 && scope.reservation_key == proof.reservation_key
+                                && (entry.flat_close_digest.is_none() || scope.cash_base.is_some())
                         })
                     })
                 });
+                if let Some(base) = release_scope.and_then(|scope| scope.cash_base) {
+                    if !cash_release_matched || !snapshot.pending_orders.is_empty() || cash_algos.is_none() {
+                        return Err("SPOT_TERMINAL_ACCOUNT_OBLIGATIONS_UNRESOLVED".into());
+                    }
+                    verify_cash_terminal_balance(&snapshot.balance, base)?;
+                }
                 let contract_release_scope = if cash_release_matched {
                     None
                 } else {
@@ -491,6 +515,10 @@ impl TradeService {
                 )
                 .map_err(|e| report("FINANCIAL_SOURCE_FLOOR", e))?
                 .min(algo_source_floor);
+                let source_floor = match &cash_algos {
+                    Some(inventory) => source_floor.min(verified_algo_source_time(inventory.received_at_ms, now())?),
+                    None => source_floor,
+                };
                 // Bind SQL source quality and financial state to the same
                 // content proof as the account and conditional-order reads.
                 let data = digest(&(
@@ -503,6 +531,10 @@ impl TradeService {
                     &financial.0.drawdown_ratio,
                     &financial.1,
                 ))?;
+                let data = match &cash_algos {
+                    Some(inventory) => digest(&(&data, inventory))?,
+                    None => data,
+                };
                 // Exactly matched native positions, venue orders and
                 // protection algos are already covered by independently held
                 // central RiskBook reservations. External occupancy is zero
@@ -607,6 +639,29 @@ pub(super) fn verified_algo_source_time(
     Ok(source)
 }
 
+/// GET /account/balance is the complete native nonzero balance list. An
+/// absent BASE is zero, not a missing partial WS update. Existing free BASE
+/// belonging to another purchase does not disprove this original close.
+/// Reject liabilities, frozen or unavailable amounts instead of counting
+/// them as settled cash.
+fn verify_cash_terminal_balance(balance: &okx_observation::AccountBalanceState, base: &str) -> Result<(), String> {
+    let mut rows = balance.details.iter().filter(|row| row.currency == base);
+    let Some(row) = rows.next() else {
+        return Ok(());
+    };
+    if rows.next().is_some() {
+        return Err("SPOT_TERMINAL_BASE_BALANCE_AMBIGUOUS".into());
+    }
+    let cash = dec(row.cash_balance.as_deref().ok_or("SPOT_TERMINAL_CASH_BALANCE_MISSING")?)?;
+    let available = dec(row.available_balance.as_deref().ok_or("SPOT_TERMINAL_AVAILABLE_BALANCE_MISSING")?)?;
+    let frozen = dec(row.frozen_balance.as_deref().ok_or("SPOT_TERMINAL_FROZEN_BALANCE_MISSING")?)?;
+    let liabilities = dec(row.liabilities.as_deref().ok_or("SPOT_TERMINAL_LIABILITIES_MISSING")?)?;
+    if cash < Decimal::ZERO || available != cash || frozen != Decimal::ZERO || liabilities != Decimal::ZERO {
+        return Err("SPOT_TERMINAL_BASE_BALANCE_UNPROVEN".into());
+    }
+    Ok(())
+}
+
 /// A complete native census proves that all venue obligations are owned
 /// by currently held central risk, instead of requiring a flat account.
 /// Worker independently adds those central reservations to its risk book;
@@ -706,6 +761,7 @@ pub(super) struct TerminalReleaseCensusScope<'a> {
     pub(super) intent_id: &'a str,
     pub(super) reservation_key: &'a str,
     pub(super) plan_hash: &'a str,
+    pub(super) cash_base: Option<&'a str>,
 }
 
 /// The SQL owner is the authority for the local send state. A missing venue
