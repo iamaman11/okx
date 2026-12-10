@@ -67,7 +67,7 @@ async fn fresh_recovery_protection(
     }
     Ok((digest(&value)?, received))
 }
-type CashRecoveryProtection = (
+pub(super) type CashRecoveryProtection = (
     okx_trade_execution::finance::CashSpotStopClaim,
     okx_trade_execution::ProtectionReceipt,
 );

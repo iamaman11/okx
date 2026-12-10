@@ -321,9 +321,10 @@ impl TradeService {
                     .cash_intents
                     .iter()
                     .filter_map(|entry| {
-                        entry.live_exposure.as_ref().map(|live| {
-                            (live.claim.clone(), live.protection.clone())
-                        })
+                        entry
+                            .live_exposure
+                            .as_ref()
+                            .map(|live| (live.claim.clone(), live.protection.clone()))
                     })
                     .collect::<Vec<_>>();
                 let mut cash_reads = Vec::new();
@@ -339,8 +340,7 @@ impl TradeService {
                         .pending_account_algo_risk_until(read_deadline)
                         .await
                         .map_err(err)?;
-                    if !inventory.complete_within_bound
-                        || inventory.rows != inventory.samples.len()
+                    if !inventory.complete_within_bound || inventory.rows != inventory.samples.len()
                     {
                         return Err("COHORT_SPOT_ALGO_INVENTORY_INCOMPLETE".into());
                     }
@@ -348,10 +348,8 @@ impl TradeService {
                         inventory.received_at_ms,
                         now(),
                     )?);
-                    super::recovery::recovery_cash_balances(
-                        &snapshot.balance,
-                        &cash_protections,
-                    )?;
+                    let cash_balances =
+                        super::recovery::recovery_cash_balances(&snapshot.balance, &cash_protections)?;
                     for check in &cash_protections {
                         let (proof, received) = tokio::time::timeout_at(
                             read_deadline.into(),
@@ -382,6 +380,7 @@ impl TradeService {
                     if digest(&current.cash_intents)? != digest(&native_census.cash_intents)? {
                         return Err("COHORT_SPOT_EVIDENCE_CHANGED".into());
                     }
+                    cash_reads.push(digest(&cash_balances)?);
                     Some(inventory)
                 };
                 let algo_samples = active_cash_algos

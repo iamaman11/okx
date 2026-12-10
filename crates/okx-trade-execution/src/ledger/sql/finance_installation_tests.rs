@@ -1800,10 +1800,15 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         // debit is acknowledged by the same financial owner.
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 52, None).is_err());
         tx.execute_batch("SAVEPOINT protected_cash_census").unwrap();
-        let live_entry =
-            AccountStore::final_entry_settlement_receipt_sql(&tx, scope.0, scope.1, "cash-intent", false)
-                .unwrap()
-                .unwrap();
+        let live_entry = AccountStore::final_entry_settlement_receipt_sql(
+            &tx,
+            scope.0,
+            scope.1,
+            "cash-intent",
+            false,
+        )
+        .unwrap()
+        .unwrap();
         assert!(matches!(
             apply_original_unified_finance_transaction(
                 &tx,
@@ -1824,12 +1829,30 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
         ));
         let (_, live, _) = AccountStore::census_intents_sql(&tx, scope, 16, 52, None).unwrap();
-        assert_eq!(live.len(), 1);
-        let evidence = live[0].live_exposure.as_ref().unwrap();
+        assert_eq!(
+            live.iter().filter(|entry| entry.live_exposure.is_some()).count(),
+            1
+        );
+        let buy = live
+            .iter()
+            .find(|entry| entry.intent.intent_id == "cash-intent")
+            .unwrap();
+        let evidence = buy.live_exposure.as_ref().unwrap();
         assert_eq!(evidence.settlement, live_entry);
         assert_eq!(evidence.claim, claim);
         assert_eq!(evidence.protection.algo_id, protection.algo_id);
-        assert!(live[0].terminal_release.is_none());
+        assert!(buy.terminal_release.is_none());
+        // The same protected receipt is not a flat terminal-release grant.
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 52, Some("cash-intent")).is_err());
+        tx.execute_batch("SAVEPOINT protected_cash_orphan").unwrap();
+        tx.execute(
+            "UPDATE position_lots SET intent_id='cash-peer' WHERE intent_id='cash-intent'",
+            [],
+        )
+        .unwrap();
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 52, None).is_err());
+        tx.execute_batch("ROLLBACK TO protected_cash_orphan; RELEASE protected_cash_orphan")
+            .unwrap();
         tx.execute(
             "UPDATE position_lots SET remaining_qty='0.05' WHERE intent_id='cash-intent'",
             [],
