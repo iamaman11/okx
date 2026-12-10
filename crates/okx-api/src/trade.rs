@@ -377,6 +377,10 @@ impl<T> From<ApiEnvelope<T>> for TradeResponse<T> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeOrderDetails {
+    #[serde(rename = "algoId", default, skip_serializing_if = "String::is_empty")]
+    pub parent_algo_id: String,
+    #[serde(rename = "algoClOrdId", default, skip_serializing_if = "String::is_empty")]
+    pub parent_algo_client_id: String,
     #[serde(rename = "instId", default)]
     pub instrument_id: String,
     #[serde(rename = "ordId", default)]
@@ -409,6 +413,14 @@ pub struct TradeOrderDetails {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeAlgoOrderDetails {
+    #[serde(rename = "ordId", default, skip_serializing_if = "String::is_empty")]
+    pub latest_order_id: String,
+    #[serde(rename = "ordIdList", default, skip_serializing_if = "Vec::is_empty")]
+    pub child_order_ids: Vec<String>,
+    #[serde(rename = "triggerTime", default, skip_serializing_if = "String::is_empty")]
+    pub trigger_time_ms: String,
+    #[serde(rename = "tgtCcy", default, skip_serializing_if = "String::is_empty")]
+    pub target_currency: String,
     #[serde(rename = "instId", default)]
     pub instrument_id: String,
     #[serde(rename = "algoId", default)]
@@ -1271,6 +1283,40 @@ impl TradeApi {
             ));
         }
         Ok(order)
+    }
+
+    /// A triggered regular order need not carry the original client ID.
+    /// The signed exchange order ID and instrument are exact lookup keys.
+    pub async fn order_by_exchange_id_until(
+        &self,
+        instrument_id: &str,
+        order_id: &str,
+        until: Instant,
+    ) -> Result<TradeOrderDetails, OkxError> {
+        validate_instrument_id(instrument_id)?;
+        if order_id.is_empty() || !order_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(OkxError::Config("EXCHANGE_ORDER_ID_INVALID".into()));
+        }
+        let params = [
+            ("instId", instrument_id.to_owned()),
+            ("ordId", order_id.to_owned()),
+        ];
+        let mut rows: Vec<TradeOrderDetails> = tokio::time::timeout_at(
+            until.into(),
+            self.client.private_get_wait(
+                ORDER_DETAILS_PATH,
+                &params,
+                until.saturating_duration_since(Instant::now()),
+            ),
+        ).await.map_err(|_| OkxError::Response("ORDER_READBACK_DEADLINE_EXCEEDED".into()))??;
+        if rows.len() != 1 {
+            return Err(OkxError::Response("ORDER_READBACK_CARDINALITY".into()));
+        }
+        let row = rows.remove(0);
+        if row.instrument_id != instrument_id || row.order_id != order_id {
+            return Err(OkxError::Response("ORDER_READBACK_IDENTITY_CONFLICT".into()));
+        }
+        Ok(row)
     }
 
     pub async fn algo_order_by_client_id(

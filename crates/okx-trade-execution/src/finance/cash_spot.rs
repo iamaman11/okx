@@ -287,6 +287,23 @@ pub struct CashSpotStopClaim {
     pub claimed_at_ms: i64,
 }
 
+/// Immutable exchange identity of the regular order created by one stop.
+/// This is only attribution evidence, not proof of fills or financial release.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopTrigger {
+    pub original_intent_id: String,
+    pub original_plan_hash: String,
+    pub instrument_id: String,
+    pub stop_client_id: String,
+    pub algo_id: String,
+    pub order_id: String,
+    pub order_base: Decimal,
+    pub triggered_at_ms: i64,
+    pub order_created_at_ms: i64,
+    pub source_digest: String,
+}
+
 /// Bounded sale quantity. No borrowing, short position, automatic dust
 /// top-up, or permission to submit. Recheck sources at actual admission.
 pub fn cash_spot_sell_quantity(input: &CashSpotSellInput) -> StoreResult<CashSpotSellQuote> {

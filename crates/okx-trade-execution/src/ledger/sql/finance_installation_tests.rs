@@ -1638,6 +1638,35 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .algo_id,
             "123"
         );
+        let trigger = crate::finance::CashSpotStopTrigger {
+            original_intent_id: claim.original_intent_id.clone(),
+            original_plan_hash: claim.original_plan_hash.clone(),
+            instrument_id: claim.instrument_id.clone(),
+            stop_client_id: claim.client_order_id.clone(),
+            algo_id: "123".into(),
+            order_id: "456".into(),
+            order_base: claim.quote.order_base,
+            triggered_at_ms: 54,
+            order_created_at_ms: 55,
+            source_digest: "b".repeat(64),
+        };
+        let bind = |t: &crate::finance::CashSpotStopTrigger| {
+            AccountStore::bind_cash_spot_stop_trigger_sql(&tx, scope, t, 56)
+        };
+        let mut foreign = trigger.clone();
+        foreign.algo_id = "124".into();
+        assert!(bind(&foreign).is_err());
+        foreign = trigger.clone();
+        foreign.order_base += input.lot_size;
+        assert!(bind(&foreign).is_err());
+        assert_eq!(bind(&trigger).unwrap(), trigger);
+        foreign = trigger.clone();
+        foreign.source_digest = "c".repeat(64);
+        assert_eq!(bind(&foreign).unwrap(), trigger);
+        foreign.order_id = "457".into();
+        assert!(bind(&foreign).is_err());
+        assert!(matches!(verify_stop(&protection), Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))));
+        assert!(stop(&input).unwrap().is_none());
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(
                 &tx,

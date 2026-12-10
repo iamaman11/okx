@@ -83,6 +83,7 @@ VENUE_HTTP_FEEDBACK = (
     "trade::cash_spot::tests::bounded_spot_wire_is_native_buy_and_sell",
     "trade::cash_spot::tests::cash_wire_refuses_wrong_pair_amount_and_client_identity",
     "trade::cash_spot::tests::cash_stop_is_independent_native_sell_and_requires_exact_live_source",
+    "trade::cash_spot::tests::cash_stop_trigger_requires_independent_exact_child_order",
     "trade::tests::long_short_place_payload_is_exact_and_has_no_reduce_only_field",
 )
 

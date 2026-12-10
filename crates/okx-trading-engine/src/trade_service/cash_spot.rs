@@ -752,6 +752,11 @@ pub(super) enum CashSpotProtectionReadback {
     Pending {
         reason_code: String,
     },
+    TriggeredOrderVerified {
+        binding: okx_trade_execution::finance::CashSpotStopTrigger,
+        venue_order: okx_api::TradeOrderDetails,
+        reason_code: &'static str,
+    },
     LiveOrderVerified {
         receipt: okx_trade_execution::ProtectionReceipt,
         upper_base_debit: String,
@@ -919,6 +924,38 @@ impl TradeService {
             .await
             .map_err(|_| "SPOT_STOP_READBACK_DEADLINE")?
             .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
+            if source.state == "effective" {
+                let child = request.triggered_order_id(&source).map_err(err)?;
+                let order = resource.execution.trade.order_by_exchange_id_until(
+                    &claim.instrument_id, child, until,
+                ).await.map_err(err)?;
+                request.verify_triggered_order(&source, &order).map_err(err)?;
+                if resource.private_ws.status().await.connection_generation != generation
+                    || !resource.source_identity_ready().await || Instant::now() >= until
+                {
+                    return Err("SPOT_STOP_ACCOUNT_SOURCE_CHANGED".into());
+                }
+                let trigger = okx_trade_execution::finance::CashSpotStopTrigger {
+                    original_intent_id: claim.original_intent_id,
+                    original_plan_hash: claim.original_plan_hash,
+                    instrument_id: claim.instrument_id,
+                    stop_client_id: claim.client_order_id,
+                    algo_id: source.algo_order_id.clone(),
+                    order_id: order.order_id.clone(),
+                    order_base: dec(&order.size)?,
+                    triggered_at_ms: source.trigger_time_ms.parse().map_err(|_| "SPOT_STOP_TRIGGER_TIME_INVALID")?,
+                    order_created_at_ms: order.creation_time_ms.parse().map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
+                    source_digest: super::digest(&(&source, &order))?,
+                };
+                let binding = owner.bind_cash_spot_stop_trigger(
+                    until, account.to_owned(), trigger,
+                ).await.map_err(err)?;
+                return Ok(CashSpotProtectionReadback::TriggeredOrderVerified {
+                    binding,
+                    venue_order: order,
+                    reason_code: "SPOT_STOP_TRIGGER_FINANCIAL_SETTLEMENT_PENDING",
+                });
+            }
             request.verify_live(&source).map_err(err)?;
             if resource.private_ws.status().await.connection_generation != generation
                 || !resource.source_identity_ready().await

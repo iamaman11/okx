@@ -759,6 +759,11 @@ impl TradeService {
             "SPOT_ZERO_FILL_RELEASE_PENDING"
         } else if matches!(
             &protection,
+            super::super::cash_spot::CashSpotProtectionReadback::TriggeredOrderVerified { .. }
+        ) {
+            "SPOT_STOP_TRIGGER_FINANCIAL_SETTLEMENT_PENDING"
+        } else if matches!(
+            &protection,
             super::super::cash_spot::CashSpotProtectionReadback::LiveOrderVerified { .. }
         ) {
             "SPOT_STOP_LIVE_TRIGGER_SETTLEMENT_PENDING"

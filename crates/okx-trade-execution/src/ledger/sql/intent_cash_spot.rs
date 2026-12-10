@@ -778,6 +778,78 @@ impl AccountStore {
         Ok(Some(claim))
     }
 
+    /// Bind the native regular child to its immutable stop claim. Only the
+    /// original finance writer may persist it; no fill is booked here.
+    pub(crate) fn bind_cash_spot_stop_trigger_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        trigger: &crate::finance::CashSpotStopTrigger,
+        now: i64,
+    ) -> StoreResult<crate::finance::CashSpotStopTrigger> {
+        let id = &trigger.original_intent_id;
+        let claim = Self::cash_spot_stop_claim_sql(tx, scope, id)?
+            .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
+        let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if trigger.original_plan_hash != claim.original_plan_hash
+            || trigger.instrument_id != claim.instrument_id
+            || trigger.stop_client_id != claim.client_order_id
+            || !numeric(&trigger.algo_id)
+            || !numeric(&trigger.order_id)
+            || trigger.order_base <= Decimal::ZERO
+            || trigger.order_base > claim.quote.order_base
+            || trigger.triggered_at_ms < claim.claimed_at_ms
+            || trigger.order_created_at_ms < trigger.triggered_at_ms
+            || trigger.order_created_at_ms > now
+            || trigger.source_digest.len() != 64
+            || !trigger.source_digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_BINDING_INVALID"));
+        }
+        if let Some(live) = Self::protection_sql(tx, Some(scope), id)? {
+            if live.algo_id != trigger.algo_id {
+                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
+            }
+        }
+        let key = format!("cash-stop-trigger:{id}");
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            let saved: crate::finance::CashSpotStopTrigger = serde_json::from_str(&prior.result_ref)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            let mut same = trigger.clone();
+            same.source_digest = saved.source_digest.clone();
+            if prior.kind != "CASH_SPOT_STOP_TRIGGER" || prior.request_hash != claim.original_plan_hash
+                || saved != same
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CONFLICT"));
+            }
+            return Ok(saved);
+        }
+        // The child's exchange order ID cannot already belong to a different
+        // normal order or another protective claim within this account.
+        if Self::find_product_intent_sql(tx, Some(scope), "exchange_order_id", &trigger.order_id)?.is_some() {
+            return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
+        }
+        let mut query = tx.prepare(
+            "SELECT result_ref FROM operation_receipts WHERE installation_id=?1
+             AND account_key=?2 AND kind='CASH_SPOT_STOP_TRIGGER'",
+        )?;
+        for row in query.query_map(params![scope.0, scope.1], |r| r.get::<_, String>(0))? {
+            let peer: crate::finance::CashSpotStopTrigger = serde_json::from_str(&row?)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            if peer.order_id == trigger.order_id || peer.algo_id == trigger.algo_id {
+                return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
+            }
+        }
+        let body = serde_json::to_string(trigger)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_ENCODING"))?;
+        tx.execute(
+            "INSERT INTO operation_receipts
+             (installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
+             VALUES(?1,?2,?3,'CASH_SPOT_STOP_TRIGGER',?4,?5,?6)",
+            params![scope.0, scope.1, key, claim.original_plan_hash, body, now],
+        )?;
+        Ok(trigger.clone())
+    }
+
     /// Accept only a receipt matching the committed stop, not the original
     /// gross buy size. A later receipt cannot replace the exchange identity.
     pub(super) fn verify_cash_stop_receipt_sql(
@@ -787,6 +859,9 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let claim = Self::cash_spot_stop_claim_sql(db, scope, &p.intent_id)?
             .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
+        if Self::operation_sql(db, Some(scope), &format!("cash-stop-trigger:{}", p.intent_id))?.is_some() {
+            return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"));
+        }
         let owned = Self::verify_cash_owned_inventory_sql(
             db,
             scope,
