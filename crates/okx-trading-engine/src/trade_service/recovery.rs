@@ -135,7 +135,9 @@ fn recovery_cash_balances(
             return Err("STORAGE_RECOVERY_CASH_BALANCE_AMBIGUOUS".into());
         }
         let amount = |value: &Option<String>| {
-            dec(value.as_deref().ok_or("STORAGE_RECOVERY_CASH_BALANCE_MISSING")?)
+            dec(value
+                .as_deref()
+                .ok_or("STORAGE_RECOVERY_CASH_BALANCE_MISSING")?)
         };
         let cash = amount(&row.cash_balance)?;
         let available = amount(&row.available_balance)?;

@@ -95,13 +95,9 @@ impl AccountStore {
     ) -> StoreResult<Vec<(crate::finance::CashSpotStopClaim, ProtectionReceipt)>> {
         let mut protections = Vec::new();
         for receipt in receipts {
-            let intent = Self::find_product_intent_sql(
-                db,
-                Some(scope),
-                "intent_id",
-                &receipt.intent_id,
-            )?
-            .ok_or(StoreError::Invalid("STORAGE_RECOVERY_INTENT_MISSING"))?;
+            let intent =
+                Self::find_product_intent_sql(db, Some(scope), "intent_id", &receipt.intent_id)?
+                    .ok_or(StoreError::Invalid("STORAGE_RECOVERY_INTENT_MISSING"))?;
             match intent {
                 TradeIntentReadback::Contract(_) => continue,
                 TradeIntentReadback::CashSpotSale(_) => {
@@ -116,7 +112,9 @@ impl AccountStore {
                         || claim.original_plan_hash != intent.plan_hash
                         || claim.input.owned_base <= Decimal::ZERO
                     {
-                        return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_OWNERSHIP_CONFLICT"));
+                        return Err(StoreError::Invalid(
+                            "STORAGE_RECOVERY_CASH_OWNERSHIP_CONFLICT",
+                        ));
                     }
                     Self::verify_cash_stop_receipt_sql(db, scope, &protection)?;
                     protections.push((claim, protection));
@@ -138,7 +136,9 @@ impl AccountStore {
                         && claim.instrument_id == instrument
                 })
             {
-                return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_LOT_UNATTRIBUTED"));
+                return Err(StoreError::Invalid(
+                    "STORAGE_RECOVERY_CASH_LOT_UNATTRIBUTED",
+                ));
             }
         }
         Ok(protections)

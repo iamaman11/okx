@@ -1773,13 +1773,59 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .unwrap()
                 .is_none()
         );
+        let buy_receipt = AccountStore::reservation_receipt_sql(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            CentralReceiptView::Retained,
+        )
+        .unwrap()
+        .unwrap();
+        let recover_cash = || {
+            AccountStore::recovery_cash_protections_sql(
+                &tx,
+                scope,
+                std::slice::from_ref(&buy_receipt),
+            )
+        };
+        assert!(matches!(
+            recover_cash(),
+            Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_STOP_MISSING"))
+        ));
         verify_stop(&protection).unwrap();
         verify_stop(&protection).unwrap();
+        let restored = recover_cash().unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].0, claim);
+        assert_eq!(restored[0].1.algo_id, protection.algo_id);
+        assert!(matches!(
+            AccountStore::recovery_cash_protections_sql(&tx, scope, &[]),
+            Err(StoreError::Invalid(
+                "STORAGE_RECOVERY_CASH_LOT_UNATTRIBUTED"
+            ))
+        ));
+        tx.execute_batch("SAVEPOINT recovery_lot_changed").unwrap();
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='0.05' WHERE intent_id='cash-intent'",
+            [],
+        )
+        .unwrap();
+        assert!(recover_cash().is_err());
+        tx.execute_batch("ROLLBACK TO recovery_lot_changed; RELEASE recovery_lot_changed")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&recover_cash().unwrap()).unwrap(),
+            serde_json::to_vec(&restored).unwrap()
+        );
         bad = protection.clone();
         bad.algo_id = "456".into();
         assert!(verify_stop(&bad).is_err());
         protection.verified_at = 53;
         verify_stop(&protection).unwrap();
+        assert_ne!(
+            serde_json::to_vec(&recover_cash().unwrap()).unwrap(),
+            serde_json::to_vec(&restored).unwrap()
+        );
         assert_eq!(
             AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
                 .unwrap()
@@ -1984,6 +2030,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             bind_group(&[other_child.clone(), trigger.clone()]).unwrap(),
             children
         );
+        assert!(recover_cash().is_err());
         foreign = trigger.clone();
         foreign.source_digest = "c".repeat(64);
         assert_eq!(
