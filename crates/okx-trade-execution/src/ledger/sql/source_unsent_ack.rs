@@ -88,7 +88,9 @@ impl AccountStore {
         let local_key = format!("local:{id}");
         let receipt = Self::reservation_receipt_sql(tx, scope, id, CentralReceiptView::Retained)?
             .ok_or(StoreError::Invalid("LOCAL_UNSENT_RECEIPT_MISSING"))?;
-        if increase || state != IntentState::Rejected || exchange_id.is_some()
+        if increase
+            || state != IntentState::Rejected
+            || exchange_id.is_some()
             || proof.reservation_key != local_key
             || proof.intent_id != id
             || proof.account_key != account
