@@ -305,7 +305,13 @@ impl TradeService {
         }
         let mut trace = PreviewTrace::new();
         let observed = self
-            .observe_cash_spot(resource, plan.purchase.instrument_id(), false, until, &mut trace)
+            .observe_cash_spot(
+                resource,
+                plan.purchase.instrument_id(),
+                false,
+                until,
+                &mut trace,
+            )
             .await?;
         if resource.private_ws.status().await.connection_generation != generation
             || !resource.source_identity_ready().await
@@ -475,7 +481,11 @@ impl TradeService {
         }
         SourceAges::check(&observed.sources, now())?;
         let input = CashSpotSellInput {
-            requested_base_debit: if requested == Decimal::ZERO { owned } else { requested },
+            requested_base_debit: if requested == Decimal::ZERO {
+                owned
+            } else {
+                requested
+            },
             owned_base: owned,
             available_base: observed.available_quote,
             peer_base_debit: Decimal::ZERO,
@@ -710,7 +720,12 @@ pub(super) fn verify_cash_order(
 ) -> Result<(IntentState, Decimal), String> {
     let plan = &intent.plan.purchase;
     verify_cash_order_terms(
-        intent, order, "buy", plan.estimate().gross_base, plan.limit_price(), plan.order_type(),
+        intent,
+        order,
+        "buy",
+        plan.estimate().gross_base,
+        plan.limit_price(),
+        plan.order_type(),
     )
 }
 
@@ -719,7 +734,12 @@ pub(super) fn verify_cash_sale_order(
     order: &okx_api::TradeOrderDetails,
 ) -> Result<(IntentState, Decimal), String> {
     verify_cash_order_terms(
-        intent, order, "sell", intent.plan.quote.order_base, intent.plan.limit_price, intent.plan.order_type,
+        intent,
+        order,
+        "sell",
+        intent.plan.quote.order_base,
+        intent.plan.limit_price,
+        intent.plan.order_type,
     )
 }
 
@@ -764,7 +784,8 @@ fn verify_cash_order_terms<P>(
     };
     if filled > Decimal::ZERO {
         let price = dec(&order.average_fill_price)?;
-        if price <= Decimal::ZERO || (side == "buy" && price > limit)
+        if price <= Decimal::ZERO
+            || (side == "buy" && price > limit)
             || (side == "sell" && price < limit)
         {
             return Err("SPOT_ORDER_READBACK_FILL_INVALID".into());

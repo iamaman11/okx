@@ -11,16 +11,18 @@ impl TradeService {
         expires: u64,
         governance: Option<&CentralGovernanceSnapshot>,
     ) -> Result<TradeOutcome, String> {
-        use okx_trade_execution::{CashSpotSaleIntentPlan, finance::cash_spot_sell_quantity};
         use super::super::cash_spot::cash_sale_venue_terms;
+        use okx_trade_execution::{CashSpotSaleIntentPlan, finance::cash_spot_sell_quantity};
         self.verify_runtime_finance_route(r)?;
-        if r.configuration.account_key.environment
-            != okx_ipc_contracts::accounts::Environment::Real
+        if r.configuration.account_key.environment != okx_ipc_contracts::accounts::Environment::Real
         {
             return Err("SPOT_MANUAL_REAL_CLOSE_REQUIRED".into());
         }
         let until = Instant::now() + Duration::from_millis(expires);
-        let capacity = r.mutation_capacity.try_acquire().map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+        let capacity = r
+            .mutation_capacity
+            .try_acquire()
+            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
         let (state, _) = self.authority(r, governance).await?;
         let generation = r.private_ws.status().await.connection_generation;
         let (input, sources, limit_price, tick_size) = self
@@ -53,7 +55,9 @@ impl TradeService {
             instrument_id: original.instrument_id.clone(),
             plan,
         };
-        intent.plan_hash = intent.cash_sale_plan_hash(owner.installation_id(), account).map_err(err)?;
+        intent.plan_hash = intent
+            .cash_sale_plan_hash(owner.installation_id(), account)
+            .map_err(err)?;
         let decision = Decision {
             decision_id: format!("decision_{client_id}"),
             instance_id: None,
@@ -76,23 +80,58 @@ impl TradeService {
             .map_err(err)?;
         let requested = prepared.plan.input.requested_base_debit;
         let result = async {
-            let (current, sources, _, tick) = self.observe_cash_sale(r, original, requested, until).await?;
-            if tick != prepared.plan.tick_size || r.private_ws.status().await.connection_generation != generation {
+            let (current, sources, _, tick) = self
+                .observe_cash_sale(r, original, requested, until)
+                .await?;
+            if tick != prepared.plan.tick_size
+                || r.private_ws.status().await.connection_generation != generation
+            {
                 return Err("SPOT_SALE_SOURCE_CHANGED".into());
             }
-            owner.reserve_cash_spot_sale(until, account.to_owned(), id.clone(), current, sources).await.map_err(err)?;
-            let (current, sources, limit, tick) = self.observe_cash_sale(r, original, requested, until).await?;
-            if tick != prepared.plan.tick_size || limit > prepared.plan.limit_price || r.private_ws.status().await.connection_generation != generation {
+            owner
+                .reserve_cash_spot_sale(until, account.to_owned(), id.clone(), current, sources)
+                .await
+                .map_err(err)?;
+            let (current, sources, limit, tick) = self
+                .observe_cash_sale(r, original, requested, until)
+                .await?;
+            if tick != prepared.plan.tick_size
+                || limit > prepared.plan.limit_price
+                || r.private_ws.status().await.connection_generation != generation
+            {
                 return Err("SPOT_SALE_SOURCE_CHANGED".into());
             }
             let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
-            let timing = clock.mutation_timing(until.saturating_duration_since(Instant::now()).as_millis().min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64).map_err(err)?;
-            let claim = owner.claim_cash_spot_sale_send(until, account.to_owned(), id.clone(), prepared.plan_hash.clone(), prepared.policy_revision, current, sources).await.map_err(err)?.ok_or("SPOT_SALE_CLAIM_UNPROVEN")?;
-            if r.private_ws.status().await.connection_generation != generation || !r.source_identity_ready().await {
+            let timing = clock
+                .mutation_timing(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+                )
+                .map_err(err)?;
+            let claim = owner
+                .claim_cash_spot_sale_send(
+                    until,
+                    account.to_owned(),
+                    id.clone(),
+                    prepared.plan_hash.clone(),
+                    prepared.policy_revision,
+                    current,
+                    sources,
+                )
+                .await
+                .map_err(err)?
+                .ok_or("SPOT_SALE_CLAIM_UNPROVEN")?;
+            if r.private_ws.status().await.connection_generation != generation
+                || !r.source_identity_ready().await
+            {
                 return Err("SPOT_SALE_POST_SOURCE_CHANGED".into());
             }
-            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim).await
-        }.await;
+            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
+                .await
+        }
+        .await;
         match result {
             Ok(response) => {
                 drop(capacity);

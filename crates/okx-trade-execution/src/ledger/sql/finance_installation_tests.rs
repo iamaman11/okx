@@ -1640,10 +1640,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             56,
         )
         .unwrap();
-        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &sale_page)
-            .unwrap();
-        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_capture.cursor)
-            .unwrap();
+        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &sale_page).unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_capture.cursor).unwrap();
         let mut sale_bill = bill_page.clone();
         sale_bill.cursor.watermark = 60;
         sale_bill.rows[0].bill_id = "cash-sale-bill".into();

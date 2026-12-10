@@ -316,7 +316,10 @@ impl StatusOutcome {
             Self::CashSpot(report) if report.data.financial_complete => {
                 Err(RejectionOrigin::Local.strategy_failure())
             }
-            Self::CashSpot(_) | Self::CashSpotSale(_) | Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
+            Self::CashSpot(_)
+            | Self::CashSpotSale(_)
+            | Self::Prepared(_)
+            | Self::ProtectionBlocked(_) => Err(pending()),
             Self::Reconciled(report) => {
                 if report.data.intent.state == IntentState::Unknown {
                     return Err(StrategyTurnFailure::new(
@@ -824,12 +827,19 @@ impl TradeService {
     ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
         let id = intent.intent_id.clone();
         let reload = || async {
-            match r.execution.store.lookup_product_intent(
-                deadline(),
-                crate::execution_store::IntentLookup::new(
-                    okx_trade_execution::TradeIntentLookup::IntentId(id.clone()),
-                ).map_err(err)?,
-            ).await.map_err(err)? {
+            match r
+                .execution
+                .store
+                .lookup_product_intent(
+                    deadline(),
+                    crate::execution_store::IntentLookup::new(
+                        okx_trade_execution::TradeIntentLookup::IntentId(id.clone()),
+                    )
+                    .map_err(err)?,
+                )
+                .await
+                .map_err(err)?
+            {
                 Some(okx_trade_execution::TradeIntentReadback::CashSpotSale(saved)) => Ok(saved),
                 _ => Err("SPOT_SALE_INTENT_MISSING".to_owned()),
             }
@@ -837,7 +847,11 @@ impl TradeService {
         if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
             && now() >= intent.deadline
         {
-            r.execution.store.reject_unsent(deadline(), id.clone(), "COMMAND_EXPIRED".into()).await.map_err(err)?;
+            r.execution
+                .store
+                .reject_unsent(deadline(), id.clone(), "COMMAND_EXPIRED".into())
+                .await
+                .map_err(err)?;
             intent = reload().await?;
         }
         let (owner, account) = r.execution.store.scope();
@@ -847,10 +861,22 @@ impl TradeService {
         let mut released = false;
         let mut owned = None;
         if intent.state == IntentState::Rejected {
-            if r.execution.store.unsent_before_reserve(deadline(), id.clone()).await.map_err(err)? {
+            if r.execution
+                .store
+                .unsent_before_reserve(deadline(), id.clone())
+                .await
+                .map_err(err)?
+            {
                 complete = true;
                 reason = "SPOT_SALE_NO_SEND".into();
-            } else if r.execution.store.unsent_release_receipt(deadline(), id.clone()).await.map_err(err)?.is_some() {
+            } else if r
+                .execution
+                .store
+                .unsent_release_receipt(deadline(), id.clone())
+                .await
+                .map_err(err)?
+                .is_some()
+            {
                 match self.release_unsent(r, &*intent).await {
                     Ok(unsent_release::UnsentReleaseOutcome::LocalAcknowledged) => {
                         complete = true;
@@ -865,15 +891,32 @@ impl TradeService {
             }
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
             let observed = async {
-                let read = r.execution.trade.order_by_client_id_until(
-                    &intent.instrument_id, &intent.client_order_id, deadline(),
-                ).await.map_err(err)?;
-                let (state, filled) = super::super::cash_spot::verify_cash_sale_order(&intent, &read)?;
-                r.execution.store.record_order_readback(
-                    deadline(), id.clone(), read.order_id.clone(), state, filled,
-                ).await.map_err(err)?;
+                let read = r
+                    .execution
+                    .trade
+                    .order_by_client_id_until(
+                        &intent.instrument_id,
+                        &intent.client_order_id,
+                        deadline(),
+                    )
+                    .await
+                    .map_err(err)?;
+                let (state, filled) =
+                    super::super::cash_spot::verify_cash_sale_order(&intent, &read)?;
+                r.execution
+                    .store
+                    .record_order_readback(
+                        deadline(),
+                        id.clone(),
+                        read.order_id.clone(),
+                        state,
+                        filled,
+                    )
+                    .await
+                    .map_err(err)?;
                 Ok::<_, String>((read, state, filled))
-            }.await;
+            }
+            .await;
             match observed {
                 Err(cause) => reason = cause,
                 Ok((read, state, filled)) => {
@@ -881,27 +924,53 @@ impl TradeService {
                     order = Some(read);
                     let reconcile = async {
                         crate::source_capture::capture_account_sources(
-                            &r.observer, &r.private_ws, &r.execution,
-                        ).await.map_err(err)?;
+                            &r.observer,
+                            &r.private_ws,
+                            &r.execution,
+                        )
+                        .await
+                        .map_err(err)?;
                         if state.terminal() {
                             let read = order.as_ref().ok_or("SPOT_SALE_ORDER_MISSING")?;
                             let at = terminal_order_update_time(Some(read))?
                                 .ok_or("TERMINAL_ORDER_UPDATE_TIME_INVALID")?;
-                            owner.acknowledge_local_terminal_close(
-                                deadline(), account.to_owned(), id.clone(), read.order_id.clone(), filled, at,
-                            ).await.map_err(err)?;
+                            owner
+                                .acknowledge_local_terminal_close(
+                                    deadline(),
+                                    account.to_owned(),
+                                    id.clone(),
+                                    read.order_id.clone(),
+                                    filled,
+                                    at,
+                                )
+                                .await
+                                .map_err(err)?;
                         }
-                        let lots = r.execution.store.active_lots(deadline(), intent.instrument_id.clone()).await.map_err(err)?;
+                        let lots = r
+                            .execution
+                            .store
+                            .active_lots(deadline(), intent.instrument_id.clone())
+                            .await
+                            .map_err(err)?;
                         okx_trade_execution::finance::cash_spot_owned_base(
-                            &intent.instrument_id, &intent.plan.original_intent_id, &lots,
-                        ).map_err(err)
-                    }.await;
+                            &intent.instrument_id,
+                            &intent.plan.original_intent_id,
+                            &lots,
+                        )
+                        .map_err(err)
+                    }
+                    .await;
                     match reconcile {
                         Ok(quantity) => {
                             owned = Some(exact(quantity));
                             complete = state.terminal();
                             released = complete;
-                            reason = if complete { "SPOT_SALE_TERMINAL_VERIFIED" } else { "SPOT_SALE_OPEN" }.into();
+                            reason = if complete {
+                                "SPOT_SALE_TERMINAL_VERIFIED"
+                            } else {
+                                "SPOT_SALE_OPEN"
+                            }
+                            .into();
                         }
                         Err(cause) => reason = cause,
                     }
