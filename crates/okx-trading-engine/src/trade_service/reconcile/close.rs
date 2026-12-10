@@ -93,12 +93,20 @@ impl TradeService {
             }
             self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim).await
         }.await;
-        drop(capacity);
         match result {
-            Ok(response) => self.finish_execute_outcome(r, &id, &prepared.client_order_id, response, None).await,
+            Ok(response) => {
+                drop(capacity);
+                self.finish_execute_outcome(r, &id, &prepared.client_order_id, response, None)
+                    .await
+            }
             Err(reason) => {
                 // The original owner proves no-send or retains a possibly posted intent.
-                let _ = r.execution.store.reject_unsent(deadline(), id.clone(), reason).await;
+                let _ = r
+                    .execution
+                    .store
+                    .reject_unsent(deadline(), id.clone(), reason)
+                    .await;
+                drop(capacity);
                 self.status_intent(r, &id, None).await
             }
         }

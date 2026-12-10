@@ -908,10 +908,19 @@ impl TradeService {
                 }
             }
         }
+        let execution_quality = if order.is_some() {
+            "verified"
+        } else if complete {
+            "not_started"
+        } else {
+            "not_evaluated"
+        };
         let recovery = if complete {
             RecoveryOutcome::Settled
         } else {
-            RecoveryOutcome::Pending { reason_code: Some(reason.clone()) }
+            RecoveryOutcome::Pending {
+                reason_code: Some(reason.clone()),
+            }
         };
         Ok((
             TradeOutcome::Status(StatusOutcome::CashSpotSale(Box::new(status_readback(
@@ -924,7 +933,7 @@ impl TradeService {
                     local_reserve_released: released,
                 },
                 StatusQuality {
-                    execution: if complete { "verified" } else { "not_evaluated" },
+                    execution: execution_quality,
                     financial: if complete { "verified" } else { "pending" },
                     entry_settlement: "not_applicable",
                     protection: "not_evaluated",
