@@ -275,13 +275,8 @@ impl AccountStore {
             // An empty bill address in a signed fill does not prevent later
             // settlement. The independent, uniquely matching account bill
             // supplies the address; a supplied address must still match.
-            let (bill, bill_at) = Self::cash_sale_fee_bill_sql(
-                db,
-                scope,
-                &fill,
-                &source_bill,
-                bill_through,
-            )?;
+            let (bill, bill_at) =
+                Self::cash_sale_fee_bill_sql(db, scope, &fill, &source_bill, bill_through)?;
             if !bills.insert(bill.clone()) {
                 return Err(invalid());
             }
