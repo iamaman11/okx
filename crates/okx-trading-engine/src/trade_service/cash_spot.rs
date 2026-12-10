@@ -999,7 +999,10 @@ impl TradeService {
         {
             return Err("SPOT_STOP_CANCEL_SOURCE_CHANGED".into());
         }
-        match self.settle_cash_stop_readback(resource, readback, until).await {
+        match self
+            .settle_cash_stop_readback(resource, readback, until)
+            .await
+        {
             CashSpotProtectionReadback::TerminalWithoutChild { .. } => Ok(false),
             CashSpotProtectionReadback::TriggeredSaleSettled { settlement, .. } => {
                 Ok(settlement.remaining_base == Decimal::ZERO)
