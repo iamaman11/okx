@@ -147,12 +147,7 @@ struct SpotMarketSnapshot {
     ticker: TickerState,
 }
 
-fn spot_reference(
-    raw: &[u8],
-    instrument: &str,
-    base: &str,
-    quote: &str,
-) -> Result<(), String> {
+fn spot_reference(raw: &[u8], instrument: &str, base: &str, quote: &str) -> Result<(), String> {
     const REASON: &str = "SPOT_MARKET_REFERENCE_INVALID";
     let reference: VenueRow = one(raw, REASON)?;
     if reference.inst_id != instrument
@@ -169,12 +164,18 @@ fn spot_reference(
 fn spot_ticker(raw: &[u8], instrument: &str, now: u64) -> Result<TickerState, String> {
     const REASON: &str = "SPOT_MARKET_TICKER_INVALID";
     let ticker: VenueRow = one(raw, REASON)?;
-    if ticker.inst_id != instrument {
+    if ticker.inst_id != instrument || ticker.inst_type != "SPOT" {
         return Err(REASON.into());
     }
     let state = ticker_state(&ticker, now).map_err(|_| REASON)?;
-    let bid = state.best_bid.parse::<rust_decimal::Decimal>().map_err(|_| REASON)?;
-    let ask = state.best_ask.parse::<rust_decimal::Decimal>().map_err(|_| REASON)?;
+    let bid = state
+        .best_bid
+        .parse::<rust_decimal::Decimal>()
+        .map_err(|_| REASON)?;
+    let ask = state
+        .best_ask
+        .parse::<rust_decimal::Decimal>()
+        .map_err(|_| REASON)?;
     if bid > ask {
         return Err(REASON.into());
     }
@@ -456,7 +457,7 @@ mod tests {
             spot_reference(reference, "BTC-USDT", "ETH", "USDT").unwrap_err(),
             "SPOT_MARKET_REFERENCE_INVALID"
         );
-        let ticker = br#"{"code":"0","msg":"","data":[{"instId":"BTC-USDT","last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2","ts":"999999"}]}"#;
+        let ticker = br#"{"code":"0","msg":"","data":[{"instId":"BTC-USDT","instType":"SPOT","last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2","ts":"999999"}]}"#;
         assert!(spot_ticker(ticker, "BTC-USDT", 1_000_000).is_ok());
         assert_eq!(
             spot_ticker(ticker, "ETH-USDT", 1_000_000).unwrap_err(),

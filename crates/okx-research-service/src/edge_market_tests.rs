@@ -45,7 +45,12 @@ impl PublicGet for Venue {
                         json!({"ts":ts,"seqId":17,"asks":[["101","2","0","1"]],"bids":[["99","2","0","1"]]}),
                     ]
                 }
-                "/api/v5/market/ticker" if matches!(inst, "BTC-USDT" | "BTC-USDT-SWAP" | "BTC-USDC-SWAP") => {
+                "/api/v5/market/ticker" if inst == "BTC-USDT" => {
+                    vec![
+                        json!({"instId":inst,"instType":"SPOT","ts":ts,"last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2"}),
+                    ]
+                }
+                "/api/v5/market/ticker" if matches!(inst, "BTC-USDT-SWAP" | "BTC-USDC-SWAP") => {
                     vec![
                         json!({"instId":inst,"ts":ts,"last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2"}),
                     ]
