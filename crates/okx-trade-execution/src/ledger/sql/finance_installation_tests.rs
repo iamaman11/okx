@@ -1777,7 +1777,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             &tx,
             Some(scope),
             "cash-intent",
-            CentralReceiptView::Retained,
+            crate::CentralReceiptView::Retained,
         )
         .unwrap()
         .unwrap();
