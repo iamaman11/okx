@@ -249,24 +249,38 @@ impl CashStopOrderRequest {
         Ok(updated)
     }
 
-    /// The native single conditional sell can spawn one regular order.
-    /// Multiple children are not a proven single sale. No execution is
-    /// inferred from "effective" or actualSz.
+    /// A single conditional sell can be reconciled through its exact child,
+    /// even if the native algo reports a partial failure. The caller must
+    /// independently establish terminal algo inventory and child execution.
+    /// Multiple children are not a proven single sale.
     pub fn triggered_order_id<'a>(
         &self,
         source: &'a TradeAlgoOrderDetails,
     ) -> Result<&'a str, OkxError> {
         self.verify_terms(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_TRIGGER_SOURCE_UNVERIFIED".into());
-        if source.state != "effective"
-            || !matches!(source.failure_code.as_str(), "" | "0")
-            || source.child_order_ids.len() != 1
-            || source
-                .trigger_time_ms
-                .parse::<i64>()
-                .ok()
-                .is_none_or(|t| t <= 0)
-        {
+        let trigger = source
+            .trigger_time_ms
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
+        let valid_state = match source.state.as_str() {
+            "effective" => matches!(source.failure_code.as_str(), "" | "0"),
+            "partially_failed" => {
+                source.failure_code.parse::<u32>().is_ok_and(|code| code > 0)
+                    && source
+                        .update_time_ms
+                        .parse::<i64>()
+                        .is_ok_and(|updated| updated >= trigger)
+            }
+            _ => false,
+        };
+        if !valid_state || trigger <= 0 {
+            return Err(invalid());
+        }
+        if source.child_order_ids.len() > 1 {
+            return Err(OkxError::Response("SPOT_STOP_MULTIPLE_CHILDREN_UNRESOLVED".into()));
+        }
+        if source.child_order_ids.len() != 1 {
             return Err(invalid());
         }
         let id = &source.child_order_ids[0];
@@ -386,6 +400,44 @@ mod tests {
             assert!(
                 request
                     .triggered_order_id(&serde_json::from_value(bad).unwrap())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cash_stop_partial_failure_requires_exact_single_child_and_terminal_time() {
+        let request =
+            CashStopOrderRequest::new("BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100))
+                .unwrap();
+        let algo = json!({
+            "instId":"BTC-USDT","algoId":"123","algoClOrdId":"cashstop001",
+            "state":"partially_failed","tdMode":"cash","side":"sell","ordType":"conditional",
+            "sz":"1","slTriggerPx":"100","slTriggerPxType":"last","slOrdPx":"-1",
+            "ordId":"456","ordIdList":["456"],"triggerTime":"50","uTime":"52","failCode":"51008"
+        });
+        let child = json!({
+            "instId":"BTC-USDT","ordId":"456","algoId":"123","algoClOrdId":"cashstop001",
+            "side":"sell","tdMode":"cash","ordType":"market","sz":"0.4","accFillSz":"0.2",
+            "state":"canceled","cTime":"50","uTime":"51"
+        });
+        let source = serde_json::from_value(algo.clone()).unwrap();
+        let order = serde_json::from_value(child).unwrap();
+        request.verify_triggered_order(&source, &order).unwrap();
+        assert!(request.verify_no_child_terminal(&source).is_err());
+        for (field, value) in [
+            ("failCode", json!("0")),
+            ("uTime", json!("49")),
+            ("uTime", json!("")),
+            ("ordIdList", json!(["456", "457"])),
+            ("subAlgoIdList", json!(["789"])),
+            ("ordId", json!("457")),
+        ] {
+            let mut bad = algo.clone();
+            bad[field] = value;
+            assert!(
+                request
+                    .verify_triggered_order(&serde_json::from_value(bad).unwrap(), &order)
                     .is_err()
             );
         }

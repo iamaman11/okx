@@ -772,6 +772,45 @@ pub(super) enum CashSpotProtectionReadback {
     },
 }
 
+/// A complete authenticated account census must prove the exact algo is
+/// absent. Both terminal-without-child and terminal-child paths use it.
+async fn verified_cash_stop_absence(
+    resource: &AccountResources,
+    algo_id: &str,
+    client_id: &str,
+    floor: i64,
+    generation: u64,
+    until: Instant,
+) -> Result<okx_api::PendingAccountAlgoRiskInventory, String> {
+    if generation == 0 || !resource.source_identity_ready().await {
+        return Err("SPOT_STOP_ACCOUNT_SOURCE_UNVERIFIED".into());
+    }
+    let inventory = resource
+        .observer
+        .pending_account_algo_risk_until(until)
+        .await
+        .map_err(err)?;
+    if !inventory.complete_within_bound
+        || inventory.rows != inventory.samples.len()
+        || inventory.samples.iter().any(|row| {
+            row.algo_order_id == algo_id || row.client_order_id == client_id
+        })
+    {
+        return Err("SPOT_STOP_TERMINAL_INVENTORY_UNPROVEN".into());
+    }
+    let at = i64::try_from(inventory.received_at_ms)
+        .map_err(|_| "SPOT_STOP_TERMINAL_INVENTORY_TIME")?;
+    if at < floor
+        || resource.private_ws.status().await.connection_generation != generation
+        || !resource.source_identity_ready().await
+        || Instant::now() >= until
+        || !crate::config::evidence_fresh(at, now(), crate::config::ACCOUNT_MAX_AGE_MS)
+    {
+        return Err("SPOT_STOP_TERMINAL_SOURCE_CHANGED".into());
+    }
+    Ok(inventory)
+}
+
 impl TradeService {
     /// Every protection attempt uses the same account capacity, fresh
     /// observations, durable claim and signed TradeApi as the manual sale.
@@ -1061,6 +1100,19 @@ impl TradeService {
                     .parse()
                     .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
             };
+            // A terminal ordinary child is not sufficient if its algo
+            // parent is still pending. Recheck after capture, before any
+            // immutable terminal proof can authorize a successor or sale.
+            let generation = resource.private_ws.status().await.connection_generation;
+            verified_cash_stop_absence(
+                resource,
+                &binding.algo_id,
+                &binding.stop_client_id,
+                terminal.venue_updated_at_ms,
+                generation,
+                until,
+            )
+            .await?;
             let (owner, account) = resource.execution.store.scope();
             owner
                 .settle_cash_stop(until, account.to_owned(), terminal)
@@ -1160,7 +1212,7 @@ impl TradeService {
             .await
             .map_err(|_| "SPOT_STOP_READBACK_DEADLINE")?
             .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
-            if source.state == "effective" {
+            if matches!(source.state.as_str(), "effective" | "partially_failed") {
                 let child = request.triggered_order_id(&source).map_err(err)?;
                 let order = resource
                     .execution
@@ -1171,6 +1223,28 @@ impl TradeService {
                 request
                     .verify_triggered_order(&source, &order)
                     .map_err(err)?;
+                // A partially failed parent must have independently left
+                // the pending inventory before its sole child can be bound.
+                // This does not claim that the ordinary order has settled.
+                let partial_failure_inventory = if source.state == "partially_failed" {
+                    let updated = source
+                        .update_time_ms
+                        .parse()
+                        .map_err(|_| "SPOT_STOP_PARENT_TIME_INVALID")?;
+                    Some(
+                        verified_cash_stop_absence(
+                            resource,
+                            &source.algo_order_id,
+                            &claim.client_order_id,
+                            updated,
+                            generation,
+                            until,
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                };
                 if resource.private_ws.status().await.connection_generation != generation
                     || !resource.source_identity_ready().await
                     || Instant::now() >= until
@@ -1194,7 +1268,7 @@ impl TradeService {
                         .creation_time_ms
                         .parse()
                         .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
-                    source_digest: super::digest(&(&source, &order))?,
+                    source_digest: super::digest(&(&source, &order, &partial_failure_inventory))?,
                 };
                 let binding = owner
                     .bind_cash_spot_stop_trigger(until, account.to_owned(), trigger)
@@ -1208,35 +1282,17 @@ impl TradeService {
             }
             if matches!(source.state.as_str(), "canceled" | "order_failed") {
                 let venue_at = request.verify_no_child_terminal(&source).map_err(err)?;
-                let inventory = resource
-                    .observer
-                    .pending_account_algo_risk_until(until)
-                    .await
-                    .map_err(err)?;
-                // A truncated sample must never prove absence of our algo.
-                if !inventory.complete_within_bound
-                    || inventory.rows != inventory.samples.len()
-                    || inventory.samples.iter().any(|row| {
-                        row.algo_order_id == source.algo_order_id
-                            || row.client_order_id == claim.client_order_id
-                    })
-                {
-                    return Err("SPOT_STOP_NO_CHILD_INVENTORY_UNPROVEN".into());
-                }
+                let inventory = verified_cash_stop_absence(
+                    resource,
+                    &source.algo_order_id,
+                    &claim.client_order_id,
+                    venue_at,
+                    generation,
+                    until,
+                )
+                .await?;
                 let inventory_at = i64::try_from(inventory.received_at_ms)
-                    .map_err(|_| "SPOT_STOP_NO_CHILD_INVENTORY_TIME")?;
-                if inventory_at < venue_at
-                    || resource.private_ws.status().await.connection_generation != generation
-                    || !resource.source_identity_ready().await
-                    || Instant::now() >= until
-                    || !crate::config::evidence_fresh(
-                        inventory_at,
-                        now(),
-                        crate::config::ACCOUNT_MAX_AGE_MS,
-                    )
-                {
-                    return Err("SPOT_STOP_NO_CHILD_SOURCE_CHANGED".into());
-                }
+                    .map_err(|_| "SPOT_STOP_TERMINAL_INVENTORY_TIME")?;
                 let proof = okx_trade_execution::finance::CashSpotStopNoChild {
                     original_intent_id: claim.original_intent_id,
                     original_plan_hash: claim.original_plan_hash,
