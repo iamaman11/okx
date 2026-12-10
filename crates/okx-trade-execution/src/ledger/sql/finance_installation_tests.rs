@@ -1959,6 +1959,49 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(
             AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 62).unwrap()
         );
+        // Preserve the old execution when protection is rearmed for the residual.
+        tx.execute_batch("SAVEPOINT partial_stop_rearm").unwrap();
+        let residual = crate::finance::CashSpotSellInput {
+            requested_base_debit: settlement.remaining_base,
+            owned_base: settlement.remaining_base,
+            available_base: settlement.remaining_base,
+            ..input.clone()
+        };
+        let rearm_residual = |current: &crate::finance::CashSpotSellInput| {
+            AccountStore::claim_cash_spot_stop_sql(
+                &tx,
+                scope,
+                "cash-intent",
+                2,
+                current,
+                &stop_limits,
+                &observed(62),
+                62,
+            )
+        };
+        assert!(rearm_residual(&input).is_err());
+        let next = rearm_residual(&residual).unwrap().unwrap();
+        assert_eq!(next.input.owned_base, settlement.remaining_base);
+        assert!(next.quote.order_base < claim.quote.order_base);
+        assert_ne!(next.client_order_id, claim.client_order_id);
+        assert_eq!(settle().unwrap(), settlement);
+        assert_eq!(
+            AccountStore::cash_stop_source_owner_sql(
+                &tx,
+                scope,
+                &trigger.instrument_id,
+                &trigger.order_client_id,
+                &trigger.order_id,
+                terminal_stop.venue_updated_at_ms,
+            )
+            .unwrap(),
+            Some((trigger.clone(), claim.clone()))
+        );
+        assert!(
+            !AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 63).unwrap()
+        );
+        tx.execute_batch("ROLLBACK TO partial_stop_rearm; RELEASE partial_stop_rearm")
+            .unwrap();
         let entry = AccountStore::final_entry_settlement_receipt_sql(
             &tx,
             scope.0,
