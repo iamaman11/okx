@@ -929,6 +929,167 @@ mod tests {
         assert!(recovery_history_cash_child(&binding, &bad).is_err());
     }
 
+    fn recorded_cash_protection(
+        original: &str,
+        client: &str,
+        algo: &str,
+    ) -> CashRecoveryProtection {
+        use okx_trade_execution::finance::{
+            CashSpotSellInput, CashSpotStopClaim, CashSpotStopLimits, cash_spot_sell_quantity,
+        };
+        let owned = Decimal::new(1, 1);
+        let at = now();
+        let input = CashSpotSellInput {
+            requested_base_debit: owned,
+            owned_base: owned,
+            available_base: owned,
+            peer_base_debit: Decimal::ZERO,
+            lot_size: Decimal::new(1, 2),
+            min_base: Decimal::new(1, 2),
+            max_base: Decimal::ONE,
+            fee_rate: Decimal::ZERO,
+            fee_in_base: true,
+        };
+        let quote = cash_spot_sell_quantity(&input).unwrap();
+        let claim = CashSpotStopClaim {
+            attempt: 1,
+            original_intent_id: original.into(),
+            original_plan_hash: "a".repeat(64),
+            instrument_id: "BTC-USDT".into(),
+            client_order_id: client.into(),
+            trigger_price: Decimal::from(90),
+            quote,
+            input,
+            limits: CashSpotStopLimits {
+                max_stop_usdt: Decimal::from(100),
+                max_market_usdt: Decimal::from(100),
+                max_market_usd: Decimal::from(100),
+                observed_base_usdt: Decimal::from(100),
+                observed_base_usd: Decimal::from(100),
+                tick_size: Decimal::new(1, 1),
+            },
+            sources: okx_trade_execution::CashSpotPlanSources {
+                reference_generation: "reference".into(),
+                fee_generation: "fee".into(),
+                reference_received_at_ms: at,
+                quote_received_at_ms: at,
+                quote_exchange_at_ms: at,
+                funds_received_at_ms: at,
+                fee_received_at_ms: at,
+                fee_exchange_at_ms: at,
+                observed_at_ms: at,
+            },
+            claimed_at_ms: at,
+        };
+        let receipt = okx_trade_execution::ProtectionReceipt {
+            intent_id: original.into(),
+            algo_id: algo.into(),
+            side: "sell".into(),
+            quantity: claim.quote.order_base,
+            trigger_price: claim.trigger_price,
+            trigger_basis: "last".into(),
+            verified_at: at,
+            source_digest: "b".repeat(64),
+        };
+        (claim, receipt)
+    }
+
+    #[tokio::test]
+    async fn protected_cash_census_reads_exact_live_stop_without_post() {
+        use crate::accounts::recorded_support::{RecordedAccountHttp, RecordedGet};
+        use okx_api::{Credentials, OkxEnvironment, OkxRestClient, RateBudget, Region, TradeApi};
+        let feed = Arc::new(RecordedAccountHttp::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(Region::Global, false),
+            Credentials::new(
+                "fixture-executor-a".into(),
+                "executor-secret".into(),
+                "pass".into(),
+            )
+            .unwrap(),
+            RateBudget::new(),
+            feed.clone(),
+        )
+        .unwrap();
+        let trade = TradeApi::new(client);
+        let check = recorded_cash_protection("buy", "cashstop001", "123");
+        let live = json!({
+            "instId":"BTC-USDT","algoId":"123","algoClOrdId":"cashstop001",
+            "state":"live","sz":"0.1","side":"sell","tdMode":"cash",
+            "ordType":"conditional","slTriggerPx":"90","slTriggerPxType":"last",
+            "slOrdPx":"-1","tgtCcy":"base_ccy","failCode":"0"
+        });
+        let expect = |row: Value| {
+            feed.expect_get(RecordedGet {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/order-algo".into(),
+                required_query: vec![("algoClOrdId".into(), "cashstop001".into())],
+                raw_response: serde_json::to_vec(&json!({
+                    "code":"0","msg":"","data":[row]
+                }))
+                .unwrap(),
+            });
+        };
+        expect(live.clone());
+        let (proof, received) = fresh_recovery_cash_protection(trade.clone(), check.clone())
+            .await
+            .unwrap();
+        assert_eq!(proof.len(), 64);
+        assert!(received >= check.0.claimed_at_ms);
+        for (field, value) in [
+            ("algoId", "124"),
+            ("state", "effective"),
+            ("sz", "0.2"),
+            ("slTriggerPxType", "mark"),
+        ] {
+            let mut wrong = live.clone();
+            wrong[field] = json!(value);
+            expect(wrong);
+            assert!(
+                fresh_recovery_cash_protection(trade.clone(), check.clone())
+                    .await
+                    .is_err(),
+                "must deny {field}={value}"
+            );
+        }
+        assert_eq!(feed.unconsumed_reads(), 0);
+        assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn protected_cash_census_aggregates_same_currency_once() {
+        let protections = [
+            recorded_cash_protection("buy-a", "cashstop001", "123"),
+            recorded_cash_protection("buy-b", "cashstop002", "124"),
+        ];
+        let mut balance: okx_observation::AccountBalanceState = serde_json::from_value(json!({
+            "total_equity_usd":"100",
+            "details":[{
+                "currency":"BTC","equity":"0.2","cash_balance":"0.2",
+                "available_balance":"0.1","frozen_balance":"0.1","liabilities":"0"
+            }]
+        }))
+        .unwrap();
+        let result = recovery_cash_balances(&balance, &protections).unwrap();
+        assert_eq!(
+            result,
+            vec![(
+                "BTC".into(),
+                Decimal::new(2, 1),
+                Decimal::new(1, 1),
+                Decimal::new(1, 1)
+            )]
+        );
+        let original = balance.details[0].clone();
+        balance.details[0].cash_balance = Some("0.1".into());
+        assert!(recovery_cash_balances(&balance, &protections).is_err());
+        balance.details[0] = original.clone();
+        balance.details.push(original);
+        assert!(recovery_cash_balances(&balance, &protections).is_err());
+        balance.details.clear();
+        assert!(recovery_cash_balances(&balance, &protections).is_err());
+    }
+
     #[test]
     fn restored_cash_requires_exact_owned_base_without_debt() {
         let owned = Decimal::new(1, 1);
