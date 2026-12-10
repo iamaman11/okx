@@ -229,7 +229,9 @@ impl TradeService {
                     // POST-HELD retains the original bounded read budget.
                     Some(
                         r.observer
-                            .pending_derivative_risk_algos_until(until.ok_or("POST_DEADLINE_MISSING")?)
+                            .pending_derivative_risk_algos_until(
+                                until.ok_or("POST_DEADLINE_MISSING")?,
+                            )
                             .await
                             .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?,
                     )
@@ -289,9 +291,7 @@ impl TradeService {
                     let fresh_rate = Self::usd_conversion(&snapshot)?.usd_per_usdt;
                     verify_post_held_fx(original_rate, &fresh_rate)?;
                 }
-                if !algo_complete
-                    || snapshot.account_uid_fingerprint != c.uid_fingerprint
-                {
+                if !algo_complete || snapshot.account_uid_fingerprint != c.uid_fingerprint {
                     return Err("COHORT_EVIDENCE_INCOMPLETE".into());
                 }
                 // This is the earliest REST response across every pending
