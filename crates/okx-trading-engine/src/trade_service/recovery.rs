@@ -67,6 +67,85 @@ async fn fresh_recovery_protection(
     }
     Ok((digest(&value)?, received))
 }
+type CashRecoveryProtection = (
+    okx_trade_execution::finance::CashSpotStopClaim,
+    okx_trade_execution::ProtectionReceipt,
+);
+
+async fn fresh_recovery_cash_protection(
+    trade: okx_api::TradeApi,
+    (claim, receipt): &CashRecoveryProtection,
+) -> Result<(String, i64), String> {
+    let request = okx_api::CashStopOrderRequest::new(
+        &claim.instrument_id,
+        &claim.client_order_id,
+        claim.quote.order_base,
+        claim.trigger_price,
+    )
+    .map_err(err)?;
+    let source = trade
+        .algo_order_by_client_id(&claim.client_order_id)
+        .await
+        .map_err(err)?;
+    let received = now();
+    request.verify_live(&source).map_err(err)?;
+    if source.algo_order_id != receipt.algo_id {
+        return Err("STORAGE_RECOVERY_CASH_STOP_IDENTITY_MISMATCH".into());
+    }
+    Ok((digest(&(claim, &source))?, received))
+}
+
+fn verify_recovery_cash_amounts(
+    owned: Decimal,
+    cash: Decimal,
+    available: Decimal,
+    frozen: Decimal,
+    liabilities: Decimal,
+) -> Result<(), String> {
+    if owned <= Decimal::ZERO
+        || cash != owned
+        || available < Decimal::ZERO
+        || frozen < Decimal::ZERO
+        || available.checked_add(frozen) != Some(cash)
+        || liabilities != Decimal::ZERO
+    {
+        return Err("STORAGE_RECOVERY_CASH_BALANCE_UNPROVEN".into());
+    }
+    Ok(())
+}
+
+fn recovery_cash_balances(
+    balance: &okx_observation::AccountBalanceState,
+    protections: &[CashRecoveryProtection],
+) -> Result<Vec<(String, Decimal, Decimal, Decimal)>, String> {
+    let mut owned = std::collections::BTreeMap::<String, Decimal>::new();
+    for (claim, _) in protections {
+        let pair = okx_trade_execution::finance::CashSpotPair::parse(&claim.instrument_id)
+            .ok_or("STORAGE_RECOVERY_CASH_INSTRUMENT_INVALID")?;
+        let total = owned.entry(pair.base.to_owned()).or_default();
+        *total = total
+            .checked_add(claim.input.owned_base)
+            .ok_or("STORAGE_RECOVERY_CASH_QUANTITY_OVERFLOW")?;
+    }
+    let mut result = Vec::new();
+    for (base, total) in owned {
+        let mut rows = balance.details.iter().filter(|row| row.currency == base);
+        let row = rows.next().ok_or("STORAGE_RECOVERY_CASH_BALANCE_MISSING")?;
+        if rows.next().is_some() {
+            return Err("STORAGE_RECOVERY_CASH_BALANCE_AMBIGUOUS".into());
+        }
+        let amount = |value: &Option<String>| {
+            dec(value.as_deref().ok_or("STORAGE_RECOVERY_CASH_BALANCE_MISSING")?)
+        };
+        let cash = amount(&row.cash_balance)?;
+        let available = amount(&row.available_balance)?;
+        let frozen = amount(&row.frozen_balance)?;
+        verify_recovery_cash_amounts(total, cash, available, frozen, amount(&row.liabilities)?)?;
+        result.push((base, cash, available, frozen));
+    }
+    Ok(result)
+}
+
 // History uses the same immutable ordinary-order terms as live SPOT
 // Status. This is observation only, never a new POST or a release grant.
 fn recovery_cash_order(order: &okx_api::HistoricalOrder) -> okx_api::TradeOrderDetails {
@@ -356,13 +435,28 @@ impl TradeService {
         .map_err(err)?;
         let algos = r
             .observer
-            .pending_derivative_risk_algos()
+            .pending_account_algo_risk_until(deadline())
             .await
             .map_err(err)?;
-        if !algos.complete_within_bound || snapshot.account_uid_fingerprint != r.execution.uid() {
+        if !algos.complete_within_bound
+            || algos.rows != algos.samples.len()
+            || snapshot.account_uid_fingerprint != r.execution.uid()
+        {
             return Err("STORAGE_RECOVERY_SOURCE_INCOMPLETE".into());
         }
+        let (owner, account) = r.execution.store.scope();
+        let cash_protections = owner
+            .recovery_cash_protections(deadline(), account.to_owned())
+            .await
+            .map_err(err)?;
+        let cash_balances = recovery_cash_balances(&snapshot.balance, &cash_protections)?;
         let mut managed = std::collections::BTreeSet::new();
+        for check in &cash_protections {
+            fresh_recovery_cash_protection(r.execution.trade.clone(), check).await?;
+            if !managed.insert(check.1.algo_id.clone()) {
+                return Err("STORAGE_RECOVERY_CASH_STOP_IDENTITY_MISMATCH".into());
+            }
+        }
         for position in &snapshot.positions {
             let Some((direction, qty)) = super::reconcile::verified_venue_position_direction(
                 &position.position_side,
@@ -438,7 +532,9 @@ impl TradeService {
                 if algo.algo_order_id != protection.algo_id {
                     return Err("STORAGE_RECOVERY_PROTECTION_IDENTITY_MISMATCH".into());
                 }
-                managed.insert(protection.algo_id);
+                if !managed.insert(protection.algo_id) {
+                    return Err("STORAGE_RECOVERY_PROTECTION_IDENTITY_MISMATCH".into());
+                }
             }
         }
         if managed
@@ -523,54 +619,59 @@ impl TradeService {
             .await?;
         let mut protection_checks = Vec::new();
         for receipt in &local.active_receipts {
-            let id = receipt.intent_id.clone();
-            let intent = r
-                .execution
-                .store
-                .lookup_intent(
-                    deadline(),
-                    crate::execution_store::IntentLookup::new(
-                        okx_trade_execution::TradeIntentLookup::IntentId(id),
+            if !cash_protections
+                .iter()
+                .any(|(claim, _)| claim.original_intent_id == receipt.intent_id)
+            {
+                let id = receipt.intent_id.clone();
+                let intent = r
+                    .execution
+                    .store
+                    .lookup_intent(
+                        deadline(),
+                        crate::execution_store::IntentLookup::new(
+                            okx_trade_execution::TradeIntentLookup::IntentId(id),
+                        )
+                        .map_err(err)?,
                     )
-                    .map_err(err)?,
-                )
-                .await
-                .map_err(err)?
-                .ok_or("STORAGE_RECOVERY_INTENT_MISSING")?;
-            let instrument = intent.instrument_id.clone();
-            let lots = r
-                .execution
-                .store
-                .active_lots(deadline(), instrument)
-                .await
-                .map_err(err)?;
-            let owned = lots
-                .iter()
-                .filter(|l| l.intent_id.as_deref() == Some(&receipt.intent_id))
-                .map(|l| l.remaining_qty)
-                .sum::<Decimal>();
-            let actual = snapshot
-                .positions
-                .iter()
-                .filter(|p| {
-                    p.instrument_id == intent.instrument_id
-                        && p.position_side == intent.plan.position_side
-                })
-                .map(|p| dec(&p.position).map(|q| q.abs()))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .sum::<Decimal>();
-            if owned <= Decimal::ZERO || actual < owned || intent.client_order_id.len() < 31 {
-                return Err("STORAGE_RECOVERY_LOT_COVERAGE_MISSING".into());
+                    .await
+                    .map_err(err)?
+                    .ok_or("STORAGE_RECOVERY_INTENT_MISSING")?;
+                let instrument = intent.instrument_id.clone();
+                let lots = r
+                    .execution
+                    .store
+                    .active_lots(deadline(), instrument)
+                    .await
+                    .map_err(err)?;
+                let owned = lots
+                    .iter()
+                    .filter(|l| l.intent_id.as_deref() == Some(&receipt.intent_id))
+                    .map(|l| l.remaining_qty)
+                    .sum::<Decimal>();
+                let actual = snapshot
+                    .positions
+                    .iter()
+                    .filter(|p| {
+                        p.instrument_id == intent.instrument_id
+                            && p.position_side == intent.plan.position_side
+                    })
+                    .map(|p| dec(&p.position).map(|q| q.abs()))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .sum::<Decimal>();
+                if owned <= Decimal::ZERO || actual < owned || intent.client_order_id.len() < 31 {
+                    return Err("STORAGE_RECOVERY_LOT_COVERAGE_MISSING".into());
+                }
+                let client = format!("s{}", &intent.client_order_id[..31]);
+                protection_checks.push((
+                    client,
+                    intent.instrument_id.clone(),
+                    intent.plan.stop_price,
+                    intent.plan.side.clone(),
+                    owned,
+                ));
             }
-            let client = format!("s{}", &intent.client_order_id[..31]);
-            protection_checks.push((
-                client,
-                intent.instrument_id.clone(),
-                intent.plan.stop_price,
-                intent.plan.side.clone(),
-                owned,
-            ));
             let result = self
                 .risk
                 .request(self.risk_command(
@@ -600,22 +701,32 @@ impl TradeService {
         let protections = stream::iter(protection_calls)
             .buffer_unordered(4)
             .try_collect::<Vec<_>>();
-        let (fresh_snapshot, fresh_algos, (after, central_received), protections) = tokio::try_join!(
-            async { r.observer.snapshot().await.map_err(err) },
-            async {
-                r.observer
-                    .pending_derivative_risk_algos()
-                    .await
-                    .map_err(err)
-            },
-            async {
-                let value = self
-                    .recovery_central(&state, &r.configuration.account_key.wire())
-                    .await?;
-                Ok::<_, String>((value, now()))
-            },
-            protections,
-        )?;
+        let cash_checks = stream::iter(
+            cash_protections
+                .iter()
+                .map(|check| fresh_recovery_cash_protection(r.execution.trade.clone(), check)),
+        )
+        .buffer_unordered(4)
+        .try_collect::<Vec<_>>();
+        let (fresh_snapshot, fresh_algos, (after, central_received), mut protections, cash_checks) =
+            tokio::try_join!(
+                async { r.observer.snapshot().await.map_err(err) },
+                async {
+                    r.observer
+                        .pending_account_algo_risk_until(deadline())
+                        .await
+                        .map_err(err)
+                },
+                async {
+                    let value = self
+                        .recovery_central(&state, &r.configuration.account_key.wire())
+                        .await?;
+                    Ok::<_, String>((value, now()))
+                },
+                protections,
+                cash_checks,
+            )?;
+        protections.extend(cash_checks);
         let observed = now();
         let account_received = jiff::Timestamp::from_str(&fresh_snapshot.source_received_at)
             .map_err(|_| "STORAGE_RECOVERY_ACCOUNT_TIME_INVALID")?
@@ -637,7 +748,9 @@ impl TradeService {
         )?;
         if after != central
             || !fresh_algos.complete_within_bound
+            || fresh_algos.rows != fresh_algos.samples.len()
             || fresh_snapshot.account_uid_fingerprint != r.execution.uid()
+            || recovery_cash_balances(&fresh_snapshot.balance, &cash_protections)? != cash_balances
             || recovery_positions(&snapshot.positions)?
                 != recovery_positions(&fresh_snapshot.positions)?
             || digest(&snapshot.pending_orders)? != digest(&fresh_snapshot.pending_orders)?
@@ -697,6 +810,7 @@ impl TradeService {
                             .map_err(|_| "STORAGE_RECOVERY_GENERATION_CHANGED")?,
                         observed_at_ms: proof_floor,
                         expected_receipts_digest: digest(&local.active_receipts)?,
+                        expected_cash_protections_digest: digest(&cash_protections)?,
                         active_reservations: central.active_reservations,
                         occupied_loss_usd: central.occupied_usd.clone(),
                         cumulative_loss_usd: central.cumulative_loss_usd.clone(),
@@ -810,6 +924,20 @@ mod tests {
         bad.state = "live".into();
         bad.accumulated_fill_size = "0".into();
         assert!(recovery_history_cash_child(&binding, &bad).is_err());
+    }
+
+    #[test]
+    fn restored_cash_requires_exact_owned_base_without_debt() {
+        let owned = Decimal::new(1, 1);
+        let zero = Decimal::ZERO;
+        assert!(verify_recovery_cash_amounts(owned, owned, owned, zero, zero).is_ok());
+        let frozen = Decimal::new(4, 2);
+        let available = owned - frozen;
+        assert!(verify_recovery_cash_amounts(owned, owned, available, frozen, zero).is_ok());
+        assert!(verify_recovery_cash_amounts(owned, available, available, zero, zero).is_err());
+        assert!(verify_recovery_cash_amounts(owned, owned + frozen, owned, frozen, zero).is_err());
+        assert!(verify_recovery_cash_amounts(owned, owned, owned, zero, frozen).is_err());
+        assert!(verify_recovery_cash_amounts(owned, owned, owned, frozen, zero).is_err());
     }
 
     fn restored() -> okx_trade_execution::AccountStore {

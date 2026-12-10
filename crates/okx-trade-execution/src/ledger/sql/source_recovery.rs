@@ -86,6 +86,64 @@ impl AccountStore {
             cumulative_loss_usd: Self::account_policy_sql(db, scope)?.campaign_loss,
         })
     }
+    /// Same original lots, stop claim and verified protection receipt used
+    /// by Status. Read again inside the final recovery commit to fence races.
+    pub(crate) fn recovery_cash_protections_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        receipts: &[CentralReceipt],
+    ) -> StoreResult<Vec<(crate::finance::CashSpotStopClaim, ProtectionReceipt)>> {
+        let mut protections = Vec::new();
+        for receipt in receipts {
+            let intent = Self::find_product_intent_sql(
+                db,
+                Some(scope),
+                "intent_id",
+                &receipt.intent_id,
+            )?
+            .ok_or(StoreError::Invalid("STORAGE_RECOVERY_INTENT_MISSING"))?;
+            match intent {
+                TradeIntentReadback::Contract(_) => continue,
+                TradeIntentReadback::CashSpotSale(_) => {
+                    return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_SALE_PENDING"));
+                }
+                TradeIntentReadback::CashSpot(intent) => {
+                    let claim = Self::cash_spot_stop_claim_sql(db, scope, &intent.intent_id)?
+                        .ok_or(StoreError::Invalid("STORAGE_RECOVERY_CASH_STOP_MISSING"))?;
+                    let protection = Self::protection_sql(db, Some(scope), &intent.intent_id)?
+                        .ok_or(StoreError::Invalid("STORAGE_RECOVERY_CASH_STOP_MISSING"))?;
+                    if receipt.plan_hash != intent.plan_hash
+                        || claim.original_plan_hash != intent.plan_hash
+                        || claim.input.owned_base <= Decimal::ZERO
+                    {
+                        return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_OWNERSHIP_CONFLICT"));
+                    }
+                    Self::verify_cash_stop_receipt_sql(db, scope, &protection)?;
+                    protections.push((claim, protection));
+                }
+            }
+        }
+        // No orphan cash lot may escape the active reservation scan.
+        let mut lots = db.prepare(
+            "SELECT DISTINCT intent_id,instrument_id FROM position_lots
+             WHERE installation_id=?1 AND account_key=?2 AND remaining_qty<>'0'",
+        )?;
+        for row in lots.query_map(params![scope.0, scope.1], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+        })? {
+            let (id, instrument) = row?;
+            if crate::finance::CashSpotPair::parse(&instrument).is_some()
+                && !protections.iter().any(|(claim, _)| {
+                    id.as_deref() == Some(claim.original_intent_id.as_str())
+                        && claim.instrument_id == instrument
+                })
+            {
+                return Err(StoreError::Invalid("STORAGE_RECOVERY_CASH_LOT_UNATTRIBUTED"));
+            }
+        }
+        Ok(protections)
+    }
+
     pub(crate) fn mark_storage_reconciled_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
