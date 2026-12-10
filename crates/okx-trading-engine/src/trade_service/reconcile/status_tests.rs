@@ -537,6 +537,8 @@ fn e1_native_fills_require_independent_exact_venue_quantity_and_time() {
         source_digest: "b".repeat(64),
     };
     let order = okx_api::TradeOrderDetails {
+        parent_algo_id: String::new(),
+        parent_algo_client_id: String::new(),
         instrument_id: intent.instrument_id.clone(),
         order_id: source.exchange_order_id.clone(),
         client_order_id: intent.client_order_id.clone(),
@@ -1020,6 +1022,8 @@ fn e2_replace_requires_independent_terminal_zero_fill_order_readback() {
         },
     };
     let order = okx_api::TradeOrderDetails {
+        parent_algo_id: String::new(),
+        parent_algo_client_id: String::new(),
         instrument_id: intent.instrument_id.clone(),
         order_id: "venue".into(),
         client_order_id: "client".into(),
