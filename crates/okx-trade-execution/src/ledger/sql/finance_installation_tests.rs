@@ -1691,22 +1691,34 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))
         ));
         assert!(stop(&input).unwrap().is_none());
-        let trigger_page = AccountStore::bind_captured_fills_sql(
-            &tx, Some(scope), &triggered_capture,
-        ).unwrap();
+        let trigger_page =
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &triggered_capture).unwrap();
         assert!(trigger_page.fills[0].intent_id.is_none());
         AccountStore::record_source_fills_sql(&tx, Some(scope), &trigger_page.fills).unwrap();
-        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &triggered_capture, 60).unwrap();
+        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &triggered_capture, 60)
+            .unwrap();
         let f = trigger_page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
-        let projected = AccountStore::project_attributed_fill_sql(&tx, Some(scope), f.clone(), effect, None).unwrap();
+        let projected =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), f.clone(), effect, None)
+                .unwrap();
         assert_eq!(projected.lots.len(), 1);
         assert_eq!(projected.lots[0].intent_id.as_deref(), Some("cash-intent"));
         assert_eq!(projected.lots[0].remaining_qty, Decimal::new(5986, 5));
         AccountStore::record_position_lots_sql(&tx, Some(scope), &projected.lots).unwrap();
-        AccountStore::acknowledge_projected_fills_sql(&tx, Some(scope), &projected.projected_fill_ids).unwrap();
+        AccountStore::acknowledge_projected_fills_sql(
+            &tx,
+            Some(scope),
+            &projected.projected_fill_ids,
+        )
+        .unwrap();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
-        assert!(AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None).unwrap().lots.is_empty());
+        assert!(
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None)
+                .unwrap()
+                .lots
+                .is_empty()
+        );
         AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &trigger_page).unwrap();
         let mut stop_bill = bill_page.clone();
         stop_bill.rows[0].bill_id = "stop-sale-bill".into();

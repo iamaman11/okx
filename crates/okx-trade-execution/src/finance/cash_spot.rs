@@ -129,10 +129,43 @@ pub fn cash_spot_owned_base(
 }
 
 /// Derive updates to the original lots from one signed sell fill. The caller
-/// must bind the fill to its immutable close intent or protective child and run this inside the
+/// must bind the fill to its immutable close intent and run this inside the
 /// existing fill projection transaction, including its replay marker.
 /// No financial entries are created here: actual fee/bill sources own them.
 pub fn cash_spot_sale_lot_updates(
+    original_intent: &str,
+    fill: &Fill,
+    lots: &[crate::StoredLot],
+) -> StoreResult<Vec<crate::StoredLot>> {
+    if fill.intent_id.as_deref().is_none_or(str::is_empty) {
+        return Err(StoreError::Invalid("SPOT_SELL_FILL_IDENTITY_INVALID"));
+    }
+    owned_sale_lot_updates(original_intent, fill, lots)
+}
+
+/// The protective child is a different immutable identity from a manual
+/// sale intent. Both invoke the same asset-debit calculation.
+pub(crate) fn cash_spot_stop_lot_updates(
+    trigger: &CashSpotStopTrigger,
+    claim: &CashSpotStopClaim,
+    fill: &Fill,
+    lots: &[crate::StoredLot],
+) -> StoreResult<Vec<crate::StoredLot>> {
+    if fill.intent_id.is_some()
+        || trigger.original_intent_id != claim.original_intent_id
+        || trigger.original_plan_hash != claim.original_plan_hash
+        || trigger.instrument_id != claim.instrument_id
+        || trigger.stop_client_id != claim.client_order_id
+        || fill.instrument_id != trigger.instrument_id
+        || fill.exchange_order_id != trigger.order_id
+        || fill.time < trigger.order_created_at_ms
+    {
+        return Err(StoreError::Invalid("SPOT_STOP_FILL_SOURCE_CONFLICT"));
+    }
+    owned_sale_lot_updates(&claim.original_intent_id, fill, lots)
+}
+
+fn owned_sale_lot_updates(
     original_intent: &str,
     fill: &Fill,
     lots: &[crate::StoredLot],

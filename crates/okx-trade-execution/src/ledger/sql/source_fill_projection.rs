@@ -103,22 +103,35 @@ impl AccountStore {
         // cash executions never manufacture a managed position or short.
         if Self::verified_spot_fill_source_sql(db, scope, &fill)? {
             let mut lots = Vec::new();
-            if fill.intent_id.is_none() && fill.side == "sell" && let Some(scope) = scope
+            if fill.intent_id.is_none()
+                && fill.side == "sell"
+                && let Some(scope) = scope
                 && let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
-                    db, scope, &fill.instrument_id, "", &fill.exchange_order_id, fill.time,
+                    db,
+                    scope,
+                    &fill.instrument_id,
+                    "",
+                    &fill.exchange_order_id,
+                    fill.time,
                 )?
             {
                 Self::verify_cash_stop_fill_sql(db, scope, &trigger, &claim, &fill)?;
                 Self::verified_spot_fill_bill_id_sql(
-                    db, Some(scope), &fill, Some(&trigger.order_client_id),
-                )?.ok_or(StoreError::Invalid("SPOT_STOP_FILL_SOURCE_UNPROVEN"))?;
+                    db,
+                    Some(scope),
+                    &fill,
+                    Some(&trigger.order_client_id),
+                )?
+                .ok_or(StoreError::Invalid("SPOT_STOP_FILL_SOURCE_UNPROVEN"))?;
                 Self::verify_cash_owned_inventory_sql(
-                    db, scope, &fill.instrument_id, &claim.original_intent_id, &claim.original_plan_hash,
+                    db,
+                    scope,
+                    &fill.instrument_id,
+                    &claim.original_intent_id,
+                    &claim.original_plan_hash,
                 )?;
                 let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
-                lots = crate::finance::cash_spot_sale_lot_updates(
-                    &claim.original_intent_id, &fill, &active,
-                )?;
+                lots = crate::finance::cash_spot_stop_lot_updates(&trigger, &claim, &fill, &active)?;
             }
             if let Some(id) = &fill.intent_id {
                 let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;

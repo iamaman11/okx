@@ -294,13 +294,17 @@ impl AccountStore {
         fill: &Fill,
     ) -> StoreResult<()> {
         let invalid = || StoreError::Invalid("SPOT_STOP_FILL_SOURCE_CONFLICT");
-        let pair = crate::finance::CashSpotPair::parse(&trigger.instrument_id).ok_or_else(invalid)?;
+        let pair =
+            crate::finance::CashSpotPair::parse(&trigger.instrument_id).ok_or_else(invalid)?;
         let mut quantity = Decimal::ZERO;
         let mut debit = Decimal::ZERO;
         let mut add = |row: &Fill| -> StoreResult<()> {
-            if row.intent_id.is_some() || row.instrument_id != trigger.instrument_id
-                || row.exchange_order_id != trigger.order_id || row.time < trigger.order_created_at_ms
-                || row.side != "sell" || (row.currency != pair.base && row.currency != pair.quote)
+            if row.intent_id.is_some()
+                || row.instrument_id != trigger.instrument_id
+                || row.exchange_order_id != trigger.order_id
+                || row.time < trigger.order_created_at_ms
+                || row.side != "sell"
+                || (row.currency != pair.base && row.currency != pair.quote)
             {
                 return Err(invalid());
             }
@@ -314,7 +318,12 @@ impl AccountStore {
              FROM fills WHERE installation_id=?1 AND account_key=?2
              AND instrument_id=?3 AND exchange_order_id=?4",
         )?;
-        let mut rows = query.query(params![scope.0, scope.1, trigger.instrument_id, trigger.order_id])?;
+        let mut rows = query.query(params![
+            scope.0,
+            scope.1,
+            trigger.instrument_id,
+            trigger.order_id
+        ])?;
         let mut present = false;
         while let Some(row) = rows.next()? {
             let saved = Fill {
@@ -330,10 +339,14 @@ impl AccountStore {
                 ..fill.clone()
             };
             if saved.fill_id == fill.fill_id {
-                if saved.time != fill.time || saved.trade_id != fill.trade_id
-                    || saved.qty != fill.qty || saved.price != fill.price
-                    || saved.fee != fill.fee || saved.currency != fill.currency
-                    || saved.side != fill.side || saved.intent_id != fill.intent_id
+                if saved.time != fill.time
+                    || saved.trade_id != fill.trade_id
+                    || saved.qty != fill.qty
+                    || saved.price != fill.price
+                    || saved.fee != fill.fee
+                    || saved.currency != fill.currency
+                    || saved.side != fill.side
+                    || saved.intent_id != fill.intent_id
                 {
                     return Err(invalid());
                 }
@@ -397,8 +410,12 @@ impl AccountStore {
                 None if row.fill.side == "sell" => {
                     let scope = (installation, account);
                     if let Some((trigger, claim)) = Self::cash_stop_source_owner_sql(
-                        tx, scope, &row.fill.instrument_id, &row.client_order_id,
-                        &row.fill.exchange_order_id, row.fill.time,
+                        tx,
+                        scope,
+                        &row.fill.instrument_id,
+                        &row.client_order_id,
+                        &row.fill.exchange_order_id,
+                        row.fill.time,
                     )? {
                         Self::verify_cash_stop_fill_sql(tx, scope, &trigger, &claim, &row.fill)?;
                     }

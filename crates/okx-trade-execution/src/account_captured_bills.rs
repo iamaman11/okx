@@ -1636,20 +1636,29 @@ impl AccountStore {
                 Self::source_product_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
             // A missing fee is not an explicit zero fee. Preserve a reported
             // zero for managed cash sales in the same canonical fee ledger.
-            let stop = if product.is_none() && b.bill_type == "2" && b.bill_sub_type == "2"
+            let stop = if product.is_none()
+                && b.bill_type == "2"
+                && b.bill_sub_type == "2"
                 && crate::finance::CashSpotPair::parse(&b.instrument_id).is_some()
-                && !b.order_id.is_empty() && b.order_id != "0"
+                && !b.order_id.is_empty()
+                && b.order_id != "0"
             {
                 match scope {
                     Some(scope) => Self::cash_stop_source_owner_sql(
-                        db, scope, &b.instrument_id, &b.client_order_id, &b.order_id, time,
+                        db,
+                        scope,
+                        &b.instrument_id,
+                        &b.client_order_id,
+                        &b.order_id,
+                        time,
                     )?,
                     None => None,
                 }
             } else {
                 None
             };
-            let cash_sale = stop.is_some() || matches!(&product, Some(TradeIntentReadback::CashSpotSale(_)));
+            let cash_sale =
+                stop.is_some() || matches!(&product, Some(TradeIntentReadback::CashSpotSale(_)));
             let explicit_zero_sale_fee = cash_sale && b.fee == Some(Decimal::ZERO);
             let (owner, cash_owner) = match product {
                 Some(TradeIntentReadback::Contract(intent)) => (Some(*intent), None),

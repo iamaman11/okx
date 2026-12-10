@@ -788,7 +788,12 @@ impl AccountStore {
         client: &str,
         order: &str,
         at: i64,
-    ) -> StoreResult<Option<(crate::finance::CashSpotStopTrigger, crate::finance::CashSpotStopClaim)>> {
+    ) -> StoreResult<
+        Option<(
+            crate::finance::CashSpotStopTrigger,
+            crate::finance::CashSpotStopClaim,
+        )>,
+    > {
         let mut stmt = db.prepare(
             "SELECT operation_id,request_hash,result_ref FROM operation_receipts
              WHERE installation_id=?1 AND account_key=?2 AND kind='CASH_SPOT_STOP_TRIGGER'
@@ -804,12 +809,17 @@ impl AccountStore {
                 .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
             let claim = Self::cash_spot_stop_claim_sql(db, scope, &t.original_intent_id)?
                 .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
-            if rows.next()?.is_some() || key != format!("cash-stop-trigger:{}", t.original_intent_id)
-                || hash != claim.original_plan_hash || t.original_plan_hash != claim.original_plan_hash
-                || t.instrument_id != instrument || t.instrument_id != claim.instrument_id
-                || t.stop_client_id != claim.client_order_id || t.order_id != order
+            if rows.next()?.is_some()
+                || key != format!("cash-stop-trigger:{}", t.original_intent_id)
+                || hash != claim.original_plan_hash
+                || t.original_plan_hash != claim.original_plan_hash
+                || t.instrument_id != instrument
+                || t.instrument_id != claim.instrument_id
+                || t.stop_client_id != claim.client_order_id
+                || t.order_id != order
                 || (!client.is_empty() && client != t.order_client_id)
-                || at < t.order_created_at_ms || t.order_base <= Decimal::ZERO
+                || at < t.order_created_at_ms
+                || t.order_base <= Decimal::ZERO
                 || t.order_base > claim.quote.order_base
             {
                 return Err(StoreError::Invalid("SPOT_STOP_SOURCE_IDENTITY_CONFLICT"));
@@ -854,8 +864,12 @@ impl AccountStore {
             || trigger.stop_client_id != claim.client_order_id
             || !numeric(&trigger.algo_id)
             || !numeric(&trigger.order_id)
-            || (!trigger.order_client_id.is_empty() && (trigger.order_client_id.len() > 32
-                || !trigger.order_client_id.bytes().all(|b| b.is_ascii_alphanumeric())))
+            || (!trigger.order_client_id.is_empty()
+                && (trigger.order_client_id.len() > 32
+                    || !trigger
+                        .order_client_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric())))
             || trigger.order_base <= Decimal::ZERO
             || trigger.order_base > claim.quote.order_base
             || trigger.triggered_at_ms < claim.claimed_at_ms
