@@ -753,15 +753,7 @@ async fn dispatch(
             .await
         }
         ResearchCommand::MarketOverview { instrument } => {
-            match public_ws::capture(public_data, &instrument).await {
-                Ok(snapshot) => Ok(public_overview::websocket_overview(&snapshot)),
-                Err(reason) => {
-                    let mut result =
-                        public_overview::market_overview(public_data, &instrument).await?;
-                    result["public_ws_quality"]["reason_code"] = serde_json::json!(reason);
-                    Ok(result)
-                }
-            }
+            public_overview::market_overview(public_data, &instrument).await
         }
         ResearchCommand::MarketMicrostructure {
             instrument,
