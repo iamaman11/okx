@@ -3463,6 +3463,7 @@ mod tests {
             intent_id: &terminal.intent_id,
             reservation_key: &receipt.reservation_key,
             plan_hash: &terminal.plan_hash,
+            cash_base: None,
         };
         // The pending terminal receipt is allowed ONLY in its own release
         // census; ordinary admission/readiness still denies it.
