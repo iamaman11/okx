@@ -755,7 +755,9 @@ impl TradeService {
         } else {
             previous_protection
         };
-        let protection = self.settle_cash_stop_readback(r, protection, deadline()).await;
+        let protection = self
+            .settle_cash_stop_readback(r, protection, deadline())
+            .await;
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {

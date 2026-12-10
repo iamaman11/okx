@@ -218,8 +218,14 @@ impl AccountStore {
         }
         Self::verify_cash_sale_inventory_sql(db, scope, &intent.instrument_id, &intent.plan)?;
         let sources = Self::cash_sale_sources_sql(
-            db, scope, &intent.instrument_id, order_id, Some(id),
-            &intent.client_order_id, filled, venue_at,
+            db,
+            scope,
+            &intent.instrument_id,
+            order_id,
+            Some(id),
+            &intent.client_order_id,
+            filled,
+            venue_at,
             |fill| Self::verify_managed_spot_sale_fill_sql(db, scope, intent, fill),
         )?;
         Ok(format!(
@@ -242,7 +248,10 @@ impl AccountStore {
     /// The same native coverage, projected fills and independent fee bills
     /// prove both manual and protective sales. The caller supplies only the
     /// product-specific immutable ownership and quantity check.
-    #[expect(clippy::too_many_arguments, reason = "Bind exact native sale source identity.")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Bind exact native sale source identity."
+    )]
     fn cash_sale_sources_sql(
         db: &Connection,
         scope: (&str, &str),
@@ -310,15 +319,17 @@ impl AccountStore {
                 intent_id: row.get(9)?,
                 instrument_id: row.get(10)?,
             };
-            if fill.time > venue_at || fill.exchange_order_id != order_id
-                || fill.instrument_id != instrument || fill.intent_id.as_ref() != id
+            if fill.time > venue_at
+                || fill.exchange_order_id != order_id
+                || fill.instrument_id != instrument
+                || fill.intent_id.as_ref() != id
             {
                 return Err(invalid());
             }
             verify(&fill)?;
-            let source_bill = Self::verified_spot_fill_bill_id_sql(
-                db, Some(scope), &fill, Some(client),
-            )?.ok_or_else(invalid)?;
+            let source_bill =
+                Self::verified_spot_fill_bill_id_sql(db, Some(scope), &fill, Some(client))?
+                    .ok_or_else(invalid)?;
             let (bill, bill_at) =
                 Self::cash_sale_fee_bill_sql(db, scope, &fill, &source_bill, bill_through)?;
             if !bills.insert(bill.clone()) {
@@ -377,9 +388,14 @@ impl AccountStore {
         let t = &terminal.binding;
         let invalid = || StoreError::Invalid("SPOT_STOP_TERMINAL_PROOF_UNPROVEN");
         let (bound, claim) = Self::cash_stop_source_owner_sql(
-            db, scope, &t.instrument_id, &t.order_client_id, &t.order_id,
+            db,
+            scope,
+            &t.instrument_id,
+            &t.order_client_id,
+            &t.order_id,
             terminal.venue_updated_at_ms,
-        )?.ok_or_else(invalid)?;
+        )?
+        .ok_or_else(invalid)?;
         if &bound != t
             || !matches!(terminal.state, IntentState::Filled | IntentState::Cancelled)
             || terminal.filled_base < Decimal::ZERO
@@ -390,19 +406,31 @@ impl AccountStore {
             return Err(invalid());
         }
         let sources = Self::cash_sale_sources_sql(
-            db, scope, &t.instrument_id, &t.order_id, None,
-            &t.order_client_id, terminal.filled_base, terminal.venue_updated_at_ms,
+            db,
+            scope,
+            &t.instrument_id,
+            &t.order_id,
+            None,
+            &t.order_client_id,
+            terminal.filled_base,
+            terminal.venue_updated_at_ms,
             |fill| Self::verify_cash_stop_fill_sql(db, scope, t, &claim, fill),
         )?;
-        let remaining = claim.input.owned_base.checked_sub(sources.base_debit)
+        let remaining = claim
+            .input
+            .owned_base
+            .checked_sub(sources.base_debit)
             .ok_or_else(invalid)?;
         if remaining < Decimal::ZERO || sources.base_debit > claim.quote.upper_base_debit {
             return Err(invalid());
         }
-        let source_digest = format!("{:x}", Sha256::digest(
-            serde_json::to_vec(&("okx.cash-stop-terminal/v1", scope, terminal, sources.rows))
-                .map_err(|_| invalid())?,
-        ));
+        let source_digest = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&("okx.cash-stop-terminal/v1", scope, terminal, sources.rows))
+                    .map_err(|_| invalid())?,
+            )
+        );
         Ok(crate::finance::CashSpotStopSettlement {
             terminal: terminal.clone(),
             base_debit: sources.base_debit,
@@ -428,7 +456,8 @@ impl AccountStore {
             .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_ENCODING"))?;
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
             if prior.kind != "CASH_SPOT_STOP_TERMINAL"
-                || prior.request_hash != t.original_plan_hash || prior.result_ref != body
+                || prior.request_hash != t.original_plan_hash
+                || prior.result_ref != body
             {
                 return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CONFLICT"));
             }
@@ -437,7 +466,11 @@ impl AccountStore {
         // Only the first commit requires the exact immediate residual.
         // Subsequent independent manual sales must not rewrite this receipt.
         let owned = Self::verify_cash_owned_inventory_sql(
-            tx, scope, &t.instrument_id, &t.original_intent_id, &t.original_plan_hash,
+            tx,
+            scope,
+            &t.instrument_id,
+            &t.original_intent_id,
+            &t.original_plan_hash,
         )?;
         if owned != proof.remaining_base {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_LOTS_MISMATCH"));
@@ -459,7 +492,8 @@ impl AccountStore {
         id: &str,
         funds_at: i64,
     ) -> StoreResult<bool> {
-        let Some(prior) = Self::operation_sql(db, Some(scope), &format!("cash-stop-terminal:{id}"))?
+        let Some(prior) =
+            Self::operation_sql(db, Some(scope), &format!("cash-stop-terminal:{id}"))?
         else {
             return Ok(false);
         };

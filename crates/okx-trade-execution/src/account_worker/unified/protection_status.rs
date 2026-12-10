@@ -89,12 +89,17 @@ impl UnifiedFinanceHandle {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             require_verified_live_finance_authority(&tx, &installation)?;
             let proof = AccountStore::settle_cash_stop_sql(
-                &tx, (&installation, &account), &terminal,
+                &tx,
+                (&installation, &account),
+                &terminal,
                 super::opening_ingress::owner_now_ms()?,
             )?;
-            tx.commit().map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
             Ok(proof)
-        }).await
+        })
+        .await
     }
 
     pub async fn verify_protection(

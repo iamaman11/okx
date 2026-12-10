@@ -1740,15 +1740,20 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(settle().is_err());
         let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &stop_bill).unwrap();
         AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
-        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &triggered_capture.cursor).unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &triggered_capture.cursor)
+            .unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &stop_bill.cursor).unwrap();
         let settlement = settle().unwrap();
         assert_eq!(settlement.base_debit, Decimal::new(4004, 5));
         assert_eq!(settlement.net_quote_credit, Decimal::new(28, 1));
         assert_eq!(settlement.remaining_base, Decimal::new(5986, 5));
         assert_eq!(settle().unwrap(), settlement);
-        assert!(!AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 61).unwrap());
-        assert!(AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 62).unwrap());
+        assert!(
+            !AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 61).unwrap()
+        );
+        assert!(
+            AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 62).unwrap()
+        );
         let mut conflicting = terminal_stop.clone();
         conflicting.filled_base = Decimal::new(5, 2);
         assert!(AccountStore::settle_cash_stop_sql(&tx, scope, &conflicting, 62).is_err());
@@ -1760,8 +1765,11 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         late.cursor.watermark = 63;
         let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &late).unwrap();
         AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
-        assert!(AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 64).is_err());
-        tx.execute_batch("ROLLBACK TO stop_late_bill; RELEASE stop_late_bill").unwrap();
+        assert!(
+            AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 64).is_err()
+        );
+        tx.execute_batch("ROLLBACK TO stop_late_bill; RELEASE stop_late_bill")
+            .unwrap();
         // The outstanding claim still excludes a sale with a stale balance.
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(

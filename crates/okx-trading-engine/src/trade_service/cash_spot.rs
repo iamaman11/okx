@@ -893,7 +893,11 @@ impl TradeService {
         result: CashSpotProtectionReadback,
         until: Instant,
     ) -> CashSpotProtectionReadback {
-        let CashSpotProtectionReadback::TriggeredOrderVerified { binding, venue_order, .. } = &result
+        let CashSpotProtectionReadback::TriggeredOrderVerified {
+            binding,
+            venue_order,
+            ..
+        } = &result
         else {
             return result;
         };
@@ -907,18 +911,28 @@ impl TradeService {
                 binding: binding.clone(),
                 state,
                 filled_base: dec(&venue_order.accumulated_fill_size)?,
-                venue_updated_at_ms: venue_order.update_time_ms.parse().map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
+                venue_updated_at_ms: venue_order
+                    .update_time_ms
+                    .parse()
+                    .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
             };
             let (owner, account) = resource.execution.store.scope();
-            owner.settle_cash_stop(until, account.to_owned(), terminal).await.map_err(err)
-        }.await;
+            owner
+                .settle_cash_stop(until, account.to_owned(), terminal)
+                .await
+                .map_err(err)
+        }
+        .await;
         match proof {
             Ok(settlement) => CashSpotProtectionReadback::TriggeredSaleSettled {
                 settlement,
                 central_risk_release: "not_evaluated",
             },
             Err(reason) => CashSpotProtectionReadback::Pending {
-                reason_code: crate::diagnostics::safe_code(&reason, "SPOT_STOP_TERMINAL_PROOF_UNPROVEN"),
+                reason_code: crate::diagnostics::safe_code(
+                    &reason,
+                    "SPOT_STOP_TERMINAL_PROOF_UNPROVEN",
+                ),
             },
         }
     }
