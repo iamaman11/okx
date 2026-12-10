@@ -10,11 +10,12 @@ use crate::{
 };
 
 mod cash_spot;
-pub use cash_spot::{CashPlaceOrderRequest, CashPlaceOrderTerms};
+pub use cash_spot::{CashPlaceOrderRequest, CashPlaceOrderTerms, CashStopOrderRequest};
 
 const PLACE_ORDER_PATH: &str = "/api/v5/trade/order";
 const CANCEL_ORDER_PATH: &str = "/api/v5/trade/cancel-order";
 const CANCEL_ALGO_PATH: &str = "/api/v5/trade/cancel-algos";
+const PLACE_ALGO_PATH: &str = "/api/v5/trade/order-algo";
 const AMEND_ORDER_PATH: &str = "/api/v5/trade/amend-order";
 const AMEND_ALGO_PATH: &str = "/api/v5/trade/amend-algos";
 const ORDER_DETAILS_PATH: &str = "/api/v5/trade/order";
@@ -182,6 +183,18 @@ pub struct CancelAlgoOrderRequest {
     pub instrument_id: String,
     #[serde(rename = "algoId")]
     pub algo_order_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PlaceAlgoOrderAck {
+    #[serde(rename = "algoId", default)]
+    pub algo_order_id: String,
+    #[serde(rename = "algoClOrdId", default)]
+    pub client_order_id: String,
+    #[serde(rename = "sCode", default)]
+    pub status_code: String,
+    #[serde(rename = "sMsg", default)]
+    pub status_message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -955,6 +968,37 @@ impl TradeApi {
         let rate_plan = self.admit_cancel_order(request)?;
         self.cancel_order_after_admission(request, timing, &rate_plan)
             .await
+    }
+
+    /// Reserve the native instrument-scoped algo POST rate budget.
+    pub fn admit_cash_stop_order(
+        &self,
+        request: &CashStopOrderRequest,
+    ) -> Result<RateRequestPlan, OkxError> {
+        let plan = self.client.rate_budget().place_algo_rest_plan(request.instrument_id());
+        self.client.rate_budget().admit(&plan)
+            .map_err(|evidence| OkxError::RateLimited { evidence })?;
+        Ok(plan)
+    }
+
+    /// One request only. The caller must own the committed send claim;
+    /// timeout or missing ACK is not permission to repeat the operation.
+    pub async fn place_cash_stop_order_after_admission(
+        &self,
+        request: &CashStopOrderRequest,
+        timing: &MutationTiming,
+        plan: &RateRequestPlan,
+    ) -> Result<TradeResponse<PlaceAlgoOrderAck>, OkxError> {
+        if *plan != self.client.rate_budget().place_algo_rest_plan(request.instrument_id()) {
+            return Err(OkxError::Config("SPOT_STOP_RATE_PLAN_MISMATCH".into()));
+        }
+        Ok(self.client.private_post_after_admission(
+            PLACE_ALGO_PATH,
+            request,
+            timing.request_timestamp(),
+            None,
+            plan,
+        ).await?.into())
     }
 
     pub fn admit_cancel_algo_order(

@@ -81,6 +81,7 @@ VENUE_HTTP_FEEDBACK = (
     "public_data::futures_history::tests::refuses_missing_duplicate_wrong_time_kind_and_invalid_prices",
     "trade::cash_spot::tests::bounded_spot_wire_is_native_buy_and_sell",
     "trade::cash_spot::tests::cash_wire_refuses_wrong_pair_amount_and_client_identity",
+    "trade::cash_spot::tests::cash_stop_is_independent_native_sell_and_requires_exact_live_source",
     "trade::tests::long_short_place_payload_is_exact_and_has_no_reduce_only_field",
 )
 

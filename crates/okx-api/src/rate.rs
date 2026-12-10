@@ -30,6 +30,7 @@ pub enum RateOperationClass {
     WsUnsubscribe,
     PlaceOrder,
     AmendOrder,
+    PlaceAlgoOrder,
     AmendAlgoOrder,
     CancelOrder,
     WsPlaceOrder,
@@ -237,6 +238,17 @@ impl RateBudget {
                 window_ms,
             }],
         }
+    }
+
+    /// Algo POST is instrument-scoped; the GET on the same path retains
+    /// its separate user-scoped read budget.
+    pub fn place_algo_rest_plan(&self, instrument_id: &str) -> RateRequestPlan {
+        let mut plan = self.private_rest_plan("/api/v5/trade/order-algo", &[]);
+        plan.operation = RateOperationClass::PlaceAlgoOrder;
+        plan.domains[0].key.scope = self.user_domain(Some(format!(
+            "authenticated_user+instrument:{instrument_id}"
+        )));
+        plan
     }
 
     /// A separate venue rate domain: /amend-algos is not ordinary /amend-order.
@@ -907,6 +919,14 @@ mod tests {
     #[test]
     fn protective_algo_amend_has_independent_exact_user_instrument_rate_domain() {
         let rate = RateBudget::new();
+        let spot = rate.place_algo_rest_plan("BTC-USDT");
+        let other = rate.place_algo_rest_plan("ETH-USDT");
+        let read = rate.private_rest_plan("/api/v5/trade/order-algo", &[]);
+        assert_eq!(spot.operation, RateOperationClass::PlaceAlgoOrder);
+        assert_eq!(spot.domains[0].max_requests, 20);
+        assert_eq!(spot.domains[0].window_ms, 2_000);
+        assert_ne!(spot.domains[0].key, read.domains[0].key);
+        assert_ne!(spot.domains[0].key, other.domains[0].key);
         let btc = rate.amend_algo_rest_plan("BTC-USDT-SWAP");
         let eth = rate.amend_algo_rest_plan("ETH-USDT-SWAP");
         assert_eq!(btc.operation, RateOperationClass::AmendAlgoOrder);
