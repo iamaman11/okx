@@ -800,9 +800,10 @@ impl TradeService {
             .await
             .map_err(err)?;
         let attempt = match latest {
-            Some(claim) if predecessor == Some(claim.client_order_id.as_str()) => {
-                claim.attempt.checked_add(1).ok_or("SPOT_STOP_ATTEMPT_RANGE")?
-            }
+            Some(claim) if predecessor == Some(claim.client_order_id.as_str()) => claim
+                .attempt
+                .checked_add(1)
+                .ok_or("SPOT_STOP_ATTEMPT_RANGE")?,
             // A concurrent Status already advanced this attempt. Read the
             // current claim, never create a second successor from stale evidence.
             Some(claim) => return Ok(claim),
@@ -1109,7 +1110,10 @@ impl TradeService {
             }
             _ => return readback,
         };
-        match self.submit_cash_stop(resource, intent, until, predecessor).await {
+        match self
+            .submit_cash_stop(resource, intent, until, predecessor)
+            .await
+        {
             Ok(_) => self.recover_cash_stop(resource, intent, until).await,
             Err(reason) => CashSpotProtectionReadback::Pending {
                 reason_code: crate::diagnostics::safe_code(&reason, "SPOT_STOP_REARM_PENDING"),
