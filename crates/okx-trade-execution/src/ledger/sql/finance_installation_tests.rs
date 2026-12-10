@@ -626,7 +626,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 UnifiedFinanceWrite::PrepareCashSpot {
                     account: scope.1.into(),
                     decision: decision.clone(),
-                    intent: intent.clone(),
+                    intent: Box::new(intent.clone()),
                 },
             )
         };
@@ -1618,7 +1618,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 UnifiedFinanceWrite::PrepareCashSpotSale {
                     account: scope.1.into(),
                     decision: sale_decision.clone(),
-                    intent: sale.clone(),
+                    intent: Box::new(sale.clone()),
                 },
             )
         };

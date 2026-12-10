@@ -228,7 +228,7 @@ impl AccountStore {
         verified: &FinanceInstallationReceipt,
     ) -> StoreResult<()> {
         durability(db)?;
-        if !matches!(verified.storage_schema_version, 8 | 9 | 10) {
+        if !matches!(verified.storage_schema_version, 8..=10) {
             return Err(StoreError::Invalid("FINANCE_MIGRATION_SOURCE_INVALID"));
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

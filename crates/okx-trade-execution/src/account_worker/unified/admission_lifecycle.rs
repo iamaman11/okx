@@ -260,7 +260,7 @@ impl UnifiedFinanceHandle {
                 UnifiedFinanceWrite::PrepareCashSpot {
                     account: account.clone(),
                     decision,
-                    intent,
+                    intent: Box::new(intent),
                 },
             )?;
             let UnifiedFinanceWriteReceipt::Prepared { intent_id, .. } = receipt else {
@@ -326,7 +326,7 @@ impl UnifiedFinanceHandle {
                 UnifiedFinanceWrite::PrepareCashSpotSale {
                     account: account.clone(),
                     decision,
-                    intent,
+                    intent: Box::new(intent),
                 },
             )?;
             let UnifiedFinanceWriteReceipt::Prepared { intent_id, .. } = receipt else {

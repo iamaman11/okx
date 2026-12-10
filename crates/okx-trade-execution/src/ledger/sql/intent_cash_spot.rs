@@ -1184,10 +1184,10 @@ impl AccountStore {
         if Self::cash_spot_stop_claim_sql(tx, scope, id)?.as_ref() != Some(&claim) {
             return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_NOT_CURRENT"));
         }
-        if let Some(live) = Self::protection_sql(tx, Some(scope), id)? {
-            if live.algo_id != first.algo_id {
-                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
-            }
+        if let Some(live) = Self::protection_sql(tx, Some(scope), id)?
+            && live.algo_id != first.algo_id
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
         }
         let mut query = tx.prepare(
             "SELECT result_ref FROM operation_receipts WHERE installation_id=?1
@@ -1291,17 +1291,16 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_UNVERIFIED"));
         }
         Self::verify_cash_stop_algo_owner_sql(db, scope, &claim.client_order_id, &p.algo_id)?;
-        if let Some(prior) = Self::protection_sql(db, Some(scope), &p.intent_id)? {
-            if prior.algo_id != p.algo_id
+        if let Some(prior) = Self::protection_sql(db, Some(scope), &p.intent_id)?
+            && (prior.algo_id != p.algo_id
                 || prior.quantity != p.quantity
                 || prior.side != p.side
                 || prior.trigger_price != p.trigger_price
                 || prior.trigger_basis != p.trigger_basis
                 || prior.verified_at > p.verified_at
-                || (prior.verified_at == p.verified_at && prior.source_digest != p.source_digest)
-            {
-                return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_CONFLICT"));
-            }
+                || (prior.verified_at == p.verified_at && prior.source_digest != p.source_digest))
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_CONFLICT"));
         }
         Ok(())
     }
@@ -1338,19 +1337,18 @@ impl AccountStore {
         if Self::cash_close_pending_sql(tx, scope, id, now)? {
             return Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_PENDING"));
         }
-        if let Some(prior) = claims.last() {
-            if now <= prior.claimed_at_ms
+        if let Some(prior) = claims.last()
+            && (now <= prior.claimed_at_ms
                 || !Self::cash_stop_terminal_released_sql(
                     tx,
                     scope,
                     id,
                     sources.funds_received_at_ms,
-                )?
-            {
-                return Err(StoreError::Invalid(
-                    "SPOT_STOP_PREVIOUS_ATTEMPT_UNRECONCILED",
-                ));
-            }
+                )?)
+        {
+            return Err(StoreError::Invalid(
+                "SPOT_STOP_PREVIOUS_ATTEMPT_UNRECONCILED",
+            ));
         }
         let owned = Self::verify_cash_owned_inventory_sql(
             tx,

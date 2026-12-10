@@ -289,12 +289,12 @@ pub(crate) enum UnifiedFinanceWrite {
     PrepareCashSpot {
         account: String,
         decision: crate::Decision,
-        intent: crate::NewIntent<crate::CashSpotIntentPlan>,
+        intent: Box<crate::NewIntent<crate::CashSpotIntentPlan>>,
     },
     PrepareCashSpotSale {
         account: String,
         decision: crate::Decision,
-        intent: crate::NewIntent<crate::CashSpotSaleIntentPlan>,
+        intent: Box<crate::NewIntent<crate::CashSpotSaleIntentPlan>>,
     },
     /// An installation-wide policy update, including all original account
     /// policy rows and the campaign RiskBook CAS revision, in ONE COMMIT.
