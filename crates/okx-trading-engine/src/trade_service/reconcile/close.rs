@@ -38,8 +38,8 @@ impl TradeService {
             )
             .await
             .map_err(err)?;
-        let remaining = u64::try_from(expires_at.saturating_sub(now()))
-            .map_err(|_| "COMMAND_EXPIRED")?;
+        let remaining =
+            u64::try_from(expires_at.saturating_sub(now())).map_err(|_| "COMMAND_EXPIRED")?;
         if remaining == 0 {
             return Err("COMMAND_EXPIRED".into());
         }
@@ -71,9 +71,8 @@ impl TradeService {
             idempotency_key: key.to_owned(),
             request_hash: body_hash.clone(),
             client_order_id: client_id.clone(),
-            deadline: expires_at.min(
-                now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
-            ),
+            deadline: expires_at
+                .min(now() + until.saturating_duration_since(Instant::now()).as_millis() as i64),
             plan_hash: String::new(),
             policy_revision: state.state.revision as i64,
             risk_increase: false,
