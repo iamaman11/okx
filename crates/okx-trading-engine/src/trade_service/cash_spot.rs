@@ -12,7 +12,7 @@ use okx_ipc_contracts::{
 };
 use okx_trade_execution::{
     CashSpotIntentPlan, CashSpotPlanSources, CashSpotSaleIntentPlan, IntentState,
-    finance::{CashSpotSellInput, cash_spot_sell_quantity},
+    finance::{CashSpotSellInput, CashSpotStopClaim, CashSpotStopLimits, cash_spot_sell_quantity, cash_spot_stop_client_id},
     risk::{CashSpotBuyPlan, CashSpotOrderType},
 };
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -193,6 +193,10 @@ struct CashSpotObservation {
     min_base: Decimal,
     max_base: Decimal,
     max_notional_usd: Decimal,
+    max_stop_size: Option<String>,
+    max_market_size: Option<String>,
+    max_market_amount: Option<String>,
+    last: String,
     best_ask: String,
     best_ask_size: String,
     best_bid: String,
@@ -201,6 +205,43 @@ struct CashSpotObservation {
 }
 
 impl CashSpotObservation {
+    fn sell_input(&self, owned: Decimal, requested: Decimal, max_base: Decimal) -> CashSpotSellInput {
+        CashSpotSellInput {
+            requested_base_debit: if requested == Decimal::ZERO { owned } else { requested },
+            owned_base: owned,
+            available_base: self.available_quote,
+            peer_base_debit: Decimal::ZERO,
+            lot_size: self.lot,
+            min_base: self.min_base,
+            max_base,
+            fee_rate: self.fee_rate,
+            // Reserve the worst-case base fee; actual fees are signed fills/bills.
+            fee_in_base: true,
+        }
+    }
+
+    fn stop_limits(&self, trigger: Decimal) -> Result<CashSpotStopLimits, String> {
+        if self.quote_currency != "USDT" {
+            return Err("SPOT_STOP_USDT_REQUIRED".into());
+        }
+        let last = dec(&self.last)?;
+        let ask = dec(&self.best_ask)?;
+        let bid = dec(&self.best_bid)?;
+        if trigger <= Decimal::ZERO || last <= trigger || ask <= Decimal::ZERO
+            || bid <= Decimal::ZERO || bid > ask
+        {
+            return Err("SPOT_STOP_TRIGGER_OR_MARKET_UNVERIFIED".into());
+        }
+        Ok(CashSpotStopLimits {
+            max_stop_usdt: dec(self.max_stop_size.as_deref().ok_or("SPOT_STOP_MAX_STOP_MISSING")?)?,
+            max_market_usdt: dec(self.max_market_size.as_deref().ok_or("SPOT_STOP_MAX_MARKET_MISSING")?)?,
+            max_market_usd: dec(self.max_market_amount.as_deref().ok_or("SPOT_STOP_MAX_USD_MISSING")?)?,
+            observed_base_usdt: ask.max(last),
+            observed_base_usd: self.usd_per_quote,
+            tick_size: self.tick,
+        })
+    }
+
     fn buy_input(
         &self,
         budget_usd: Decimal,
@@ -438,6 +479,10 @@ impl TradeService {
                 .max_limit_amount
                 .as_deref()
                 .ok_or("SPOT_BUY_MAX_USD_AMOUNT_MISSING")?)?,
+            max_stop_size: spec.max_stop_size.clone(),
+            max_market_size: spec.max_market_size.clone(),
+            max_market_amount: spec.max_market_amount.clone(),
+            last: market.ticker.last,
             best_ask: market.ticker.best_ask,
             best_ask_size: market.ticker.best_ask_size,
             best_bid: market.ticker.best_bid,
@@ -447,13 +492,12 @@ impl TradeService {
     }
 
     /// Use the same signed observer for base inventory, never derivative positions.
-    pub(super) async fn observe_cash_sale(
+    async fn observe_cash_reduction(
         &self,
         resource: &AccountResources,
         original: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
-        requested: Decimal,
         until: Instant,
-    ) -> Result<(CashSpotSellInput, CashSpotPlanSources, Decimal, Decimal), String> {
+    ) -> Result<(CashSpotObservation, Decimal), String> {
         let generation = resource.private_ws.status().await.connection_generation;
         if generation == 0 || !resource.source_identity_ready().await {
             return Err("SPOT_ACCOUNT_SOURCE_UNVERIFIED".into());
@@ -480,23 +524,18 @@ impl TradeService {
             return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
         }
         SourceAges::check(&observed.sources, now())?;
-        let input = CashSpotSellInput {
-            requested_base_debit: if requested == Decimal::ZERO {
-                owned
-            } else {
-                requested
-            },
-            owned_base: owned,
-            available_base: observed.available_quote,
-            peer_base_debit: Decimal::ZERO,
-            lot_size: observed.lot,
-            min_base: observed.min_base,
-            max_base: observed.max_base,
-            fee_rate: observed.fee_rate,
-            // Reserve the worst-case base fee, even when charged in quote.
-            // Actual currency and debit come only from the signed fill/bill.
-            fee_in_base: true,
-        };
+        Ok((observed, owned))
+    }
+
+    pub(super) async fn observe_cash_sale(
+        &self,
+        resource: &AccountResources,
+        original: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+        requested: Decimal,
+        until: Instant,
+    ) -> Result<(CashSpotSellInput, CashSpotPlanSources, Decimal, Decimal), String> {
+        let (observed, owned) = self.observe_cash_reduction(resource, original, until).await?;
+        let input = observed.sell_input(owned, requested, observed.max_base);
         let bid = dec(&observed.best_bid)?;
         let limit = quantize_executable_price(bid, None, 10, observed.tick, false, "ioc")?;
         let quote = cash_spot_sell_quantity(&input).map_err(err)?;
@@ -695,7 +734,81 @@ pub(super) enum CashSpotProtectionReadback {
 }
 
 impl TradeService {
-    /// Recover the same order after a lost ACK; this path never POSTs.
+    /// A first stop submission uses the same account capacity, current
+    /// observations, durable claim and signed TradeApi as the manual sale.
+    /// The caller retains the product acceptance fence until trigger and
+    /// cancellation settlement are accepted.
+    async fn submit_cash_stop(
+        &self,
+        resource: &AccountResources,
+        intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+        until: Instant,
+    ) -> Result<CashSpotStopClaim, String> {
+        self.verify_runtime_finance_route(resource)?;
+        if resource.configuration.account_key.environment
+            != okx_ipc_contracts::accounts::Environment::Real
+        {
+            return Err("SPOT_MANUAL_REAL_STOP_REQUIRED".into());
+        }
+        let _capacity = resource.mutation_capacity.try_acquire().map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+        self.authority(resource, None).await?;
+        let generation = resource.private_ws.status().await.connection_generation;
+        let clock = resource.execution.clock.clock_evidence().await.map_err(err)?;
+        let (observed, owned) = self.observe_cash_reduction(resource, intent, until).await?;
+        // Market-stop maximum is not the ordinary limit-order BASE maximum.
+        let input = observed.sell_input(owned, owned, owned);
+        let limits = observed.stop_limits(intent.plan.stop_price)?;
+        let quote = cash_spot_sell_quantity(&input).map_err(err)?;
+        limits.verify(intent.plan.stop_price, &quote).map_err(err)?;
+        let (owner, account) = resource.execution.store.scope();
+        let client = cash_spot_stop_client_id(
+            (owner.installation_id(), account), &intent.intent_id, &intent.plan_hash,
+        ).map_err(err)?;
+        let request = okx_api::CashStopOrderRequest::new(
+            &intent.instrument_id, &client, quote.order_base, intent.plan.stop_price,
+        ).map_err(err)?;
+        let timing = clock.mutation_timing(
+            until.saturating_duration_since(Instant::now()).as_millis()
+                .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+        ).map_err(err)?;
+        let rate = resource.execution.trade.admit_cash_stop_order(&request).map_err(err)?;
+        let sources = observed.sources;
+        SourceAges::check(&sources, now())?;
+        if generation == 0 || resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await || Instant::now() >= until
+        {
+            return Err("SPOT_STOP_ACCOUNT_SOURCE_CHANGED".into());
+        }
+        let Some(claim) = owner.claim_cash_spot_stop(
+            until, account.to_owned(), intent.intent_id.clone(), input, limits, sources,
+        ).await.map_err(err)? else {
+            // Another caller already owns the claim. Read it, never POST.
+            return owner.cash_spot_stop_claim(
+                until, account.to_owned(), intent.intent_id.clone(),
+            ).await.map_err(err)?.ok_or("SPOT_STOP_CLAIM_MISSING".into());
+        };
+        if claim.client_order_id != client || claim.quote != quote
+            || claim.trigger_price != intent.plan.stop_price
+        {
+            return Err("SPOT_STOP_CLAIM_CONFLICT_NO_RESUBMIT".into());
+        }
+        if resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await || Instant::now() >= until
+            || SourceAges::check(&claim.sources, now()).is_err()
+        {
+            return Err("SPOT_STOP_POST_SOURCE_CHANGED_NO_RESUBMIT".into());
+        }
+        let reply = tokio::time::timeout_at(
+            until.into(),
+            resource.execution.trade.place_cash_stop_order_after_admission(&request, &timing, &rate),
+        ).await.map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?
+            .map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
+        verify_cash_stop_ack(&request, &reply)?;
+        Ok(claim)
+    }
+
+    /// Previously claimed stop recovery is read-only at the venue; only a
+    /// new accepted product lifecycle can acquire a first send grant.
     /// The signed exchange source must independently match the durable claim.
     pub(super) async fn recover_cash_stop(
         &self,
@@ -705,12 +818,14 @@ impl TradeService {
     ) -> CashSpotProtectionReadback {
         let result: Result<CashSpotProtectionReadback, String> = async {
             let (owner, account) = resource.execution.store.scope();
-            let Some(claim) = owner
+            let claim = match owner
                 .cash_spot_stop_claim(until, account.to_owned(), intent.intent_id.clone())
                 .await
                 .map_err(err)?
-            else {
-                return Ok(CashSpotProtectionReadback::NotClaimed);
+            {
+                Some(claim) => claim,
+                None if CASH_EXECUTION_ACCEPTED => self.submit_cash_stop(resource, intent, until).await?,
+                None => return Ok(CashSpotProtectionReadback::NotClaimed),
             };
             let generation = resource.private_ws.status().await.connection_generation;
             if generation == 0 || !resource.source_identity_ready().await {
@@ -773,6 +888,22 @@ impl TradeService {
             },
         }
     }
+}
+
+fn verify_cash_stop_ack(
+    request: &okx_api::CashStopOrderRequest,
+    reply: &okx_api::TradeResponse<okx_api::PlaceAlgoOrderAck>,
+) -> Result<(), String> {
+    if !reply.top_level_success()
+        || reply.data.len() != 1
+        || reply.data[0].status_code != "0"
+        || reply.data[0].client_order_id != request.client_order_id()
+        || reply.data[0].algo_order_id.is_empty()
+        || !reply.data[0].algo_order_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("SPOT_STOP_ACK_UNVERIFIED_NO_RESUBMIT".into());
+    }
+    Ok(())
 }
 
 /// The same native body is produced from the validated purchase for preview
@@ -895,6 +1026,41 @@ fn verify_cash_order_terms<P>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cash_stop_ack_cannot_authorize_resubmit_or_replace_live_evidence() {
+        let request = okx_api::CashStopOrderRequest::new(
+            "BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100),
+        ).unwrap();
+        let reply = okx_api::TradeResponse {
+            code: "0".into(),
+            message: String::new(),
+            data: vec![okx_api::PlaceAlgoOrderAck {
+                algo_order_id: "123".into(),
+                client_order_id: "cashstop001".into(),
+                status_code: "0".into(),
+                status_message: String::new(),
+            }],
+            in_time_us: String::new(),
+            out_time_us: String::new(),
+        };
+        verify_cash_stop_ack(&request, &reply).unwrap();
+        let mut bad = reply.clone();
+        bad.data[0].client_order_id = "foreign".into();
+        assert!(verify_cash_stop_ack(&request, &bad).is_err());
+        bad = reply.clone();
+        bad.data[0].algo_order_id.clear();
+        assert!(verify_cash_stop_ack(&request, &bad).is_err());
+        bad = reply.clone();
+        bad.data[0].status_code = "51008".into();
+        assert!(verify_cash_stop_ack(&request, &bad).is_err());
+        bad = reply.clone();
+        bad.code = "1".into();
+        assert!(verify_cash_stop_ack(&request, &bad).is_err());
+        bad = reply.clone();
+        bad.data.push(reply.data[0].clone());
+        assert!(verify_cash_stop_ack(&request, &bad).is_err());
+    }
 
     #[test]
     fn cash_preview_address_is_not_a_derivative_or_same_asset() {

@@ -756,15 +756,14 @@ impl AccountStore {
         };
         let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&prior.result_ref)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
-        let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))
-            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
-        let digest = format!("{:x}", Sha256::digest(identity));
+        let client_order_id =
+            crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash)?;
         if prior.kind != "CASH_SPOT_STOP_POST"
             || prior.request_hash != intent.plan_hash
             || claim.original_intent_id != id
             || claim.original_plan_hash != intent.plan_hash
             || claim.instrument_id != intent.instrument_id
-            || claim.client_order_id != format!("s{}", &digest[..31])
+            || claim.client_order_id != client_order_id
             || claim.trigger_price != intent.plan.stop_price
             || claim.quote != crate::finance::cash_spot_sell_quantity(&claim.input)?
             || claim.input.requested_base_debit != claim.input.owned_base
@@ -899,14 +898,13 @@ impl AccountStore {
         }
         let quote = crate::finance::cash_spot_sell_quantity(current)?;
         limits.verify(intent.plan.stop_price, &quote)?;
-        let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))
-            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
-        let digest = format!("{:x}", Sha256::digest(identity));
+        let client_order_id =
+            crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash)?;
         let claim = crate::finance::CashSpotStopClaim {
             original_intent_id: id.into(),
             original_plan_hash: intent.plan_hash.clone(),
             instrument_id: intent.instrument_id,
-            client_order_id: format!("s{}", &digest[..31]),
+            client_order_id,
             trigger_price: intent.plan.stop_price,
             quote,
             input: current.clone(),

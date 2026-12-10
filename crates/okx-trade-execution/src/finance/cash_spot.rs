@@ -259,6 +259,20 @@ impl CashSpotStopLimits {
     }
 }
 
+/// The same deterministic address is used before rate admission, at the
+/// durable SQL claim, and on recovery. It is not a send grant.
+pub fn cash_spot_stop_client_id(
+    scope: (&str, &str),
+    id: &str,
+    plan_hash: &str,
+) -> StoreResult<String> {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, plan_hash))
+        .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
+    let digest = format!("{:x}", Sha256::digest(identity));
+    Ok(format!("s{}", &digest[..31]))
+}
+
 /// Immutable protective-sale claim recorded by the original financial owner.
 /// A readback of this receipt is not a second venue-send grant.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
