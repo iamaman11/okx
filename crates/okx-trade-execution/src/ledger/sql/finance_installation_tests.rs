@@ -1543,6 +1543,42 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert_eq!(claim.quote, sale.plan.quote);
         assert_eq!(claim.trigger_price, intent.plan.stop_price);
         assert!(stop(&input).unwrap().is_none());
+        assert_eq!(
+            AccountStore::cash_spot_stop_claim_sql(&tx, scope, "cash-intent").unwrap(),
+            Some(claim.clone())
+        );
+        let mut protection = crate::ProtectionReceipt {
+            intent_id: "cash-intent".into(),
+            algo_id: "123".into(),
+            side: "sell".into(),
+            quantity: claim.quote.order_base,
+            trigger_price: claim.trigger_price,
+            trigger_basis: "last".into(),
+            verified_at: 52,
+            source_digest: "a".repeat(64),
+        };
+        let verify_stop = |p: &crate::ProtectionReceipt| {
+            AccountStore::verify_protection_sql(&tx, Some(scope), p)
+        };
+        let mut bad = protection.clone();
+        bad.quantity += input.lot_size;
+        assert!(verify_stop(&bad).is_err());
+        bad = protection.clone();
+        bad.trigger_basis = "mark".into();
+        assert!(verify_stop(&bad).is_err());
+        assert!(AccountStore::protection_sql(&tx, Some(scope), "cash-intent").unwrap().is_none());
+        verify_stop(&protection).unwrap();
+        verify_stop(&protection).unwrap();
+        bad = protection.clone();
+        bad.algo_id = "456".into();
+        assert!(verify_stop(&bad).is_err());
+        protection.verified_at = 53;
+        verify_stop(&protection).unwrap();
+        assert_eq!(
+            AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
+                .unwrap().unwrap().algo_id,
+            "123"
+        );
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(
                 &tx,

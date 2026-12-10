@@ -277,6 +277,7 @@ pub(in crate::trade_service) struct CashSpotStatus {
     remaining_exposure: &'static str,
     local_owned_base: Option<String>,
     local_inventory_reason: Option<String>,
+    protection: super::super::cash_spot::CashSpotProtectionReadback,
     reason_code: &'static str,
 }
 
@@ -729,6 +730,15 @@ impl TradeService {
         } else {
             (None, None)
         };
+        let protection = if order_verified
+            && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+            && !zero_fill_proven
+            && matches!(incremental_entry, IncrementalEntrySettlement::VerifiedOrNoChange)
+        {
+            self.recover_cash_stop(r, &intent, deadline()).await
+        } else {
+            super::super::cash_spot::CashSpotProtectionReadback::NotEvaluated
+        };
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {
@@ -745,6 +755,11 @@ impl TradeService {
             "SPOT_ENTRY_SETTLEMENT_PENDING"
         } else if zero_fill_proven {
             "SPOT_ZERO_FILL_RELEASE_PENDING"
+        } else if matches!(
+            &protection,
+            super::super::cash_spot::CashSpotProtectionReadback::LiveOrderVerified { .. }
+        ) {
+            "SPOT_STOP_LIVE_TRIGGER_SETTLEMENT_PENDING"
         } else {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
         };
@@ -794,6 +809,7 @@ impl TradeService {
                     },
                     local_owned_base,
                     local_inventory_reason,
+                    protection,
                     reason_code: reason,
                 },
                 StatusQuality {

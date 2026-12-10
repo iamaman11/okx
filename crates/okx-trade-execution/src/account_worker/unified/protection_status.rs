@@ -33,6 +33,26 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    /// Read the exact stop claim after a lost response or restart. This
+    /// read-only transaction cannot create another send grant.
+    pub async fn cash_spot_stop_claim(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let claim = AccountStore::cash_spot_stop_claim_sql(
+                &tx, (&installation, &account), &intent,
+            )?;
+            tx.commit()?;
+            Ok(claim)
+        })
+        .await
+    }
+
     pub async fn verify_protection(
         &self,
         deadline: Instant,

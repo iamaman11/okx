@@ -740,6 +740,85 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Read the original immutable claim. No read can confer send authority.
+    pub(crate) fn cash_spot_stop_claim_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
+        let Some(prior) = Self::operation_sql(db, Some(scope), &format!("cash-stop-post:{id}"))?
+        else {
+            return Ok(None);
+        };
+        let product = Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?;
+        let Some(TradeIntentReadback::CashSpot(intent)) = product else {
+            return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
+        };
+        let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&prior.result_ref)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
+        let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
+        let digest = format!("{:x}", Sha256::digest(identity));
+        if prior.kind != "CASH_SPOT_STOP_POST"
+            || prior.request_hash != intent.plan_hash
+            || claim.original_intent_id != id
+            || claim.original_plan_hash != intent.plan_hash
+            || claim.instrument_id != intent.instrument_id
+            || claim.client_order_id != format!("s{}", &digest[..31])
+            || claim.trigger_price != intent.plan.stop_price
+            || claim.quote != crate::finance::cash_spot_sell_quantity(&claim.input)?
+            || claim.input.requested_base_debit != claim.input.owned_base
+            || claim.input.peer_base_debit != Decimal::ZERO
+            || !claim.input.fee_in_base
+            || prior.committed_at != claim.claimed_at_ms
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
+        }
+        verify_cash_reserve_sources(&claim.sources, &claim.sources, claim.claimed_at_ms)?;
+        Ok(Some(claim))
+    }
+
+    /// Accept only a receipt matching the committed stop, not the original
+    /// gross buy size. A later receipt cannot replace the exchange identity.
+    pub(super) fn verify_cash_stop_receipt_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        p: &ProtectionReceipt,
+    ) -> StoreResult<()> {
+        let claim = Self::cash_spot_stop_claim_sql(db, scope, &p.intent_id)?
+            .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
+        let owned = Self::verify_cash_owned_inventory_sql(
+            db, scope, &claim.instrument_id, &claim.original_intent_id, &claim.original_plan_hash,
+        )?;
+        if p.algo_id.is_empty()
+            || !p.algo_id.bytes().all(|b| b.is_ascii_digit())
+            || p.side != "sell"
+            || p.trigger_basis != "last"
+            || p.quantity != claim.quote.order_base
+            || p.trigger_price != claim.trigger_price
+            || owned != claim.input.owned_base
+            || claim.quote.upper_base_debit > owned
+            || p.verified_at < claim.claimed_at_ms
+            || p.source_digest.len() != 64
+            || !p.source_digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_UNVERIFIED"));
+        }
+        if let Some(prior) = Self::protection_sql(db, Some(scope), &p.intent_id)? {
+            if prior.algo_id != p.algo_id
+                || prior.quantity != p.quantity
+                || prior.side != p.side
+                || prior.trigger_price != p.trigger_price
+                || prior.trigger_basis != p.trigger_basis
+                || prior.verified_at > p.verified_at
+                || (prior.verified_at == p.verified_at && prior.source_digest != p.source_digest)
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_CONFLICT"));
+            }
+        }
+        Ok(())
+    }
+
     /// Commit one protective sale claim after the purchase is terminal and
     /// its own fill/bill proof and lots are complete. Until cleanup/trigger
     /// settlement is implemented this marker must never be treated as free.
@@ -756,18 +835,7 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
         };
         let key = format!("cash-stop-post:{id}");
-        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
-            let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&prior.result_ref)
-                .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
-            if prior.kind != "CASH_SPOT_STOP_POST"
-                || prior.request_hash != intent.plan_hash
-                || claim.original_intent_id != id
-                || claim.original_plan_hash != intent.plan_hash
-                || claim.instrument_id != intent.instrument_id
-                || prior.committed_at != claim.claimed_at_ms
-            {
-                return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
-            }
+        if Self::cash_spot_stop_claim_sql(tx, scope, id)?.is_some() {
             return Ok(None);
         }
         let owned = Self::verify_cash_owned_inventory_sql(
