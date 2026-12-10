@@ -792,14 +792,15 @@ async fn verified_cash_stop_absence(
         .map_err(err)?;
     if !inventory.complete_within_bound
         || inventory.rows != inventory.samples.len()
-        || inventory.samples.iter().any(|row| {
-            row.algo_order_id == algo_id || row.client_order_id == client_id
-        })
+        || inventory
+            .samples
+            .iter()
+            .any(|row| row.algo_order_id == algo_id || row.client_order_id == client_id)
     {
         return Err("SPOT_STOP_TERMINAL_INVENTORY_UNPROVEN".into());
     }
-    let at = i64::try_from(inventory.received_at_ms)
-        .map_err(|_| "SPOT_STOP_TERMINAL_INVENTORY_TIME")?;
+    let at =
+        i64::try_from(inventory.received_at_ms).map_err(|_| "SPOT_STOP_TERMINAL_INVENTORY_TIME")?;
     if at < floor
         || resource.private_ws.status().await.connection_generation != generation
         || !resource.source_identity_ready().await

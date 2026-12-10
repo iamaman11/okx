@@ -266,7 +266,10 @@ impl CashStopOrderRequest {
         let valid_state = match source.state.as_str() {
             "effective" => matches!(source.failure_code.as_str(), "" | "0"),
             "partially_failed" => {
-                source.failure_code.parse::<u32>().is_ok_and(|code| code > 0)
+                source
+                    .failure_code
+                    .parse::<u32>()
+                    .is_ok_and(|code| code > 0)
                     && source
                         .update_time_ms
                         .parse::<i64>()
@@ -278,7 +281,9 @@ impl CashStopOrderRequest {
             return Err(invalid());
         }
         if source.child_order_ids.len() > 1 {
-            return Err(OkxError::Response("SPOT_STOP_MULTIPLE_CHILDREN_UNRESOLVED".into()));
+            return Err(OkxError::Response(
+                "SPOT_STOP_MULTIPLE_CHILDREN_UNRESOLVED".into(),
+            ));
         }
         if source.child_order_ids.len() != 1 {
             return Err(invalid());

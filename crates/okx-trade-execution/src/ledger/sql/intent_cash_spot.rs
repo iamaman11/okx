@@ -3,6 +3,17 @@
 use super::super::*;
 use sha2::{Digest, Sha256};
 
+/// An immutable handoff from the explicit Close request to its ordinary sale.
+/// Its expiry is the original command deadline, not a protection retry delay.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CashCloseRequest {
+    original_intent_id: String,
+    original_plan_hash: String,
+    sale_intent_id: String,
+    expires_at_ms: i64,
+}
+
 impl CashSpotIntentPlan {
     /// Construct the same immutable plan used for SQL PREPARE. The
     /// strategy version comes from the existing account definition owner.
@@ -651,6 +662,118 @@ impl AccountStore {
         )
     }
 
+    /// Before canceling a stop, bind the explicit Close request to its
+    /// original purchase and immutable command deadline. A replay can inspect
+    /// this request but must never extend its authorization.
+    pub(crate) fn bind_cash_close_request_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        key_hash: &str,
+        request_hash: &str,
+        expires_at_ms: i64,
+        now: i64,
+    ) -> StoreResult<i64> {
+        let sha = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if !sha(key_hash) || !sha(request_hash) {
+            return Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_IDENTITY_INVALID"));
+        }
+        let Some(TradeIntentReadback::CashSpot(intent)) =
+            Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?
+        else {
+            return Err(StoreError::Invalid("SPOT_CLOSE_ORIGINAL_BUY_REQUIRED"));
+        };
+        if !matches!(intent.state, IntentState::Filled | IntentState::Cancelled) {
+            return Err(StoreError::Invalid("SPOT_CLOSE_ENTRY_NOT_TERMINAL"));
+        }
+        let key = format!("cash-close-request:{key_hash}");
+        let sale_id = format!("intent_{}", &request_hash[..32]);
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            let saved: CashCloseRequest = serde_json::from_str(&prior.result_ref)
+                .map_err(|_| StoreError::Invalid("SPOT_CLOSE_REQUEST_CORRUPT"))?;
+            if prior.kind != "CASH_SPOT_CLOSE_REQUEST"
+                || prior.request_hash != request_hash
+                || saved.original_intent_id != id
+                || saved.original_plan_hash != intent.plan_hash
+                || saved.sale_intent_id != sale_id
+            {
+                return Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"));
+            }
+            if saved.expires_at_ms <= now {
+                return Err(StoreError::Invalid("COMMAND_EXPIRED"));
+            }
+            return Ok(saved.expires_at_ms);
+        }
+        if expires_at_ms <= now {
+            return Err(StoreError::Invalid("COMMAND_EXPIRED"));
+        }
+        if Self::cash_close_pending_sql(tx, scope, id, now)? {
+            return Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_PENDING"));
+        }
+        let request = CashCloseRequest {
+            original_intent_id: id.into(),
+            original_plan_hash: intent.plan_hash,
+            sale_intent_id: sale_id,
+            expires_at_ms,
+        };
+        let body = serde_json::to_string(&request)
+            .map_err(|_| StoreError::Invalid("SPOT_CLOSE_REQUEST_ENCODING"))?;
+        Self::operation_receipt_sql(
+            tx,
+            Some(scope),
+            &key,
+            request_hash,
+            "CASH_SPOT_CLOSE_REQUEST",
+            &body,
+            now,
+        )?;
+        Ok(expires_at_ms)
+    }
+
+    /// The pre-sale gap is owned by Close, even across a lost response.
+    /// Once the matching sale is terminal, the existing sale reserve fence
+    /// independently decides whether its financial obligation is released.
+    fn cash_close_pending_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+        now: i64,
+    ) -> StoreResult<bool> {
+        let mut stmt = db.prepare(
+            "SELECT request_hash,result_ref FROM operation_receipts
+             WHERE installation_id=?1 AND account_key=?2 AND kind='CASH_SPOT_CLOSE_REQUEST'
+             AND json_extract(result_ref,'$.original_intent_id')=?3
+             AND json_extract(result_ref,'$.expires_at_ms')>?4",
+        )?;
+        let mut rows = stmt.query(params![scope.0, scope.1, id, now])?;
+        while let Some(row) = rows.next()? {
+            let hash: String = row.get(0)?;
+            let body: String = row.get(1)?;
+            let request: CashCloseRequest = serde_json::from_str(&body)
+                .map_err(|_| StoreError::Invalid("SPOT_CLOSE_REQUEST_CORRUPT"))?;
+            let sale = Self::find_product_intent_sql(
+                db,
+                Some(scope),
+                "intent_id",
+                &request.sale_intent_id,
+            )?;
+            match sale {
+                None => return Ok(true),
+                Some(TradeIntentReadback::CashSpotSale(sale))
+                    if sale.request_hash == hash
+                        && sale.plan.original_intent_id == id
+                        && sale.plan.original_plan_hash == request.original_plan_hash =>
+                {
+                    if !sale.state.terminal() {
+                        return Ok(true);
+                    }
+                }
+                _ => return Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_CONFLICT")),
+            }
+        }
+        Ok(false)
+    }
+
     /// A shared base-asset fence for manual and protective sales. The
     /// original SQL writer serializes both paths, including a lost stop ACK.
     fn require_cash_base_sale_clear_sql(
@@ -1131,6 +1254,9 @@ impl AccountStore {
         }
         if attempt as usize != claims.len() + 1 || attempt > 1000 {
             return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_CONFLICT"));
+        }
+        if Self::cash_close_pending_sql(tx, scope, id, now)? {
+            return Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_PENDING"));
         }
         if let Some(prior) = claims.last() {
             if now <= prior.claimed_at_ms

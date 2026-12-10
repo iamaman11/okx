@@ -1822,6 +1822,32 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         };
         assert!(rearm(3, 58).is_err());
         assert!(rearm(2, 56).is_err());
+        tx.execute_batch("SAVEPOINT rearm_close_request").unwrap();
+        let close_request = |hash: &str, body: &str, expiry, at| {
+            AccountStore::bind_cash_close_request_sql(
+                &tx,
+                scope,
+                "cash-intent",
+                hash,
+                body,
+                expiry,
+                at,
+            )
+        };
+        let key = "a".repeat(64);
+        let body = "b".repeat(64);
+        assert_eq!(close_request(&key, &body, 60, 58).unwrap(), 60);
+        assert_eq!(close_request(&key, &body, 90, 59).unwrap(), 60);
+        assert!(close_request(&key, &"c".repeat(64), 90, 59).is_err());
+        assert!(close_request(&"d".repeat(64), &body, 90, 59).is_err());
+        assert!(matches!(
+            rearm(2, 59),
+            Err(StoreError::Invalid("SPOT_CLOSE_REQUEST_PENDING"))
+        ));
+        assert!(close_request(&key, &body, 90, 60).is_err());
+        assert!(rearm(2, 60).unwrap().is_some());
+        tx.execute_batch("ROLLBACK TO rearm_close_request; RELEASE rearm_close_request")
+            .unwrap();
         tx.execute_batch("SAVEPOINT rearm_peer_sale").unwrap();
         AccountStore::reserve_cash_spot_sale_sql(
             &tx,

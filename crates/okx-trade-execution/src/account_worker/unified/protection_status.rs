@@ -3,6 +3,37 @@ use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
 use crate::{AccountStore, ProtectionReceipt, StoreError, StoreResult};
 use std::time::Instant;
 impl UnifiedFinanceHandle {
+    /// Persist the original Close deadline before any protective cancellation.
+    pub async fn bind_cash_close_request(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        key_hash: String,
+        request_hash: String,
+        expires_at_ms: i64,
+    ) -> StoreResult<i64> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let expires = AccountStore::bind_cash_close_request_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &key_hash,
+                &request_hash,
+                expires_at_ms,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(expires)
+        })
+        .await
+    }
+
     /// The single installation writer commits the stop claim before the
     /// caller receives it. An uncertain commit never authorizes a send.
     #[expect(

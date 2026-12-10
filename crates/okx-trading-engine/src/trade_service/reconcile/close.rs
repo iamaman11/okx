@@ -24,23 +24,26 @@ impl TradeService {
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
         let (state, _) = self.authority(r, governance).await?;
-        // Bind the user's request before any protective cancellation. An
-        // identical retry can reconcile it; a different body cannot reuse
-        // the key while the ordinary sale intent has not yet been prepared.
-        r.execution
-            .store
-            .begin_operation(
+        // The owner retains this explicit Close even before a sale can be
+        // prepared. Status cannot rearm during the same command's handoff.
+        let (owner, account) = r.execution.store.scope();
+        let expires_at = owner
+            .bind_cash_close_request(
                 until,
-                crate::execution_store::OperationId::new(format!(
-                    "cash-close-request:{}",
-                    digest(&key)?
-                ))
-                .map_err(err)?,
+                account.to_owned(),
+                original.intent_id.clone(),
+                digest(&key)?,
                 body_hash.clone(),
-                "cash_spot_close".into(),
+                now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
             )
             .await
             .map_err(err)?;
+        let remaining = u64::try_from(expires_at.saturating_sub(now()))
+            .map_err(|_| "COMMAND_EXPIRED")?;
+        if remaining == 0 {
+            return Err("COMMAND_EXPIRED".into());
+        }
+        let until = until.min(Instant::now() + Duration::from_millis(remaining));
         if self.clear_cash_stop_for_close(r, original, until).await? {
             drop(capacity);
             return self.status_intent(r, &original.intent_id, None).await;
@@ -63,13 +66,14 @@ impl TradeService {
             strategy_parameters_digest: original.plan.strategy_parameters_digest.clone(),
             sources,
         };
-        let (owner, account) = r.execution.store.scope();
         let mut intent = NewIntent {
             intent_id: id.clone(),
             idempotency_key: key.to_owned(),
             request_hash: body_hash.clone(),
             client_order_id: client_id.clone(),
-            deadline: now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
+            deadline: expires_at.min(
+                now() + until.saturating_duration_since(Instant::now()).as_millis() as i64,
+            ),
             plan_hash: String::new(),
             policy_revision: state.state.revision as i64,
             risk_increase: false,
