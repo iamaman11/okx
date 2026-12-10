@@ -1502,6 +1502,46 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             prepare_sale(&conflict),
             Err(StoreError::Invalid("IDEMPOTENCY_CONFLICT"))
         ));
+        // A protective claim and manual local sale share the same writer.
+        // No real stop POST is performed by this recorded fixture.
+        tx.execute_batch("SAVEPOINT cash_stop_claim").unwrap();
+        let stop = |current: &crate::finance::CashSpotSellInput| {
+            AccountStore::claim_cash_spot_stop_sql(
+                &tx, scope, "cash-intent", current, &observed(51), 51,
+            )
+        };
+        assert!(matches!(
+            stop(&input),
+            Err(StoreError::Invalid("SPOT_STOP_ENTRY_SETTLEMENT_PENDING"))
+        ));
+        let mut fills_cursor = capture.cursor.clone();
+        fills_cursor.watermark = 49;
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &fills_cursor).unwrap();
+        let mut bills_cursor = bill_page.cursor.clone();
+        bills_cursor.watermark = 49;
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
+        AccountStore::bind_terminal_entry_settlement_sql(
+            &tx, Some(scope), "cash-intent", 46, Decimal::new(1, 1), 49,
+        )
+        .unwrap();
+        let mut forged = input.clone();
+        forged.owned_base = Decimal::ONE;
+        assert!(stop(&forged).is_err());
+        let claim = stop(&input).unwrap().unwrap();
+        assert_eq!(claim.original_intent_id, "cash-intent");
+        assert_eq!(claim.client_order_id.len(), 32);
+        assert_eq!(claim.quote, sale.plan.quote);
+        assert_eq!(claim.trigger_price, intent.plan.stop_price);
+        assert!(stop(&input).unwrap().is_none());
+        assert!(matches!(
+            AccountStore::reserve_cash_spot_sale_sql(
+                &tx, scope, &sale.intent_id, &input, &observed(52), 52,
+            ),
+            Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"))
+        ));
+        tx.execute_batch("ROLLBACK TO cash_stop_claim; RELEASE cash_stop_claim")
+            .unwrap();
+
         let held = AccountStore::reserve_cash_spot_sale_sql(
             &tx,
             scope,
@@ -1511,6 +1551,19 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             51,
         )
         .unwrap();
+        tx.execute_batch("SAVEPOINT cash_stop_peer_sale").unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &fills_cursor).unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
+        AccountStore::bind_terminal_entry_settlement_sql(
+            &tx, Some(scope), "cash-intent", 46, Decimal::new(1, 1), 49,
+        )
+        .unwrap();
+        assert!(matches!(
+            stop(&input),
+            Err(StoreError::Invalid("SPOT_SALE_PEER_BASE_UNRESOLVED"))
+        ));
+        tx.execute_batch("ROLLBACK TO cash_stop_peer_sale; RELEASE cash_stop_peer_sale")
+            .unwrap();
         assert_eq!(held.reservation_key, "local:cash-sale");
         // Cancel before BEGIN_POST, including a repeated release after restart.
         // Reuse the exact original rejection and local no-send acknowledgement.

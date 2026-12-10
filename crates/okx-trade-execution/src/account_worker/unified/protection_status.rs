@@ -3,6 +3,36 @@ use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
 use crate::{AccountStore, ProtectionReceipt, StoreError, StoreResult};
 use std::time::Instant;
 impl UnifiedFinanceHandle {
+    /// The single installation writer commits the stop claim before the
+    /// caller receives it. An uncertain commit never authorizes a send.
+    pub async fn claim_cash_spot_stop(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        input: crate::finance::CashSpotSellInput,
+        sources: crate::CashSpotPlanSources,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let claim = AccountStore::claim_cash_spot_stop_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &input,
+                &sources,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(claim)
+        })
+        .await
+    }
+
     pub async fn verify_protection(
         &self,
         deadline: Instant,

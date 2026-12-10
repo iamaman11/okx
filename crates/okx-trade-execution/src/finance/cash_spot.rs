@@ -204,6 +204,22 @@ pub struct CashSpotSellQuote {
     pub modeled_owned_remainder: Decimal,
 }
 
+/// Immutable protective-sale claim recorded by the original financial owner.
+/// A readback of this receipt is not a second venue-send grant.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopClaim {
+    pub original_intent_id: String,
+    pub original_plan_hash: String,
+    pub instrument_id: String,
+    pub client_order_id: String,
+    pub trigger_price: Decimal,
+    pub quote: CashSpotSellQuote,
+    pub input: CashSpotSellInput,
+    pub sources: crate::CashSpotPlanSources,
+    pub claimed_at_ms: i64,
+}
+
 /// Bounded sale quantity. No borrowing, short position, automatic dust
 /// top-up, or permission to submit. Recheck sources at actual admission.
 pub fn cash_spot_sell_quantity(input: &CashSpotSellInput) -> StoreResult<CashSpotSellQuote> {

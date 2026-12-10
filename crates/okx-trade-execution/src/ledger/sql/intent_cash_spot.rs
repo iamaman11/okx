@@ -545,13 +545,24 @@ impl AccountStore {
         instrument: &str,
         plan: &CashSpotSaleIntentPlan,
     ) -> StoreResult<Decimal> {
-        let original =
-            Self::find_product_intent_sql(db, Some(scope), "intent_id", &plan.original_intent_id)?;
+        Self::verify_cash_owned_inventory_sql(
+            db, scope, instrument, &plan.original_intent_id, &plan.original_plan_hash,
+        )
+    }
+
+    fn verify_cash_owned_inventory_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        instrument: &str,
+        original_id: &str,
+        original_plan_hash: &str,
+    ) -> StoreResult<Decimal> {
+        let original = Self::find_product_intent_sql(db, Some(scope), "intent_id", original_id)?;
         let Some(TradeIntentReadback::CashSpot(original)) = original else {
             return Err(StoreError::Invalid("SPOT_SALE_ORIGINAL_BUY_REQUIRED"));
         };
         if original.instrument_id != instrument
-            || original.plan_hash != plan.original_plan_hash
+            || original.plan_hash != original_plan_hash
             || !original.risk_increase
             || !matches!(original.state, IntentState::Filled | IntentState::Cancelled)
         {
@@ -636,9 +647,60 @@ impl AccountStore {
         )
     }
 
+    /// A shared base-asset fence for manual and protective sales. The
+    /// original SQL writer serializes both paths, including a lost stop ACK.
+    fn require_cash_base_sale_clear_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        instrument: &str,
+        exclude_sale_id: &str,
+        funds_at: i64,
+    ) -> StoreResult<()> {
+        let pair = crate::finance::CashSpotPair::parse(instrument)
+            .ok_or(StoreError::Invalid("SPOT_SALE_PLAN_INVALID"))?;
+        let mut query = tx.prepare(
+            "SELECT i.instrument_id FROM intents i JOIN intent_plans p
+             USING(installation_id,account_key,intent_id)
+             JOIN risk_receipts r USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id<>?3
+             AND p.product='spot' AND p.operation='close'
+             AND (r.state<>'RELEASED' OR i.updated_at>=?4)",
+        )?;
+        for row in query.query_map(
+            params![scope.0, scope.1, exclude_sale_id, funds_at],
+            |r| r.get::<_, String>(0),
+        )? {
+            let other = row?;
+            if crate::finance::CashSpotPair::parse(&other)
+                .is_none_or(|other| other.base == pair.base)
+            {
+                return Err(StoreError::Invalid("SPOT_SALE_PEER_BASE_UNRESOLVED"));
+            }
+        }
+        let mut stops = tx.prepare(
+            "SELECT i.instrument_id FROM intents i JOIN intent_plans p
+             USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND p.product='spot'
+             AND (EXISTS(SELECT 1 FROM operation_receipts o
+                 WHERE o.installation_id=i.installation_id AND o.account_key=i.account_key
+                 AND o.operation_id='cash-stop-post:'||i.intent_id)
+               OR EXISTS(SELECT 1 FROM protection_receipts s
+                 WHERE s.installation_id=i.installation_id AND s.account_key=i.account_key
+                 AND s.intent_id=i.intent_id))",
+        )?;
+        for row in stops.query_map(params![scope.0, scope.1], |r| r.get::<_, String>(0))? {
+            let other = row?;
+            if crate::finance::CashSpotPair::parse(&other)
+                .is_none_or(|other| other.base == pair.base)
+            {
+                return Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"));
+            }
+        }
+        Ok(())
+    }
+
     /// The fixed sale must still fit signed available base and the exact
-    /// original owned lots. Serialize unresolved sales of the same base
-    /// asset across pairs; neither another buy nor a peer's hold is available.
+    /// original owned lots. No second owner or unverified peer inventory.
     fn verify_cash_sale_admission_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -653,35 +715,9 @@ impl AccountStore {
         }
         verify_cash_reserve_sources(&p.sources, sources, now)?;
         let owned = Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
-        let pair = crate::finance::CashSpotPair::parse(&intent.instrument_id)
-            .ok_or(StoreError::Invalid("SPOT_SALE_PLAN_INVALID"))?;
-        let mut query = tx.prepare(
-            "SELECT i.instrument_id FROM intents i JOIN intent_plans p
-             USING(installation_id,account_key,intent_id)
-             JOIN risk_receipts r USING(installation_id,account_key,intent_id)
-             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id<>?3
-             AND p.product='spot' AND p.operation='close'
-             AND (r.state<>'RELEASED' OR i.updated_at>=?4)",
+        Self::require_cash_base_sale_clear_sql(
+            tx, scope, &intent.instrument_id, &intent.intent_id, sources.funds_received_at_ms,
         )?;
-        for row in query.query_map(
-            params![
-                scope.0,
-                scope.1,
-                intent.intent_id,
-                sources.funds_received_at_ms
-            ],
-            |r| r.get::<_, String>(0),
-        )? {
-            let other = row?;
-            if crate::finance::CashSpotPair::parse(&other)
-                .is_none_or(|other| other.base == pair.base)
-            {
-                return Err(StoreError::Invalid("SPOT_SALE_PEER_BASE_UNRESOLVED"));
-            }
-        }
-        if Self::protection_sql(tx, Some(scope), &p.original_intent_id)?.is_some() {
-            return Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"));
-        }
         if current.owned_base != owned
             || current.peer_base_debit != Decimal::ZERO
             || current.requested_base_debit != p.input.requested_base_debit
@@ -695,6 +731,99 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_SALE_FIXED_DEBIT_UNPROVEN"));
         }
         Ok(())
+    }
+
+    /// Commit one protective sale claim after the purchase is terminal and
+    /// its own fill/bill proof and lots are complete. Until cleanup/trigger
+    /// settlement is implemented this marker must never be treated as free.
+    pub(crate) fn claim_cash_spot_stop_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        current: &crate::finance::CashSpotSellInput,
+        sources: &CashSpotPlanSources,
+        now: i64,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
+        let product = Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?;
+        let Some(TradeIntentReadback::CashSpot(intent)) = product else {
+            return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
+        };
+        let key = format!("cash-stop-post:{id}");
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&prior.result_ref)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
+            if prior.kind != "CASH_SPOT_STOP_POST"
+                || prior.request_hash != intent.plan_hash
+                || claim.original_intent_id != id
+                || claim.original_plan_hash != intent.plan_hash
+                || claim.instrument_id != intent.instrument_id
+                || prior.committed_at != claim.claimed_at_ms
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
+            }
+            return Ok(None);
+        }
+        let owned = Self::verify_cash_owned_inventory_sql(
+            tx, scope, &intent.instrument_id, id, &intent.plan_hash,
+        )?;
+        let terminal = Self::operation_sql(tx, Some(scope), &format!("entry-settlement:{id}"))?
+            .ok_or(StoreError::Invalid("SPOT_STOP_ENTRY_SETTLEMENT_PENDING"))?;
+        let proof: EntrySettlementEvidence = serde_json::from_str(&terminal.result_ref)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_ENTRY_SETTLEMENT_INVALID"))?;
+        if terminal.kind != "ENTRY_SETTLEMENT_PROVEN"
+            || terminal.request_hash != intent.plan_hash
+            || proof.schema != "okx.entry-terminal-settlement/v1"
+            || proof.account_key != scope.1
+            || proof.intent_id != id
+            || proof.plan_hash != intent.plan_hash
+            || intent.exchange_order_id.as_deref() != Some(proof.venue_order_id.as_str())
+            || owned <= Decimal::ZERO
+            || owned > proof.venue_filled_quantity
+            || sources.funds_received_at_ms <= proof.venue_update_ms
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_ENTRY_SETTLEMENT_INVALID"));
+        }
+        // Reuse the exact existing cumulative settlement proof on replay.
+        Self::bind_terminal_entry_settlement_sql(
+            tx, Some(scope), id, proof.venue_update_ms,
+            proof.venue_filled_quantity, proof.source_covered_through_ms,
+        )?;
+        verify_cash_reserve_sources(sources, sources, now)?;
+        if sources.reference_generation.is_empty() || sources.fee_generation.is_empty()
+            || current.owned_base != owned
+            || current.requested_base_debit != owned
+            || current.peer_base_debit != Decimal::ZERO
+            || !current.fee_in_base
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_OWNED_BASE_UNPROVEN"));
+        }
+        Self::require_cash_base_sale_clear_sql(
+            tx, scope, &intent.instrument_id, "", sources.funds_received_at_ms,
+        )?;
+        let quote = crate::finance::cash_spot_sell_quantity(current)?;
+        let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
+        let digest = format!("{:x}", Sha256::digest(identity));
+        let claim = crate::finance::CashSpotStopClaim {
+            original_intent_id: id.into(),
+            original_plan_hash: intent.plan_hash.clone(),
+            instrument_id: intent.instrument_id,
+            client_order_id: format!("s{}", &digest[..31]),
+            trigger_price: intent.plan.stop_price,
+            quote,
+            input: current.clone(),
+            sources: sources.clone(),
+            claimed_at_ms: now,
+        };
+        let body = serde_json::to_string(&claim)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
+        tx.execute(
+            "INSERT INTO operation_receipts
+             (installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
+             VALUES(?1,?2,?3,'CASH_SPOT_STOP_POST',?4,?5,?6)",
+            params![scope.0, scope.1, key, claim.original_plan_hash, body, now],
+        )?;
+        Ok(Some(claim))
     }
 
     pub(crate) fn reserve_cash_spot_sale_sql(
