@@ -74,7 +74,7 @@ type CashRecoveryProtection = (
 
 async fn fresh_recovery_cash_protection(
     trade: okx_api::TradeApi,
-    (claim, receipt): &CashRecoveryProtection,
+    (claim, receipt): CashRecoveryProtection,
 ) -> Result<(String, i64), String> {
     let request = okx_api::CashStopOrderRequest::new(
         &claim.instrument_id,
@@ -92,7 +92,7 @@ async fn fresh_recovery_cash_protection(
     if source.algo_order_id != receipt.algo_id {
         return Err("STORAGE_RECOVERY_CASH_STOP_IDENTITY_MISMATCH".into());
     }
-    Ok((digest(&(claim, &source))?, received))
+    Ok((digest(&(&claim, &source))?, received))
 }
 
 fn verify_recovery_cash_amounts(
@@ -454,7 +454,7 @@ impl TradeService {
         let cash_balances = recovery_cash_balances(&snapshot.balance, &cash_protections)?;
         let mut managed = std::collections::BTreeSet::new();
         for check in &cash_protections {
-            fresh_recovery_cash_protection(r.execution.trade.clone(), check).await?;
+            fresh_recovery_cash_protection(r.execution.trade.clone(), check.clone()).await?;
             if !managed.insert(check.1.algo_id.clone()) {
                 return Err("STORAGE_RECOVERY_CASH_STOP_IDENTITY_MISMATCH".into());
             }
@@ -703,13 +703,14 @@ impl TradeService {
         let protections = stream::iter(protection_calls)
             .buffer_unordered(4)
             .try_collect::<Vec<_>>();
-        let cash_checks = stream::iter(
-            cash_protections
-                .iter()
-                .map(|check| fresh_recovery_cash_protection(r.execution.trade.clone(), check)),
-        )
-        .buffer_unordered(4)
-        .try_collect::<Vec<_>>();
+        let cash_calls = cash_protections
+            .clone()
+            .into_iter()
+            .map(|check| fresh_recovery_cash_protection(r.execution.trade.clone(), check))
+            .collect::<Vec<_>>();
+        let cash_checks = stream::iter(cash_calls)
+            .buffer_unordered(4)
+            .try_collect::<Vec<_>>();
         let (fresh_snapshot, fresh_algos, (after, central_received), mut protections, cash_checks) =
             tokio::try_join!(
                 async { r.observer.snapshot().await.map_err(err) },
