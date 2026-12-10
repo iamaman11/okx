@@ -1328,6 +1328,59 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
             .unwrap()
         );
+        // The recorded POST above staged a book sequence. A partial source
+        // proof is not a central debit: acknowledge revision 1 while
+        // the purchase is still partial, before terminal readback changes
+        // its original receipt state. RiskBook and SQL ACK are atomic.
+        tx.execute(
+            "UPDATE risk_meta SET book_sequence=book_sequence+1 WHERE campaign_id='cash-campaign'",
+            [],
+        )
+        .unwrap();
+        let partial = AccountStore::partial_entry_settlement_receipt_sql(
+            &tx,
+            Some(scope.0),
+            scope.1,
+            "cash-intent",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(partial.settlement_revision, 1);
+        assert!(
+            AccountStore::partial_entry_ack_pending_sql(&tx, Some(scope), "cash-intent").unwrap()
+        );
+        let settle_partial = || {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::SettleBoundEntry {
+                    request: crate::account_worker::UnifiedFinanceBoundSettlement {
+                        campaign: "cash-campaign".into(),
+                        reservation_key: partial.reservation_key.clone(),
+                        plan_sha256: partial.plan_hash.clone(),
+                        expected_sequence: sequence(),
+                        cumulative_entry_usd: partial.cumulative_entry_usd.normalize().to_string(),
+                        settlement_revision: partial.settlement_revision,
+                        source_digest: partial.source_digest.clone(),
+                    },
+                },
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            settle_partial(),
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(ref receipt)
+                if receipt.cumulative_entry_usd == partial.cumulative_entry_usd.normalize().to_string()
+        ));
+        let partial_sequence = sequence();
+        assert!(matches!(
+            settle_partial(),
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
+        ));
+        assert_eq!(sequence(), partial_sequence);
+        assert!(
+            !AccountStore::partial_entry_ack_pending_sql(&tx, Some(scope), "cash-intent").unwrap()
+        );
         let fill = page.fills[0].clone();
         assert!(matches!(
             AccountStore::verified_spot_fill_bill_id_sql(
@@ -1871,58 +1924,6 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute_batch("SAVEPOINT full_cash_stop").unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &fills_cursor).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
-        // The recorded POST above staged a book sequence. A partial source
-        // proof is not a central debit: acknowledge revision 1 before
-        // binding and settling the terminal revision 2, as Engine does.
-        tx.execute(
-            "UPDATE risk_meta SET book_sequence=book_sequence+1 WHERE campaign_id='cash-campaign'",
-            [],
-        )
-        .unwrap();
-        let partial = AccountStore::partial_entry_settlement_receipt_sql(
-            &tx,
-            Some(scope.0),
-            scope.1,
-            "cash-intent",
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(partial.settlement_revision, 1);
-        assert!(
-            AccountStore::partial_entry_ack_pending_sql(&tx, Some(scope), "cash-intent").unwrap()
-        );
-        let settle_partial = || {
-            apply_original_unified_finance_transaction(
-                &tx,
-                scope.0,
-                UnifiedFinanceWrite::SettleBoundEntry {
-                    request: crate::account_worker::UnifiedFinanceBoundSettlement {
-                        campaign: "cash-campaign".into(),
-                        reservation_key: partial.reservation_key.clone(),
-                        plan_sha256: partial.plan_hash.clone(),
-                        expected_sequence: sequence(),
-                        cumulative_entry_usd: partial.cumulative_entry_usd.normalize().to_string(),
-                        settlement_revision: partial.settlement_revision,
-                        source_digest: partial.source_digest.clone(),
-                    },
-                },
-            )
-            .unwrap()
-        };
-        assert!(matches!(
-            settle_partial(),
-            UnifiedFinanceWriteReceipt::BoundEntrySettled(ref receipt)
-                if receipt.cumulative_entry_usd == partial.cumulative_entry_usd.normalize().to_string()
-        ));
-        let partial_sequence = sequence();
-        assert!(matches!(
-            settle_partial(),
-            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
-        ));
-        assert_eq!(sequence(), partial_sequence);
-        assert!(
-            !AccountStore::partial_entry_ack_pending_sql(&tx, Some(scope), "cash-intent").unwrap()
-        );
         let entry = AccountStore::bind_terminal_entry_settlement_sql(
             &tx,
             Some(scope),
