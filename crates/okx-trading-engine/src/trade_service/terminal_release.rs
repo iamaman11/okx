@@ -500,8 +500,11 @@ impl TradeService {
                     &receipt.reservation_key,
                     &i.plan_hash,
                     if partition == "SPOT" && filled > Decimal::ZERO {
-                        Some(okx_trade_execution::finance::CashSpotPair::parse(&i.instrument_id)
-                            .ok_or("SPOT_TERMINAL_PAIR_INVALID")?.base)
+                        Some(
+                            okx_trade_execution::finance::CashSpotPair::parse(&i.instrument_id)
+                                .ok_or("SPOT_TERMINAL_PAIR_INVALID")?
+                                .base,
+                        )
                     } else {
                         None
                     },

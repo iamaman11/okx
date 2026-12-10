@@ -321,25 +321,24 @@ impl AccountStore {
                         }
                         _ => false,
                     };
-                    let (terminal_release, flat_close_digest) = if matches!(
-                        intent.state, IntentState::Filled | IntentState::Cancelled
-                    ) && unresolved
-                        && !no_post
-                        && releasing == Some(id.as_str())
-                        && intent.risk_increase
-                    {
-                        let receipt = reservation
-                            .as_ref()
-                            .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
-                        let (proof, close) = Self::cash_terminal_release_proof_sql(
-                            db, scope, &intent, receipt, now,
-                        )?;
-                        (Some(proof), close)
-                    } else {
-                        (None, None)
-                    };
-                    if !intent.risk_increase
-                        || (!(no_post && valid) && terminal_release.is_none())
+                    let (terminal_release, flat_close_digest) =
+                        if matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+                            && unresolved
+                            && !no_post
+                            && releasing == Some(id.as_str())
+                            && intent.risk_increase
+                        {
+                            let receipt = reservation
+                                .as_ref()
+                                .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
+                            let (proof, close) = Self::cash_terminal_release_proof_sql(
+                                db, scope, &intent, receipt, now,
+                            )?;
+                            (Some(proof), close)
+                        } else {
+                            (None, None)
+                        };
+                    if !intent.risk_increase || (!(no_post && valid) && terminal_release.is_none())
                     {
                         return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
                     }

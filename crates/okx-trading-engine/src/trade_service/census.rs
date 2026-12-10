@@ -193,13 +193,16 @@ impl TradeService {
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
                 // a potentially rate-admitted sequence of algo GETs.
-                // The selected positive cash close additionally needs the
-                // entire account's algo inventory, not only derivatives.
-                // Keep its actual receipt time and content in the census.
+                // The selected positive cash close uses the entire account's
+                // algo inventory instead of the derivative-only inventory.
                 let cash_algos = if release_scope.is_some_and(|s| s.cash_base.is_some()) {
-                    let inventory = r.execution.trade.pending_account_algo_risk_until(deadline())
-                        .await.map_err(err)?;
-                    if !inventory.complete_within_bound || inventory.rows != 0
+                    let inventory = r
+                        .observer
+                        .pending_account_algo_risk_until(deadline())
+                        .await
+                        .map_err(err)?;
+                    if !inventory.complete_within_bound
+                        || inventory.rows != 0
                         || !inventory.samples.is_empty()
                     {
                         return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
@@ -208,8 +211,10 @@ impl TradeService {
                 } else {
                     None
                 };
-                let algos = if held_received.is_none() {
-                    if let Some(until) = until {
+                let algos = if cash_algos.is_some() {
+                    None
+                } else if held_received.is_none() {
+                    Some(if let Some(until) = until {
                         r.observer
                             .pending_derivative_risk_algos_until(until)
                             .await
@@ -219,20 +224,20 @@ impl TradeService {
                             .pending_derivative_risk_algos()
                             .await
                             .map_err(|e| report("ALGO_INVENTORY_NORMAL", err(e)))?
-                    }
+                    })
                 } else {
-                    // POST-HELD is still within the original Execute's
-                    // monotonic deadline. Previously this branch made 16
-                    // derivative-algo GETs with immediate local rate admission,
-                    // turning a safe NO-SEND throttle into a definitive reject
-                    // of an already durable HELD intent. Use the same bounded
-                    // authenticated read admission as pre-reserve; a missing
-                    // page, changed generation or expired deadline still
-                    // prevents BEGIN_POST.
-                    r.observer
-                        .pending_derivative_risk_algos_until(until.ok_or("POST_DEADLINE_MISSING")?)
-                        .await
-                        .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?
+                    // POST-HELD retains the original bounded read budget.
+                    Some(
+                        r.observer
+                            .pending_derivative_risk_algos_until(until.ok_or("POST_DEADLINE_MISSING")?)
+                            .await
+                            .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?,
+                    )
+                };
+                let (algo_complete, algo_received, algo_samples) = match (&algos, &cash_algos) {
+                    (Some(a), None) => (a.complete_within_bound, a.received_at_ms, &a.samples),
+                    (None, Some(a)) => (a.complete_within_bound, a.received_at_ms, &a.samples),
+                    _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
                 let snapshot = if let Some(witness) = selected {
                     verify_post_held_selected(
@@ -284,7 +289,7 @@ impl TradeService {
                     let fresh_rate = Self::usd_conversion(&snapshot)?.usd_per_usdt;
                     verify_post_held_fx(original_rate, &fresh_rate)?;
                 }
-                if !algos.complete_within_bound
+                if !algo_complete
                     || snapshot.account_uid_fingerprint != c.uid_fingerprint
                 {
                     return Err("COHORT_EVIDENCE_INCOMPLETE".into());
@@ -292,7 +297,7 @@ impl TradeService {
                 // This is the earliest REST response across every pending
                 // derivative-algo scope. Complete coverage is insufficient
                 // if the underlying source timestamp is absent or stale.
-                let algo_source_floor = verified_algo_source_time(algos.received_at_ms, now())
+                let algo_source_floor = verified_algo_source_time(algo_received, now())
                     .map_err(|e| report("ALGO_SOURCE_FRESHNESS", e))?;
                 let mut managed_algos = std::collections::BTreeSet::new();
                 // Native reads all local obligations and financial facts in
@@ -414,8 +419,7 @@ impl TradeService {
                         covered_order_count += 1;
                     }
                 }
-                let observed_algos = algos
-                    .samples
+                let observed_algos = algo_samples
                     .iter()
                     .map(|a| a.algo_order_id.clone())
                     .collect::<std::collections::BTreeSet<_>>();
@@ -437,7 +441,7 @@ impl TradeService {
                 // in the SAME SQL owner before allowing the first to RELEASE.
                 // A stale/unknown lot, live algo or pending order never qualifies.
                 let venue_empty_for_terminal_peers = release_scope.is_some()
-                    && algos.samples.is_empty()
+                    && algo_samples.is_empty()
                     && snapshot.pending_orders.is_empty()
                     && snapshot
                         .positions
@@ -465,7 +469,10 @@ impl TradeService {
                     })
                 });
                 if let Some(base) = release_scope.and_then(|scope| scope.cash_base) {
-                    if !cash_release_matched || !snapshot.pending_orders.is_empty() || cash_algos.is_none() {
+                    if !cash_release_matched
+                        || !snapshot.pending_orders.is_empty()
+                        || cash_algos.is_none()
+                    {
                         return Err("SPOT_TERMINAL_ACCOUNT_OBLIGATIONS_UNRESOLVED".into());
                     }
                     verify_cash_terminal_balance(&snapshot.balance, base)?;
@@ -515,10 +522,6 @@ impl TradeService {
                 )
                 .map_err(|e| report("FINANCIAL_SOURCE_FLOOR", e))?
                 .min(algo_source_floor);
-                let source_floor = match &cash_algos {
-                    Some(inventory) => source_floor.min(verified_algo_source_time(inventory.received_at_ms, now())?),
-                    None => source_floor,
-                };
                 // Bind SQL source quality and financial state to the same
                 // content proof as the account and conditional-order reads.
                 let data = digest(&(
@@ -546,7 +549,7 @@ impl TradeService {
                     covered_position_count,
                     snapshot.pending_orders.len(),
                     covered_order_count,
-                    algos.samples.len(),
+                    algo_samples.len(),
                     managed_algos.len(),
                 )?;
                 let occupancy = RiskAccountOccupancy {
@@ -644,7 +647,10 @@ pub(super) fn verified_algo_source_time(
 /// belonging to another purchase does not disprove this original close.
 /// Reject liabilities, frozen or unavailable amounts instead of counting
 /// them as settled cash.
-fn verify_cash_terminal_balance(balance: &okx_observation::AccountBalanceState, base: &str) -> Result<(), String> {
+fn verify_cash_terminal_balance(
+    balance: &okx_observation::AccountBalanceState,
+    base: &str,
+) -> Result<(), String> {
     let mut rows = balance.details.iter().filter(|row| row.currency == base);
     let Some(row) = rows.next() else {
         return Ok(());
@@ -652,11 +658,27 @@ fn verify_cash_terminal_balance(balance: &okx_observation::AccountBalanceState, 
     if rows.next().is_some() {
         return Err("SPOT_TERMINAL_BASE_BALANCE_AMBIGUOUS".into());
     }
-    let cash = dec(row.cash_balance.as_deref().ok_or("SPOT_TERMINAL_CASH_BALANCE_MISSING")?)?;
-    let available = dec(row.available_balance.as_deref().ok_or("SPOT_TERMINAL_AVAILABLE_BALANCE_MISSING")?)?;
-    let frozen = dec(row.frozen_balance.as_deref().ok_or("SPOT_TERMINAL_FROZEN_BALANCE_MISSING")?)?;
-    let liabilities = dec(row.liabilities.as_deref().ok_or("SPOT_TERMINAL_LIABILITIES_MISSING")?)?;
-    if cash < Decimal::ZERO || available != cash || frozen != Decimal::ZERO || liabilities != Decimal::ZERO {
+    let cash = dec(row
+        .cash_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_CASH_BALANCE_MISSING")?)?;
+    let available = dec(row
+        .available_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_AVAILABLE_BALANCE_MISSING")?)?;
+    let frozen = dec(row
+        .frozen_balance
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_FROZEN_BALANCE_MISSING")?)?;
+    let liabilities = dec(row
+        .liabilities
+        .as_deref()
+        .ok_or("SPOT_TERMINAL_LIABILITIES_MISSING")?)?;
+    if cash < Decimal::ZERO
+        || available != cash
+        || frozen != Decimal::ZERO
+        || liabilities != Decimal::ZERO
+    {
         return Err("SPOT_TERMINAL_BASE_BALANCE_UNPROVEN".into());
     }
     Ok(())

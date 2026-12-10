@@ -748,7 +748,13 @@ impl TradeService {
             ) {
             match previous_protection {
                 super::super::cash_spot::CashSpotProtectionReadback::NotClaimed => {
-                    self.recover_cash_stop(r, &intent, deadline(), local_owned_base.as_deref().is_some_and(|qty| qty != "0")).await
+                    self.recover_cash_stop(
+                        r,
+                        &intent,
+                        deadline(),
+                        local_owned_base.as_deref().is_some_and(|qty| qty != "0"),
+                    )
+                    .await
                 }
                 result => result,
             }
@@ -758,30 +764,40 @@ impl TradeService {
         let protection = self
             .settle_cash_stop_readback(r, protection, deadline())
             .await;
-        let flat_candidate = !zero_fill_proven && order_verified
+        let flat_candidate = !zero_fill_proven
+            && order_verified
             && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
-            && matches!(incremental_entry, IncrementalEntrySettlement::VerifiedOrNoChange)
+            && matches!(
+                incremental_entry,
+                IncrementalEntrySettlement::VerifiedOrNoChange
+            )
             && local_owned_base.as_deref() == Some("0");
-        let central_release = if flat_candidate && super::super::cash_spot::CASH_EXECUTION_ACCEPTED {
+        let central_release = if flat_candidate && super::super::cash_spot::CASH_EXECUTION_ACCEPTED
+        {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
             match self.release_cash_terminal(r, &intent, order).await {
                 Ok(()) => CentralRelease::Verified {
                     proof: Some("SPOT_FULL_CLOSE_TERMINAL"),
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(&intent.intent_id)),
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &intent.intent_id,
+                    )),
                 },
                 Err(failure) => CentralRelease::Pending {
                     reason_code: failure.reason_code.clone(),
                     scope: "intent",
                     next_action: "trade.status",
                     failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(&intent.intent_id)),
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &intent.intent_id,
+                    )),
                     diagnostic: Some(Box::new(failure)),
                 },
             }
         } else {
             central_release
         };
-        let financial_complete = financial_complete || (flat_candidate && central_release.is_settled());
+        let financial_complete =
+            financial_complete || (flat_candidate && central_release.is_settled());
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {
@@ -857,7 +873,9 @@ impl TradeService {
                     incremental_entry_settlement: incremental_entry,
                     central_release,
                     financial_complete,
-                    remaining_exposure: if (zero_fill_proven || flat_candidate) && financial_complete {
+                    remaining_exposure: if (zero_fill_proven || flat_candidate)
+                        && financial_complete
+                    {
                         "zero"
                     } else if local_owned_base.is_some() {
                         "local_owned_unverified_at_venue"

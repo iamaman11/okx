@@ -1892,7 +1892,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute(
             "UPDATE risk_meta SET book_sequence=book_sequence+1 WHERE campaign_id='cash-campaign'",
             [],
-        ).unwrap();
+        )
+        .unwrap();
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-intent")).is_err());
         let settled = apply_original_unified_finance_transaction(
             &tx,
@@ -1908,8 +1909,12 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                     source_digest: entry.source_digest.clone(),
                 },
             },
-        ).unwrap();
-        assert!(matches!(settled, UnifiedFinanceWriteReceipt::BoundEntrySettled(_)));
+        )
+        .unwrap();
+        assert!(matches!(
+            settled,
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
+        ));
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, None).is_err());
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-peer")).is_err());
         let (_, cash, _) =
@@ -1930,25 +1935,47 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 ..census.clone()
             },
         };
-        let resolve_positive = || apply_original_unified_finance_transaction(
-            &tx, scope.0, UnifiedFinanceWrite::ResolveTerminal {
-                campaign: "cash-campaign".into(), input: positive_release.clone(),
-            },
-        ).unwrap();
-        assert!(matches!(resolve_positive(), UnifiedFinanceWriteReceipt::Risk(
-            crate::risk::UnifiedRiskDecision::TerminalReleased { replayed: false, .. }
-        )));
+        let resolve_positive = || {
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::ResolveTerminal {
+                    campaign: "cash-campaign".into(),
+                    input: positive_release.clone(),
+                },
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            resolve_positive(),
+            UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::TerminalReleased {
+                replayed: false,
+                ..
+            })
+        ));
         let released_sequence = sequence();
-        assert!(matches!(resolve_positive(), UnifiedFinanceWriteReceipt::Risk(
-            crate::risk::UnifiedRiskDecision::TerminalReleased { replayed: true, .. }
-        )));
+        assert!(matches!(
+            resolve_positive(),
+            UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::TerminalReleased {
+                replayed: true,
+                ..
+            })
+        ));
         assert_eq!(sequence(), released_sequence);
         let totals: (String, String, String, String) = tx.query_row(
             "SELECT global_reserved_usdt,loss_reserved_usd,entry_reserved_usd,entry_consumed_usd
              FROM risk_meta WHERE campaign_id='cash-campaign'",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).unwrap();
-        assert_eq!(totals, ("0".into(), "0".into(), "0".into(), entry.cumulative_entry_usd.normalize().to_string()));
+        assert_eq!(
+            totals,
+            (
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                entry.cumulative_entry_usd.normalize().to_string()
+            )
+        );
         tx.execute_batch("ROLLBACK TO full_cash_stop; RELEASE full_cash_stop")
             .unwrap();
 
