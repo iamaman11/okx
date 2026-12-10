@@ -773,15 +773,15 @@ pub(super) enum CashSpotProtectionReadback {
 }
 
 impl TradeService {
-    /// A first stop submission uses the same account capacity, current
+    /// Every protection attempt uses the same account capacity, fresh
     /// observations, durable claim and signed TradeApi as the manual sale.
-    /// The caller retains the product acceptance fence until trigger and
-    /// cancellation settlement are accepted.
+    /// A successor must name the exact predecessor observed at Status.
     async fn submit_cash_stop(
         &self,
         resource: &AccountResources,
         intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
         until: Instant,
+        predecessor: Option<&str>,
     ) -> Result<CashSpotStopClaim, String> {
         self.verify_runtime_finance_route(resource)?;
         if resource.configuration.account_key.environment
@@ -794,6 +794,21 @@ impl TradeService {
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
         self.authority(resource, None).await?;
+        let (owner, account) = resource.execution.store.scope();
+        let latest = owner
+            .cash_spot_stop_claim(until, account.to_owned(), intent.intent_id.clone())
+            .await
+            .map_err(err)?;
+        let attempt = match latest {
+            Some(claim) if predecessor == Some(claim.client_order_id.as_str()) => {
+                claim.attempt.checked_add(1).ok_or("SPOT_STOP_ATTEMPT_RANGE")?
+            }
+            // A concurrent Status already advanced this attempt. Read the
+            // current claim, never create a second successor from stale evidence.
+            Some(claim) => return Ok(claim),
+            None if predecessor.is_none() => 1,
+            None => return Err("SPOT_STOP_PREDECESSOR_MISSING".into()),
+        };
         let generation = resource.private_ws.status().await.connection_generation;
         let clock = resource
             .execution
@@ -807,12 +822,11 @@ impl TradeService {
         let limits = observed.stop_limits(intent.plan.stop_price)?;
         let quote = cash_spot_sell_quantity(&input).map_err(err)?;
         limits.verify(intent.plan.stop_price, &quote).map_err(err)?;
-        let (owner, account) = resource.execution.store.scope();
         let client = cash_spot_stop_client_id(
             (owner.installation_id(), account),
             &intent.intent_id,
             &intent.plan_hash,
-            1,
+            attempt,
         )
         .map_err(err)?;
         let request = okx_api::CashStopOrderRequest::new(
@@ -849,7 +863,7 @@ impl TradeService {
                 until,
                 account.to_owned(),
                 intent.intent_id.clone(),
-                1,
+                attempt,
                 input,
                 limits,
                 sources,
@@ -864,7 +878,8 @@ impl TradeService {
                 .map_err(err)?
                 .ok_or("SPOT_STOP_CLAIM_MISSING".into());
         };
-        if claim.client_order_id != client
+        if claim.attempt != attempt
+            || claim.client_order_id != client
             || claim.quote != quote
             || claim.trigger_price != intent.plan.stop_price
         {
@@ -907,7 +922,7 @@ impl TradeService {
         if generation == 0 || !resource.source_identity_ready().await {
             return Err("SPOT_STOP_ACCOUNT_SOURCE_UNVERIFIED".into());
         }
-        let mut readback = self.recover_cash_stop(resource, intent, until, false).await;
+        let mut readback = self.recover_cash_stop(resource, intent, until).await;
         if let CashSpotProtectionReadback::LiveOrderVerified { receipt, .. } = &readback {
             let request = okx_api::CancelAlgoOrderRequest {
                 instrument_id: intent.instrument_id.clone(),
@@ -971,7 +986,7 @@ impl TradeService {
                 }
                 ProtectionCleanupStep::Inspect | ProtectionCleanupStep::Confirmed => {}
             }
-            readback = self.recover_cash_stop(resource, intent, until, false).await;
+            readback = self.recover_cash_stop(resource, intent, until).await;
         }
         match &readback {
             CashSpotProtectionReadback::NotClaimed => return Ok(false),
@@ -1066,15 +1081,49 @@ impl TradeService {
         }
     }
 
-    /// Previously claimed stop recovery is read-only at the venue; only a
-    /// new accepted product lifecycle can acquire a first send grant.
+    /// Called only after entry settlement and source capture. An unresolved
+    /// child or ambiguous POST is readback-only. A known venue failure is
+    /// not an automatic retry loop. The original SQL owner still verifies
+    /// every predecessor and excludes pending ordinary sale reservations.
+    pub(super) async fn ensure_cash_stop_after_capture(
+        &self,
+        resource: &AccountResources,
+        intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
+        until: Instant,
+        readback: CashSpotProtectionReadback,
+    ) -> CashSpotProtectionReadback {
+        if !CASH_EXECUTION_ACCEPTED {
+            return readback;
+        }
+        let predecessor = match &readback {
+            CashSpotProtectionReadback::NotClaimed => None,
+            CashSpotProtectionReadback::TerminalWithoutChild { proof, .. }
+                if proof.state == "canceled" =>
+            {
+                Some(proof.stop_client_id.as_str())
+            }
+            CashSpotProtectionReadback::TriggeredSaleSettled { settlement, .. }
+                if settlement.remaining_base > Decimal::ZERO =>
+            {
+                Some(settlement.terminal.binding.stop_client_id.as_str())
+            }
+            _ => return readback,
+        };
+        match self.submit_cash_stop(resource, intent, until, predecessor).await {
+            Ok(_) => self.recover_cash_stop(resource, intent, until).await,
+            Err(reason) => CashSpotProtectionReadback::Pending {
+                reason_code: crate::diagnostics::safe_code(&reason, "SPOT_STOP_REARM_PENDING"),
+            },
+        }
+    }
+
+    /// Previously claimed stop recovery is read-only at the venue.
     /// The signed exchange source must independently match the durable claim.
     pub(super) async fn recover_cash_stop(
         &self,
         resource: &AccountResources,
         intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
         until: Instant,
-        allow_submit: bool,
     ) -> CashSpotProtectionReadback {
         let result: Result<CashSpotProtectionReadback, String> = async {
             let (owner, account) = resource.execution.store.scope();
@@ -1084,9 +1133,6 @@ impl TradeService {
                 .map_err(err)?
             {
                 Some(claim) => claim,
-                None if allow_submit && CASH_EXECUTION_ACCEPTED => {
-                    self.submit_cash_stop(resource, intent, until).await?
-                }
                 None => return Ok(CashSpotProtectionReadback::NotClaimed),
             };
             let generation = resource.private_ws.status().await.connection_generation;

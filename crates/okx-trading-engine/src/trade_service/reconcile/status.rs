@@ -616,7 +616,7 @@ impl TradeService {
         let previous_protection = if order_verified
             && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
         {
-            self.recover_cash_stop(r, &intent, deadline(), false).await
+            self.recover_cash_stop(r, &intent, deadline()).await
         } else {
             super::super::cash_spot::CashSpotProtectionReadback::NotEvaluated
         };
@@ -739,31 +739,23 @@ impl TradeService {
         } else {
             (None, None)
         };
+        let protection = self
+            .settle_cash_stop_readback(r, previous_protection, deadline())
+            .await;
         let protection = if order_verified
             && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
             && !zero_fill_proven
             && matches!(
                 incremental_entry,
                 IncrementalEntrySettlement::VerifiedOrNoChange
-            ) {
-            match previous_protection {
-                super::super::cash_spot::CashSpotProtectionReadback::NotClaimed => {
-                    self.recover_cash_stop(
-                        r,
-                        &intent,
-                        deadline(),
-                        local_owned_base.as_deref().is_some_and(|qty| qty != "0"),
-                    )
-                    .await
-                }
-                result => result,
-            }
+            )
+            && local_owned_base.as_deref().is_some_and(|qty| qty != "0")
+        {
+            self.ensure_cash_stop_after_capture(r, &intent, deadline(), protection)
+                .await
         } else {
-            previous_protection
+            protection
         };
-        let protection = self
-            .settle_cash_stop_readback(r, protection, deadline())
-            .await;
         let flat_candidate = !zero_fill_proven
             && order_verified
             && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)

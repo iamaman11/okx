@@ -1822,6 +1822,22 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         };
         assert!(rearm(3, 58).is_err());
         assert!(rearm(2, 56).is_err());
+        tx.execute_batch("SAVEPOINT rearm_peer_sale").unwrap();
+        AccountStore::reserve_cash_spot_sale_sql(
+            &tx,
+            scope,
+            &sale.intent_id,
+            &input,
+            &observed(58),
+            58,
+        )
+        .unwrap();
+        assert!(matches!(
+            rearm(2, 59),
+            Err(StoreError::Invalid("SPOT_SALE_PEER_BASE_UNRESOLVED"))
+        ));
+        tx.execute_batch("ROLLBACK TO rearm_peer_sale; RELEASE rearm_peer_sale")
+            .unwrap();
         let next = rearm(2, 58).unwrap().unwrap();
         assert_eq!(next.attempt, 2);
         assert_ne!(next.client_order_id, claim.client_order_id);
