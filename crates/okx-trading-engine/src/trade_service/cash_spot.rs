@@ -757,6 +757,10 @@ pub(super) enum CashSpotProtectionReadback {
         venue_order: okx_api::TradeOrderDetails,
         reason_code: &'static str,
     },
+    TerminalWithoutChild {
+        proof: okx_trade_execution::finance::CashSpotStopNoChild,
+        reason_code: &'static str,
+    },
     TriggeredSaleSettled {
         settlement: okx_trade_execution::finance::CashSpotStopSettlement,
         central_risk_release: &'static str,
@@ -1025,6 +1029,42 @@ impl TradeService {
                     binding,
                     venue_order: order,
                     reason_code: "SPOT_STOP_TRIGGER_FINANCIAL_SETTLEMENT_PENDING",
+                });
+            }
+            if matches!(source.state.as_str(), "canceled" | "order_failed") {
+                let venue_at = request.verify_no_child_terminal(&source).map_err(err)?;
+                let inventory = resource.observer.pending_account_algo_risk_until(until).await.map_err(err)?;
+                // A truncated sample must never prove absence of our algo.
+                if !inventory.complete_within_bound || inventory.rows != inventory.samples.len()
+                    || inventory.samples.iter().any(|row| row.algo_order_id == source.algo_order_id
+                        || row.client_order_id == claim.client_order_id)
+                {
+                    return Err("SPOT_STOP_NO_CHILD_INVENTORY_UNPROVEN".into());
+                }
+                let inventory_at = i64::try_from(inventory.received_at_ms)
+                    .map_err(|_| "SPOT_STOP_NO_CHILD_INVENTORY_TIME")?;
+                if inventory_at < venue_at || resource.private_ws.status().await.connection_generation != generation
+                    || !resource.source_identity_ready().await || Instant::now() >= until
+                    || !crate::config::evidence_fresh(inventory_at, now(), crate::config::ACCOUNT_MAX_AGE_MS)
+                {
+                    return Err("SPOT_STOP_NO_CHILD_SOURCE_CHANGED".into());
+                }
+                let proof = okx_trade_execution::finance::CashSpotStopNoChild {
+                    original_intent_id: claim.original_intent_id,
+                    original_plan_hash: claim.original_plan_hash,
+                    instrument_id: claim.instrument_id,
+                    stop_client_id: claim.client_order_id,
+                    algo_id: source.algo_order_id.clone(),
+                    state: source.state.clone(),
+                    failure_code: source.failure_code.clone(),
+                    venue_updated_at_ms: venue_at,
+                    inventory_read_at_ms: inventory_at,
+                    source_digest: super::digest(&(&source, &inventory))?,
+                };
+                let proof = owner.record_cash_stop_no_child(until, account.to_owned(), proof).await.map_err(err)?;
+                return Ok(CashSpotProtectionReadback::TerminalWithoutChild {
+                    proof,
+                    reason_code: "SPOT_STOP_TERMINAL_WITHOUT_CHILD_EXPOSURE_REMAINS",
                 });
             }
             request.verify_live(&source).map_err(err)?;

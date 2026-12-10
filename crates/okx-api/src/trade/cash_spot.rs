@@ -171,6 +171,7 @@ impl CashStopOrderRequest {
     pub fn verify_live(&self, source: &TradeAlgoOrderDetails) -> Result<(), OkxError> {
         self.verify_terms(source)?;
         if source.state != "live"
+            || !matches!(source.failure_code.as_str(), "" | "0")
             || !source.child_order_ids.is_empty()
             || !source.latest_order_id.is_empty()
         {
@@ -197,7 +198,7 @@ impl CashStopOrderRequest {
             || source.order_type != "conditional"
             || !matches!(source.position_side.as_str(), "" | "net")
             || !source.close_fraction.is_empty()
-            || !matches!(source.failure_code.as_str(), "" | "0")
+            || !source.child_algo_ids.is_empty()
             || !source.take_profit_trigger_price.is_empty()
             || !source.take_profit_order_price.is_empty()
             || source.stop_loss_trigger_price_type != "last"
@@ -210,6 +211,34 @@ impl CashStopOrderRequest {
         Ok(())
     }
 
+    /// A terminal algo may be canceled or fail before creating a child.
+    /// Require explicit zero actual size, native identity and terminal time.
+    /// A partial failure, unknown state or absent quantity is not proof.
+    pub fn verify_no_child_terminal(
+        &self,
+        source: &TradeAlgoOrderDetails,
+    ) -> Result<i64, OkxError> {
+        self.verify_terms(source)?;
+        let invalid = || OkxError::Response("SPOT_STOP_NO_CHILD_UNVERIFIED".into());
+        let updated = source.update_time_ms.parse::<i64>().map_err(|_| invalid())?;
+        let valid_state = match source.state.as_str() {
+            "canceled" => matches!(source.failure_code.as_str(), "" | "0"),
+            "order_failed" => source.failure_code.parse::<u32>().is_ok_and(|code| code > 0),
+            _ => false,
+        };
+        if !valid_state
+            || updated <= 0
+            || source.actual_size.parse::<Decimal>().ok() != Some(Decimal::ZERO)
+            || !source.latest_order_id.is_empty()
+            || !source.child_order_ids.is_empty()
+            || (!source.trigger_time_ms.is_empty()
+                && source.trigger_time_ms.parse::<i64>().ok().is_none_or(|t| t < 0 || t > updated))
+        {
+            return Err(invalid());
+        }
+        Ok(updated)
+    }
+
     /// The native single conditional sell can spawn one regular order.
     /// Multiple children are not a proven single sale. No execution is
     /// inferred from "effective" or actualSz.
@@ -220,6 +249,7 @@ impl CashStopOrderRequest {
         self.verify_terms(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_TRIGGER_SOURCE_UNVERIFIED".into());
         if source.state != "effective"
+            || !matches!(source.failure_code.as_str(), "" | "0")
             || source.child_order_ids.len() != 1
             || source
                 .trigger_time_ms
@@ -348,6 +378,41 @@ mod tests {
                     .triggered_order_id(&serde_json::from_value(bad).unwrap())
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn cash_stop_terminal_without_child_requires_explicit_zero_and_exact_state() {
+        let request =
+            CashStopOrderRequest::new("BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100))
+                .unwrap();
+        let canceled = json!({
+            "instId":"BTC-USDT","algoId":"123","algoClOrdId":"cashstop001",
+            "state":"canceled","tdMode":"cash","side":"sell","ordType":"conditional",
+            "sz":"1","slTriggerPx":"100","slTriggerPxType":"last","slOrdPx":"-1",
+            "ordId":"","ordIdList":[],"actualSz":"0","uTime":"55","failCode":""
+        });
+        let source = serde_json::from_value(canceled.clone()).unwrap();
+        assert_eq!(request.verify_no_child_terminal(&source).unwrap(), 55);
+        let mut failed = canceled.clone();
+        failed["state"] = json!("order_failed");
+        failed["failCode"] = json!("51008");
+        assert_eq!(request.verify_no_child_terminal(&serde_json::from_value(failed).unwrap()).unwrap(), 55);
+        for (field, value) in [
+            ("state", json!("partially_failed")),
+            ("state", json!("order_failed")),
+            ("actualSz", json!("")),
+            ("actualSz", json!("0.001")),
+            ("ordIdList", json!(["456"])),
+            ("subAlgoIdList", json!(["789"])),
+            ("ordId", json!("456")),
+            ("algoClOrdId", json!("foreign")),
+            ("uTime", json!("0")),
+            ("triggerTime", json!("56")),
+        ] {
+            let mut bad = canceled.clone();
+            bad[field] = value;
+            assert!(request.verify_no_child_terminal(&serde_json::from_value(bad).unwrap()).is_err());
         }
     }
 

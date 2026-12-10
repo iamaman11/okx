@@ -840,7 +840,8 @@ impl AccountStore {
              AND c.kind='CASH_SPOT_STOP_POST' AND c.committed_at<=?4
              AND NOT EXISTS(SELECT 1 FROM operation_receipts t
                WHERE t.installation_id=i.installation_id AND t.account_key=i.account_key
-               AND t.operation_id='cash-stop-trigger:'||i.intent_id))",
+               AND t.operation_id IN('cash-stop-trigger:'||i.intent_id,
+                                     'cash-stop-no-child:'||i.intent_id)))",
             params![scope.0, scope.1, instrument, at],
             |r| r.get(0),
         )?;
@@ -887,6 +888,9 @@ impl AccountStore {
             if live.algo_id != trigger.algo_id {
                 return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
             }
+        }
+        if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{id}"))?.is_some() {
+            return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CHILD_CONFLICT"));
         }
         let key = format!("cash-stop-trigger:{id}");
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
@@ -963,6 +967,9 @@ impl AccountStore {
         .is_some()
         {
             return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"));
+        }
+        if Self::operation_sql(db, Some(scope), &format!("cash-stop-no-child:{}", p.intent_id))?.is_some() {
+            return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TERMINAL"));
         }
         let owned = Self::verify_cash_owned_inventory_sql(
             db,

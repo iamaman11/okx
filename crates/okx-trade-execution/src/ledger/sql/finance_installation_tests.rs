@@ -1655,6 +1655,46 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         let bind = |t: &crate::finance::CashSpotStopTrigger| {
             AccountStore::bind_cash_spot_stop_trigger_sql(&tx, scope, t, 56)
         };
+        tx.execute_batch("SAVEPOINT stop_no_child").unwrap();
+        let canceled = crate::finance::CashSpotStopNoChild {
+            original_intent_id: claim.original_intent_id.clone(),
+            original_plan_hash: claim.original_plan_hash.clone(),
+            instrument_id: claim.instrument_id.clone(),
+            stop_client_id: claim.client_order_id.clone(),
+            algo_id: "123".into(),
+            state: "canceled".into(),
+            failure_code: String::new(),
+            venue_updated_at_ms: 54,
+            inventory_read_at_ms: 55,
+            source_digest: "d".repeat(64),
+        };
+        let record = |proof: &crate::finance::CashSpotStopNoChild| {
+            AccountStore::record_cash_stop_no_child_sql(&tx, scope, proof, 56)
+        };
+        let mut bad = canceled.clone();
+        bad.algo_id = "124".into();
+        assert!(record(&bad).is_err());
+        bad = canceled.clone();
+        bad.state = "partially_failed".into();
+        assert!(record(&bad).is_err());
+        assert_eq!(record(&canceled).unwrap(), canceled);
+        assert_eq!(record(&canceled).unwrap(), canceled);
+        assert!(bind(&trigger).is_err());
+        assert!(verify_stop(&protection).is_err());
+        assert!(stop(&input).unwrap().is_none());
+        assert!(!AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 56).unwrap());
+        assert!(!AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap());
+        let mut covered_fills = fills_cursor.clone();
+        covered_fills.watermark = 55;
+        let mut covered_bills = bills_cursor.clone();
+        covered_bills.watermark = 55;
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &covered_fills).unwrap();
+        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &covered_bills).unwrap();
+        assert!(AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 57).unwrap());
+        assert_eq!(AccountStore::verify_cash_owned_inventory_sql(
+            &tx, scope, &claim.instrument_id, &claim.original_intent_id, &claim.original_plan_hash,
+        ).unwrap(), input.owned_base);
+        tx.execute_batch("ROLLBACK TO stop_no_child; RELEASE stop_no_child").unwrap();
         let mut foreign = trigger.clone();
         foreign.algo_id = "124".into();
         assert!(bind(&foreign).is_err());

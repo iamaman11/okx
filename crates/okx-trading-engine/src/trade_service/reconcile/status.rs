@@ -820,6 +820,11 @@ impl TradeService {
             "SPOT_ZERO_FILL_RELEASE_PENDING"
         } else if matches!(
             &protection,
+            super::super::cash_spot::CashSpotProtectionReadback::TerminalWithoutChild { .. }
+        ) {
+            "SPOT_STOP_TERMINAL_WITHOUT_CHILD_EXPOSURE_REMAINS"
+        } else if matches!(
+            &protection,
             super::super::cash_spot::CashSpotProtectionReadback::TriggeredSaleSettled { .. }
         ) {
             "SPOT_STOP_SALE_SETTLED_CENTRAL_RISK_PENDING"

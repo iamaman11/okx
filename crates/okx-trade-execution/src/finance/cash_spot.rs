@@ -337,6 +337,23 @@ pub struct CashSpotStopTrigger {
     pub source_digest: String,
 }
 
+/// The native stop ended without a regular or algo child. This is not
+/// a sale or a release of the original purchase risk.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopNoChild {
+    pub original_intent_id: String,
+    pub original_plan_hash: String,
+    pub instrument_id: String,
+    pub stop_client_id: String,
+    pub algo_id: String,
+    pub state: String,
+    pub failure_code: String,
+    pub venue_updated_at_ms: i64,
+    pub inventory_read_at_ms: i64,
+    pub source_digest: String,
+}
+
 /// Signed terminal child observation, from an independently verified order.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
