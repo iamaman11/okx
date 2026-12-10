@@ -265,6 +265,26 @@ pub(in crate::trade_service) struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
+// Neither a pending read nor a lost POST acknowledgement permits another send.
+fn cash_send_state(
+    state: &IntentState,
+    no_send: bool,
+    order_verified: bool,
+    rejection_verified: bool,
+) -> &'static str {
+    if no_send || matches!(state, IntentState::Prepared | IntentState::Reserved) {
+        "NOT_STARTED"
+    } else if order_verified {
+        "VENUE_ORDER_VERIFIED"
+    } else if rejection_verified {
+        "VENUE_REJECTION_VERIFIED"
+    } else if matches!(state, IntentState::Posting | IntentState::Unknown) {
+        "OUTCOME_UNKNOWN_NO_RESUBMIT"
+    } else {
+        "NOT_EVALUATED"
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
@@ -284,6 +304,7 @@ pub(in crate::trade_service) struct CashSpotStatus {
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotSaleStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
+    send_state: &'static str,
     venue_order: Option<okx_api::TradeOrderDetails>,
     venue_rejection_code: Option<String>,
     reason_code: String,
@@ -467,6 +488,40 @@ impl TradeService {
             .map(|(wire, _recovery)| wire)
     }
 
+    // One ordinary cash order observation path. Product-specific terms
+    // are verified before the existing SQL owner records the readback.
+    // No send permission or financial completion is derived here.
+    async fn observe_cash_order<P>(
+        &self,
+        r: &AccountResources,
+        intent: &StoredIntent<P>,
+        verify: fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<(IntentState, Decimal), String>,
+    ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
+        let read = r
+            .execution
+            .trade
+            .order_by_client_id_until(
+                &intent.instrument_id,
+                &intent.client_order_id,
+                deadline(),
+            )
+            .await
+            .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
+        let (state, filled) = verify(intent, &read)?;
+        r.execution
+            .store
+            .record_order_readback(
+                deadline(),
+                intent.intent_id.clone(),
+                read.order_id.clone(),
+                state,
+                filled,
+            )
+            .await
+            .map_err(err)?;
+        Ok((read, state, filled))
+    }
+
     async fn status_cash_spot(
         &self,
         r: &Arc<AccountResources>,
@@ -554,58 +609,35 @@ impl TradeService {
                     | IntentState::Filled
                     | IntentState::Cancelled
             ) {
-            match r
-                .execution
-                .trade
-                .order_by_client_id_until(
-                    &intent.instrument_id,
-                    &intent.client_order_id,
-                    deadline(),
-                )
+            match self
+                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_order)
                 .await
             {
-                Ok(order) => match super::super::cash_spot::verify_cash_order(&intent, &order) {
-                    Ok((state, filled)) => {
-                        // Cash terminal readback goes through the same SQL
-                        // owner: exact replay is read-only, conflicts fail.
-                        r.execution
+                Ok((order, _, _)) => {
+                    if !intent.state.terminal() {
+                        let saved = r
+                            .execution
                             .store
-                            .record_order_readback(
+                            .lookup_product_intent(
                                 deadline(),
-                                intent.intent_id.clone(),
-                                order.order_id.clone(),
-                                state,
-                                filled,
+                                crate::execution_store::IntentLookup::new(
+                                    okx_trade_execution::TradeIntentLookup::IntentId(
+                                        intent.intent_id.clone(),
+                                    ),
+                                )
+                                .map_err(err)?,
                             )
                             .await
                             .map_err(err)?;
-                        if !intent.state.terminal() {
-                            let saved = r
-                                .execution
-                                .store
-                                .lookup_product_intent(
-                                    deadline(),
-                                    crate::execution_store::IntentLookup::new(
-                                        okx_trade_execution::TradeIntentLookup::IntentId(
-                                            intent.intent_id.clone(),
-                                        ),
-                                    )
-                                    .map_err(err)?,
-                                )
-                                .await
-                                .map_err(err)?;
-                            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) =
-                                saved
-                            else {
-                                return Err("SPOT_PREPARED_INTENT_MISSING".into());
-                            };
-                            intent = saved;
-                        }
-                        (Some(order), None)
+                        let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
+                        else {
+                            return Err("SPOT_PREPARED_INTENT_MISSING".into());
+                        };
+                        intent = saved;
                     }
-                    Err(reason) => (None, Some(reason)),
-                },
-                Err(_) => (None, Some("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into())),
+                    (Some(order), None)
+                }
+                Err(reason) => (None, Some(reason)),
             }
         } else {
             (None, None)
@@ -854,17 +886,12 @@ impl TradeService {
         } else {
             "not_evaluated"
         };
+        let send_state = cash_send_state(&intent.state, no_send, order_verified, false);
         Ok((
             TradeOutcome::Status(StatusOutcome::CashSpot(Box::new(status_readback(
                 CashSpotStatus {
                     intent,
-                    send_state: if no_send || reason == "SPOT_AWAITING_SEND" {
-                        "NOT_STARTED"
-                    } else if order_verified {
-                        "VENUE_ORDER_VERIFIED"
-                    } else {
-                        "NOT_EVALUATED"
-                    },
+                    send_state,
                     venue_order,
                     venue_readback_reason,
                     incremental_entry_settlement: incremental_entry,
@@ -1010,33 +1037,9 @@ impl TradeService {
                 }
             }
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
-            let observed = async {
-                let read = r
-                    .execution
-                    .trade
-                    .order_by_client_id_until(
-                        &intent.instrument_id,
-                        &intent.client_order_id,
-                        deadline(),
-                    )
-                    .await
-                    .map_err(err)?;
-                let (state, filled) =
-                    super::super::cash_spot::verify_cash_sale_order(&intent, &read)?;
-                r.execution
-                    .store
-                    .record_order_readback(
-                        deadline(),
-                        id.clone(),
-                        read.order_id.clone(),
-                        state,
-                        filled,
-                    )
-                    .await
-                    .map_err(err)?;
-                Ok::<_, String>((read, state, filled))
-            }
-            .await;
+            let observed = self
+                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
+                .await;
             match observed {
                 Err(cause) => reason = cause,
                 Ok((read, state, filled)) => {
@@ -1111,10 +1114,17 @@ impl TradeService {
                 reason_code: Some(reason.clone()),
             }
         };
+        let send_state = cash_send_state(
+            &intent.state,
+            complete && order.is_none() && venue_rejection_code.is_none(),
+            order.is_some(),
+            venue_rejection_code.is_some(),
+        );
         Ok((
             TradeOutcome::Status(StatusOutcome::CashSpotSale(Box::new(status_readback(
                 CashSpotSaleStatus {
                     intent,
+                    send_state,
                     venue_order: order,
                     venue_rejection_code,
                     reason_code: reason,
@@ -2243,6 +2253,36 @@ mod wire_tests {
         assert_eq!(
             serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
             "CENTRAL"
+        );
+    }
+
+    #[test]
+    fn cash_send_state_does_not_confuse_unknown_with_unsent() {
+        for state in [IntentState::Posting, IntentState::Unknown] {
+            assert_eq!(
+                cash_send_state(&state, false, false, false),
+                "OUTCOME_UNKNOWN_NO_RESUBMIT"
+            );
+        }
+        assert_eq!(
+            cash_send_state(&IntentState::Reserved, false, false, false),
+            "NOT_STARTED"
+        );
+        assert_eq!(
+            cash_send_state(&IntentState::Rejected, true, false, false),
+            "NOT_STARTED"
+        );
+        assert_eq!(
+            cash_send_state(&IntentState::Rejected, false, false, true),
+            "VENUE_REJECTION_VERIFIED"
+        );
+        assert_eq!(
+            cash_send_state(&IntentState::Filled, false, true, false),
+            "VENUE_ORDER_VERIFIED"
+        );
+        assert_eq!(
+            cash_send_state(&IntentState::Rejected, false, false, false),
+            "NOT_EVALUATED"
         );
     }
 
