@@ -975,8 +975,13 @@ impl TradeApi {
         &self,
         request: &CashStopOrderRequest,
     ) -> Result<RateRequestPlan, OkxError> {
-        let plan = self.client.rate_budget().place_algo_rest_plan(request.instrument_id());
-        self.client.rate_budget().admit(&plan)
+        let plan = self
+            .client
+            .rate_budget()
+            .place_algo_rest_plan(request.instrument_id());
+        self.client
+            .rate_budget()
+            .admit(&plan)
             .map_err(|evidence| OkxError::RateLimited { evidence })?;
         Ok(plan)
     }
@@ -989,16 +994,25 @@ impl TradeApi {
         timing: &MutationTiming,
         plan: &RateRequestPlan,
     ) -> Result<TradeResponse<PlaceAlgoOrderAck>, OkxError> {
-        if *plan != self.client.rate_budget().place_algo_rest_plan(request.instrument_id()) {
+        if *plan
+            != self
+                .client
+                .rate_budget()
+                .place_algo_rest_plan(request.instrument_id())
+        {
             return Err(OkxError::Config("SPOT_STOP_RATE_PLAN_MISMATCH".into()));
         }
-        Ok(self.client.private_post_after_admission(
-            PLACE_ALGO_PATH,
-            request,
-            timing.request_timestamp(),
-            None,
-            plan,
-        ).await?.into())
+        Ok(self
+            .client
+            .private_post_after_admission(
+                PLACE_ALGO_PATH,
+                request,
+                timing.request_timestamp(),
+                None,
+                plan,
+            )
+            .await?
+            .into())
     }
 
     pub fn admit_cancel_algo_order(

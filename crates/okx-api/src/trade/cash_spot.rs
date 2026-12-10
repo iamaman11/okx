@@ -169,12 +169,11 @@ impl CashStopOrderRequest {
     /// An ACK does not prove a live stop. Verify the independently observed
     /// exact native order and reject a foreign, resized, inactive or TP order.
     pub fn verify_live(&self, source: &TradeAlgoOrderDetails) -> Result<(), OkxError> {
-        let same_decimal = |left: &str, right: &str| {
-            match (left.parse::<Decimal>(), right.parse::<Decimal>()) {
+        let same_decimal =
+            |left: &str, right: &str| match (left.parse::<Decimal>(), right.parse::<Decimal>()) {
                 (Ok(a), Ok(b)) => a == b,
                 _ => false,
-            }
-        };
+            };
         if source.instrument_id != self.instrument_id
             || source.client_order_id != self.client_order_id
             || source.algo_order_id.is_empty()
@@ -192,7 +191,9 @@ impl CashStopOrderRequest {
             || !same_decimal(&source.size, &self.size)
             || !same_decimal(&source.stop_loss_trigger_price, &self.trigger_price)
         {
-            return Err(OkxError::Response("SPOT_STOP_LIVE_SOURCE_UNVERIFIED".into()));
+            return Err(OkxError::Response(
+                "SPOT_STOP_LIVE_SOURCE_UNVERIFIED".into(),
+            ));
         }
         Ok(())
     }
@@ -293,11 +294,21 @@ mod tests {
         ] {
             let mut bad = live.clone();
             bad[field] = json!(value);
-            assert!(request.verify_live(&serde_json::from_value(bad).unwrap()).is_err());
+            assert!(
+                request
+                    .verify_live(&serde_json::from_value(bad).unwrap())
+                    .is_err()
+            );
         }
-        assert!(CashStopOrderRequest::new("BTC-USDT-SWAP", "cashStop1", Decimal::ONE, Decimal::ONE).is_err());
+        assert!(
+            CashStopOrderRequest::new("BTC-USDT-SWAP", "cashStop1", Decimal::ONE, Decimal::ONE)
+                .is_err()
+        );
         assert!(CashStopOrderRequest::new("BTC-USDT", "", Decimal::ONE, Decimal::ONE).is_err());
-        assert!(CashStopOrderRequest::new("BTC-USDT", "cashStop1", Decimal::ZERO, Decimal::ONE).is_err());
+        assert!(
+            CashStopOrderRequest::new("BTC-USDT", "cashStop1", Decimal::ZERO, Decimal::ONE)
+                .is_err()
+        );
     }
 
     #[test]

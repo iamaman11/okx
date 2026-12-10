@@ -63,6 +63,6 @@ pub use trade::{
     CancelAlgoOrderAck, CancelAlgoOrderRequest, CancelOrderRequest, CashPlaceOrderRequest,
     CashPlaceOrderTerms, CashStopOrderRequest, OrderOperationAck, PendingAccountAlgoRiskInventory,
     PendingDerivativeAlgoRiskInventory, PendingProtectiveAlgoInventory,
-    PendingProtectiveAlgoSample, PlaceAlgoOrderAck, PlaceOrderRequest, TradeAlgoOrderDetails, TradeApi,
-    TradeOrderDetails, TradeResponse, VenuePlaceOrder,
+    PendingProtectiveAlgoSample, PlaceAlgoOrderAck, PlaceOrderRequest, TradeAlgoOrderDetails,
+    TradeApi, TradeOrderDetails, TradeResponse, VenuePlaceOrder,
 };
