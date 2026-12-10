@@ -546,7 +546,11 @@ impl AccountStore {
         plan: &CashSpotSaleIntentPlan,
     ) -> StoreResult<Decimal> {
         Self::verify_cash_owned_inventory_sql(
-            db, scope, instrument, &plan.original_intent_id, &plan.original_plan_hash,
+            db,
+            scope,
+            instrument,
+            &plan.original_intent_id,
+            &plan.original_plan_hash,
         )
     }
 
@@ -666,10 +670,9 @@ impl AccountStore {
              AND p.product='spot' AND p.operation='close'
              AND (r.state<>'RELEASED' OR i.updated_at>=?4)",
         )?;
-        for row in query.query_map(
-            params![scope.0, scope.1, exclude_sale_id, funds_at],
-            |r| r.get::<_, String>(0),
-        )? {
+        for row in query.query_map(params![scope.0, scope.1, exclude_sale_id, funds_at], |r| {
+            r.get::<_, String>(0)
+        })? {
             let other = row?;
             if crate::finance::CashSpotPair::parse(&other)
                 .is_none_or(|other| other.base == pair.base)
@@ -716,7 +719,11 @@ impl AccountStore {
         verify_cash_reserve_sources(&p.sources, sources, now)?;
         let owned = Self::verify_cash_sale_inventory_sql(tx, scope, &intent.instrument_id, p)?;
         Self::require_cash_base_sale_clear_sql(
-            tx, scope, &intent.instrument_id, &intent.intent_id, sources.funds_received_at_ms,
+            tx,
+            scope,
+            &intent.instrument_id,
+            &intent.intent_id,
+            sources.funds_received_at_ms,
         )?;
         if current.owned_base != owned
             || current.peer_base_debit != Decimal::ZERO
@@ -764,7 +771,11 @@ impl AccountStore {
             return Ok(None);
         }
         let owned = Self::verify_cash_owned_inventory_sql(
-            tx, scope, &intent.instrument_id, id, &intent.plan_hash,
+            tx,
+            scope,
+            &intent.instrument_id,
+            id,
+            &intent.plan_hash,
         )?;
         let terminal = Self::operation_sql(tx, Some(scope), &format!("entry-settlement:{id}"))?
             .ok_or(StoreError::Invalid("SPOT_STOP_ENTRY_SETTLEMENT_PENDING"))?;
@@ -785,11 +796,16 @@ impl AccountStore {
         }
         // Reuse the exact existing cumulative settlement proof on replay.
         Self::bind_terminal_entry_settlement_sql(
-            tx, Some(scope), id, proof.venue_update_ms,
-            proof.venue_filled_quantity, proof.source_covered_through_ms,
+            tx,
+            Some(scope),
+            id,
+            proof.venue_update_ms,
+            proof.venue_filled_quantity,
+            proof.source_covered_through_ms,
         )?;
         verify_cash_reserve_sources(sources, sources, now)?;
-        if sources.reference_generation.is_empty() || sources.fee_generation.is_empty()
+        if sources.reference_generation.is_empty()
+            || sources.fee_generation.is_empty()
             || current.owned_base != owned
             || current.requested_base_debit != owned
             || current.peer_base_debit != Decimal::ZERO
@@ -798,7 +814,11 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_STOP_OWNED_BASE_UNPROVEN"));
         }
         Self::require_cash_base_sale_clear_sql(
-            tx, scope, &intent.instrument_id, "", sources.funds_received_at_ms,
+            tx,
+            scope,
+            &intent.instrument_id,
+            "",
+            sources.funds_received_at_ms,
         )?;
         let quote = crate::finance::cash_spot_sell_quantity(current)?;
         let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))

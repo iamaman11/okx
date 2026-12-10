@@ -1507,7 +1507,12 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute_batch("SAVEPOINT cash_stop_claim").unwrap();
         let stop = |current: &crate::finance::CashSpotSellInput| {
             AccountStore::claim_cash_spot_stop_sql(
-                &tx, scope, "cash-intent", current, &observed(51), 51,
+                &tx,
+                scope,
+                "cash-intent",
+                current,
+                &observed(51),
+                51,
             )
         };
         assert!(matches!(
@@ -1521,7 +1526,12 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         bills_cursor.watermark = 49;
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
         AccountStore::bind_terminal_entry_settlement_sql(
-            &tx, Some(scope), "cash-intent", 46, Decimal::new(1, 1), 49,
+            &tx,
+            Some(scope),
+            "cash-intent",
+            46,
+            Decimal::new(1, 1),
+            49,
         )
         .unwrap();
         let mut forged = input.clone();
@@ -1535,7 +1545,12 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(stop(&input).unwrap().is_none());
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(
-                &tx, scope, &sale.intent_id, &input, &observed(52), 52,
+                &tx,
+                scope,
+                &sale.intent_id,
+                &input,
+                &observed(52),
+                52,
             ),
             Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"))
         ));
@@ -1555,7 +1570,12 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &fills_cursor).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
         AccountStore::bind_terminal_entry_settlement_sql(
-            &tx, Some(scope), "cash-intent", 46, Decimal::new(1, 1), 49,
+            &tx,
+            Some(scope),
+            "cash-intent",
+            46,
+            Decimal::new(1, 1),
+            49,
         )
         .unwrap();
         assert!(matches!(
