@@ -72,7 +72,7 @@ type CashRecoveryProtection = (
     okx_trade_execution::ProtectionReceipt,
 );
 
-async fn fresh_recovery_cash_protection(
+pub(super) async fn fresh_recovery_cash_protection(
     trade: okx_api::TradeApi,
     (claim, receipt): CashRecoveryProtection,
 ) -> Result<(String, i64), String> {
@@ -114,7 +114,7 @@ fn verify_recovery_cash_amounts(
     Ok(())
 }
 
-fn recovery_cash_balances(
+pub(super) fn recovery_cash_balances(
     balance: &okx_observation::AccountBalanceState,
     protections: &[CashRecoveryProtection],
 ) -> Result<Vec<(String, Decimal, Decimal, Decimal)>, String> {

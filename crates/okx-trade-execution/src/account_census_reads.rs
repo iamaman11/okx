@@ -54,6 +54,17 @@ pub struct CashSpotCensusEntry {
     pub terminal_release: Option<EntrySettlementEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flat_close_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_exposure: Option<CashSpotLiveCensus>,
+}
+
+/// One original entry, its accounted settlement and exact retained stop.
+/// The caller must still prove the signed balance and live venue algo.
+#[derive(Debug, Clone, Serialize)]
+pub struct CashSpotLiveCensus {
+    pub settlement: EntrySettlementEvidence,
+    pub claim: crate::finance::CashSpotStopClaim,
+    pub protection: ProtectionReceipt,
 }
 
 /// Scheduling address only, derived from the validated immutable plan.
@@ -251,6 +262,7 @@ impl AccountStore {
         let mut contracts = Vec::new();
         let mut cash = Vec::new();
         let mut contract_pending = Vec::new();
+        let mut live_cash = Vec::new();
         for id in ids {
             let product = Self::lookup_product_intent_sql(
                 db,
@@ -361,20 +373,115 @@ impl AccountStore {
                         } else {
                             (None, None)
                         };
-                    if !intent.risk_increase || (!(no_post && valid) && terminal_release.is_none())
-                    {
+                    if !intent.risk_increase {
                         return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
+                    }
+                    if !(no_post && valid) && terminal_release.is_none() {
+                        if !unresolved
+                            || no_post
+                            || !matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+                        {
+                            return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
+                        }
+                        let receipt = reservation
+                            .as_ref()
+                            .ok_or(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"))?;
+                        let settlement =
+                            Self::cash_live_entry_settlement_sql(db, scope, &intent, receipt)?;
+                        live_cash.push((cash.len(), settlement, receipt.clone()));
                     }
                     cash.push(CashSpotCensusEntry {
                         intent: *intent,
                         reservation,
                         terminal_release,
                         flat_close_digest,
+                        live_exposure: None,
                     });
                 }
             }
         }
+        // The original restore validator also excludes orphan cash lots,
+        // triggered stops, mismatched claim quantities and foreign receipts.
+        // Reuse it for the complete bounded set, not independently per lot.
+        let receipts = live_cash
+            .iter()
+            .map(|(_, _, receipt)| receipt.clone())
+            .collect::<Vec<_>>();
+        let protections = Self::recovery_cash_protections_sql(db, scope, &receipts)?;
+        if protections.len() != live_cash.len() {
+            return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
+        }
+        for ((index, settlement, _), (claim, protection)) in
+            live_cash.into_iter().zip(protections)
+        {
+            if claim.original_intent_id != cash[index].intent.intent_id
+                || protection.intent_id != claim.original_intent_id
+            {
+                return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
+            }
+            cash[index].live_exposure = Some(CashSpotLiveCensus {
+                settlement,
+                claim,
+                protection,
+            });
+        }
         Ok((contracts, cash, contract_pending))
+    }
+
+    fn cash_live_entry_settlement_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        intent: &StoredIntent<CashSpotIntentPlan>,
+        receipt: &CentralReceipt,
+    ) -> StoreResult<EntrySettlementEvidence> {
+        let denied = || StoreError::Invalid("COHORT_SPOT_ENTRY_SETTLEMENT_UNPROVEN");
+        let id = &intent.intent_id;
+        let proof = Self::final_entry_settlement_receipt_sql(tx, scope.0, scope.1, id, false)?
+            .ok_or_else(denied)?;
+        if proof.venue_filled_quantity <= Decimal::ZERO
+            || proof.cumulative_entry_usd <= Decimal::ZERO
+            || proof.plan_hash != intent.plan_hash
+            || receipt.plan_hash != intent.plan_hash
+            || proof.reservation_key != receipt.reservation_key
+            || receipt.account_key != scope.1
+            || receipt.intent_id != *id
+            || Self::entry_late_pending_sql(tx, Some(scope), id)?
+            || !Self::cash_entry_acknowledged_sql(tx, scope, id, &proof)?
+        {
+            return Err(denied());
+        }
+        Ok(proof)
+    }
+
+    fn cash_entry_acknowledged_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        proof: &EntrySettlementEvidence,
+    ) -> StoreResult<bool> {
+        let revision = i64::try_from(proof.settlement_revision)
+            .map_err(|_| StoreError::Invalid("COHORT_SPOT_ENTRY_SETTLEMENT_UNPROVEN"))?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM risk_entries e JOIN operation_receipts o
+              ON o.installation_id=e.installation_id AND o.account_key=e.account_key
+              AND o.operation_id='entry-terminal-settled:'||e.intent_id||':r'||e.entry_settlement_revision
+              WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
+              AND e.reservation_key=?4 AND e.plan_sha256=?5 AND e.state='OPEN'
+              AND e.entry_settled_usd=?8 AND e.entry_settlement_revision=?6
+              AND e.entry_settlement_digest=?7 AND o.kind='ENTRY_TERMINAL_SETTLED'
+              AND o.request_hash=e.plan_sha256 AND o.result_ref=e.entry_settlement_digest)",
+            params![
+                scope.0,
+                scope.1,
+                id,
+                proof.reservation_key,
+                proof.plan_hash,
+                revision,
+                proof.source_digest,
+                proof.cumulative_entry_usd.normalize().to_string(),
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     // This exception is available only to the selected terminal release,
@@ -408,28 +515,7 @@ impl AccountStore {
         {
             return Err(denied());
         }
-        let acknowledged: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM risk_entries e JOIN operation_receipts o
-              ON o.installation_id=e.installation_id AND o.account_key=e.account_key
-              AND o.operation_id='entry-terminal-settled:'||e.intent_id||':r'||e.entry_settlement_revision
-              WHERE e.installation_id=?1 AND e.account_key=?2 AND e.intent_id=?3
-              AND e.reservation_key=?4 AND e.plan_sha256=?5 AND e.state='OPEN'
-              AND e.entry_settled_usd=?8 AND e.entry_settlement_revision=?6
-              AND e.entry_settlement_digest=?7 AND o.kind='ENTRY_TERMINAL_SETTLED'
-              AND o.request_hash=e.plan_sha256 AND o.result_ref=e.entry_settlement_digest)",
-            params![
-                scope.0,
-                scope.1,
-                id,
-                proof.reservation_key,
-                proof.plan_hash,
-                i64::try_from(proof.settlement_revision).map_err(|_| denied())?,
-                proof.source_digest,
-                proof.cumulative_entry_usd.normalize().to_string(),
-            ],
-            |row| row.get(0),
-        )?;
-        if !acknowledged {
+        if !Self::cash_entry_acknowledged_sql(tx, scope, id, &proof)? {
             return Err(denied());
         }
         if proof.venue_filled_quantity > Decimal::ZERO {

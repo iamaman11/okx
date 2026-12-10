@@ -297,7 +297,7 @@ impl TradeService {
                 // This is the earliest REST response across every pending
                 // derivative-algo scope. Complete coverage is insufficient
                 // if the underlying source timestamp is absent or stale.
-                let algo_source_floor = verified_algo_source_time(algo_received, now())
+                let mut algo_source_floor = verified_algo_source_time(algo_received, now())
                     .map_err(|e| report("ALGO_SOURCE_FRESHNESS", e))?;
                 let mut managed_algos = std::collections::BTreeSet::new();
                 // Native reads all local obligations and financial facts in
@@ -315,6 +315,78 @@ impl TradeService {
                         .await
                         .map_err(err)?
                 };
+                // Cash assets are balances rather than derivative positions.
+                // A local receipt alone is not evidence that its stop is live.
+                let cash_protections = native_census
+                    .cash_intents
+                    .iter()
+                    .filter_map(|entry| {
+                        entry.live_exposure.as_ref().map(|live| {
+                            (live.claim.clone(), live.protection.clone())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut cash_reads = Vec::new();
+                let active_cash_algos = if cash_protections.is_empty() {
+                    None
+                } else {
+                    if cash_algos.is_some() {
+                        return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
+                    }
+                    let read_deadline = until.unwrap_or_else(deadline);
+                    let inventory = r
+                        .observer
+                        .pending_account_algo_risk_until(read_deadline)
+                        .await
+                        .map_err(err)?;
+                    if !inventory.complete_within_bound
+                        || inventory.rows != inventory.samples.len()
+                    {
+                        return Err("COHORT_SPOT_ALGO_INVENTORY_INCOMPLETE".into());
+                    }
+                    algo_source_floor = algo_source_floor.min(verified_algo_source_time(
+                        inventory.received_at_ms,
+                        now(),
+                    )?);
+                    super::recovery::recovery_cash_balances(
+                        &snapshot.balance,
+                        &cash_protections,
+                    )?;
+                    for check in &cash_protections {
+                        let (proof, received) = tokio::time::timeout_at(
+                            read_deadline.into(),
+                            super::recovery::fresh_recovery_cash_protection(
+                                r.execution.trade.clone(),
+                                check.clone(),
+                            ),
+                        )
+                        .await
+                        .map_err(|_| "COHORT_SPOT_PROTECTION_DEADLINE")??;
+                        if !managed_algos.insert(check.1.algo_id.clone()) {
+                            return Err("COHORT_SPOT_PROTECTION_IDENTITY_CONFLICT".into());
+                        }
+                        algo_source_floor = algo_source_floor.min(received);
+                        cash_reads.push(proof);
+                    }
+                    // If the original SQL ownership or stop evidence changed
+                    // while the signed GETs were in flight, reject this proof.
+                    let (owner, account) = r.execution.store.scope();
+                    let current = owner
+                        .census_snapshot(
+                            account.to_owned(),
+                            census_request(&snapshot, release_scope)?,
+                            read_deadline,
+                        )
+                        .await
+                        .map_err(err)?;
+                    if digest(&current.cash_intents)? != digest(&native_census.cash_intents)? {
+                        return Err("COHORT_SPOT_EVIDENCE_CHANGED".into());
+                    }
+                    Some(inventory)
+                };
+                let algo_samples = active_cash_algos
+                    .as_ref()
+                    .map_or(algo_samples, |inventory| &inventory.samples);
                 // Identifiers here are populated ONLY after the independently
                 // observed venue position, SQL lots, central reserve and
                 // verified protective algo have been matched.
@@ -393,7 +465,9 @@ impl TradeService {
                         {
                             return Err("PROTECTION_OR_RESERVATION_COVERAGE_INCOMPLETE".into());
                         }
-                        managed_algos.insert(protection.algo_id);
+                        if !managed_algos.insert(protection.algo_id) {
+                            return Err("COHORT_PROTECTION_IDENTITY_CONFLICT".into());
+                        }
                         verified_live_intents.insert(owner_id.clone());
                     }
                 }
@@ -534,9 +608,11 @@ impl TradeService {
                     &financial.0.drawdown_ratio,
                     &financial.1,
                 ))?;
-                let data = match &cash_algos {
-                    Some(inventory) => digest(&(&data, inventory))?,
-                    None => data,
+                let data = match (&cash_algos, &active_cash_algos) {
+                    (Some(inventory), None) => digest(&(&data, inventory))?,
+                    (None, Some(inventory)) => digest(&(&data, inventory, &cash_reads))?,
+                    (None, None) => data,
+                    _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
                 // Exactly matched native positions, venue orders and
                 // protection algos are already covered by independently held
