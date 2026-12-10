@@ -32,6 +32,10 @@ impl PublicGet for Venue {
                     }
                     (Some("FUTURES"), "") => vec![spec("BTC-USDT-271231", "FUTURES")],
                     (Some("SWAP"), "BTC-USDT-SWAP") => vec![spec(inst, "SWAP")],
+                    (Some("SPOT"), "BTC-USDT") => vec![json!({
+                        "instId":inst,"instType":"SPOT","state":"live",
+                        "baseCcy":"BTC","quoteCcy":"USDT"
+                    })],
                     _ => panic!("unexpected catalog parameters {query:?}"),
                 },
                 "/api/v5/market/books"
@@ -39,6 +43,11 @@ impl PublicGet for Venue {
                 {
                     vec![
                         json!({"ts":ts,"seqId":17,"asks":[["101","2","0","1"]],"bids":[["99","2","0","1"]]}),
+                    ]
+                }
+                "/api/v5/market/ticker" if inst == "BTC-USDT" => {
+                    vec![
+                        json!({"instId":inst,"instType":"SPOT","ts":ts,"last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2"}),
                     ]
                 }
                 "/api/v5/market/ticker" if matches!(inst, "BTC-USDT-SWAP" | "BTC-USDC-SWAP") => {
@@ -347,6 +356,29 @@ async fn public_market_operations_work_from_research_owner_and_cursor_reads_pers
     assert_eq!(overview["source_mode"], "rest");
     assert_eq!(overview["quality"], "degraded");
     assert_eq!(overview["market"]["funding"]["rate"], "0.001");
+
+    let before = venue.0.load(Ordering::Relaxed);
+    let spot = request(
+        &service,
+        &public,
+        json!({"type":"market_overview","instrument":"BTC-USDT"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(spot["quality"], "complete");
+    assert_eq!(spot["source_mode"], "rest");
+    assert_eq!(spot["market"]["schema"], "okx.market-spot-snapshot/v1");
+    assert_eq!(spot["market"]["instrument_type"], "SPOT");
+    assert_eq!(spot["market"]["instrument_id"], "BTC-USDT");
+    assert_eq!(spot["market"]["base_currency"], "BTC");
+    assert_eq!(spot["market"]["quote_currency"], "USDT");
+    assert_eq!(spot["market"]["ticker"]["last"], "100");
+    assert_eq!(spot["ticker_size_unit"], "base_currency");
+    assert!(spot["market"].get("mark_price").is_none());
+    assert!(spot["market"].get("index_price").is_none());
+    assert!(spot["market"].get("funding").is_none());
+    assert!(spot["market"].get("open_interest").is_none());
+    assert_eq!(venue.0.load(Ordering::Relaxed) - before, 2);
 
     let microstructure = request(
         &service,

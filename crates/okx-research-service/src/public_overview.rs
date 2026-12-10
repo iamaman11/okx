@@ -17,6 +17,8 @@ struct VenueRow {
     inst_type: String,
     state: String,
     uly: String,
+    base_ccy: String,
+    quote_ccy: String,
     rule_type: String,
     last: String,
     last_sz: String,
@@ -95,7 +97,165 @@ fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+fn ticker_state(t: &VenueRow, now: u64) -> Result<TickerState, String> {
+    Ok(TickerState {
+        last: number(&t.last, true)?,
+        last_size: number(&t.last_sz, false)?,
+        best_ask: number(&t.ask_px, true)?,
+        best_ask_size: number(&t.ask_sz, false)?,
+        best_bid: number(&t.bid_px, true)?,
+        best_bid_size: number(&t.bid_sz, false)?,
+        open_24h: optional(&t.open24h),
+        high_24h: optional(&t.high24h),
+        low_24h: optional(&t.low24h),
+        volume_currency_24h: optional(&t.vol_ccy24h),
+        volume_24h: optional(&t.vol24h),
+        exchange_timestamp_ms: timestamp(&t.ts, now)?,
+    })
+}
+
+fn spot_pair(instrument: &str) -> Option<(&str, &str)> {
+    let (base, quote) = instrument.split_once('-')?;
+    let currency = |value: &str| {
+        (1..=32).contains(&value.len())
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    };
+    (base != quote && currency(base) && currency(quote)).then_some((base, quote))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum SpotInstrumentType {
+    Spot,
+}
+
+/// A cash pair has no contract mark, funding or open interest. Keep its
+/// typed snapshot separate from the derivative observation and reuse the
+/// same bounded, verified ticker projection.
+#[derive(serde::Serialize)]
+struct SpotMarketSnapshot {
+    schema: &'static str,
+    instrument_id: String,
+    instrument_type: SpotInstrumentType,
+    base_currency: String,
+    quote_currency: String,
+    reference_generation: String,
+    market_generation: String,
+    source_received_at: String,
+    ticker: TickerState,
+}
+
+fn spot_reference(raw: &[u8], instrument: &str, base: &str, quote: &str) -> Result<(), String> {
+    const REASON: &str = "SPOT_MARKET_REFERENCE_INVALID";
+    let reference: VenueRow = one(raw, REASON)?;
+    if reference.inst_id != instrument
+        || reference.inst_type != "SPOT"
+        || reference.state != "live"
+        || reference.base_ccy != base
+        || reference.quote_ccy != quote
+    {
+        return Err(REASON.into());
+    }
+    Ok(())
+}
+
+fn spot_ticker(raw: &[u8], instrument: &str, now: u64) -> Result<TickerState, String> {
+    const REASON: &str = "SPOT_MARKET_TICKER_INVALID";
+    let ticker: VenueRow = one(raw, REASON)?;
+    if ticker.inst_id != instrument || ticker.inst_type != "SPOT" {
+        return Err(REASON.into());
+    }
+    let state = ticker_state(&ticker, now).map_err(|_| REASON)?;
+    let bid = state
+        .best_bid
+        .parse::<rust_decimal::Decimal>()
+        .map_err(|_| REASON)?;
+    let ask = state
+        .best_ask
+        .parse::<rust_decimal::Decimal>()
+        .map_err(|_| REASON)?;
+    if bid > ask {
+        return Err(REASON.into());
+    }
+    Ok(state)
+}
+
+async fn spot_overview(
+    source: &IndependentOkxPublicSource,
+    instrument: &str,
+    base: &str,
+    quote: &str,
+) -> Result<Value, String> {
+    let reference = source
+        .get_bytes(
+            "/api/v5/public/instruments",
+            vec![("instType", "SPOT".into()), ("instId", instrument.into())],
+        )
+        .await?;
+    spot_reference(&reference, instrument, base, quote)?;
+    let raw = source
+        .get_bytes("/api/v5/market/ticker", vec![("instId", instrument.into())])
+        .await?;
+    let now = u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| ERROR)?;
+    let ticker = spot_ticker(&raw, instrument, now)?;
+    let reference_generation = digest(&reference);
+    let market_generation = digest(
+        &serde_json::to_vec(&(
+            "okx.market-spot-snapshot/v1",
+            instrument,
+            base,
+            quote,
+            &reference_generation,
+            &ticker,
+        ))
+        .map_err(|_| ERROR)?,
+    );
+    let market = SpotMarketSnapshot {
+        schema: "okx.market-spot-snapshot/v1",
+        instrument_id: instrument.into(),
+        instrument_type: SpotInstrumentType::Spot,
+        base_currency: base.into(),
+        quote_currency: quote.into(),
+        reference_generation,
+        market_generation,
+        source_received_at: format!("{:.3}", jiff::Timestamp::now()),
+        ticker,
+    };
+    // This is a point-in-time REST observation, not a streaming or depth
+    // witness. REST is the declared SPOT source, not a derivative WS fallback.
+    Ok(json!({
+        "schema": "okx.market.overview/v1",
+        "market": market,
+        "source_mode": "rest",
+        "quality": "complete",
+        "reference_generation_scope": "single_instrument_rest_response",
+        "ticker_size_unit": "base_currency",
+        "volume_24h_unit": "base_currency",
+        "volume_currency_24h_unit": "quote_currency",
+        "public_ws_quality": {"reason_code": "SPOT_POINT_IN_TIME_REST"}
+    }))
+}
+
 pub(crate) async fn market_overview(
+    source: &IndependentOkxPublicSource,
+    instrument: &str,
+) -> Result<Value, String> {
+    if let Some((base, quote)) = spot_pair(instrument) {
+        return spot_overview(source, instrument, base, quote).await;
+    }
+    match crate::public_ws::capture(source, instrument).await {
+        Ok(snapshot) => Ok(websocket_overview(&snapshot)),
+        Err(reason) => {
+            let mut result = derivative_rest_overview(source, instrument).await?;
+            result["public_ws_quality"]["reason_code"] = json!(reason);
+            Ok(result)
+        }
+    }
+}
+
+async fn derivative_rest_overview(
     source: &IndependentOkxPublicSource,
     instrument: &str,
 ) -> Result<Value, String> {
@@ -199,20 +359,7 @@ pub(crate) async fn market_overview(
         reference_generation: digest(&reference_raw),
         market_generation: String::new(),
         source_received_at: format!("{:.3}", jiff::Timestamp::now()),
-        ticker: TickerState {
-            last: number(&t.last, true)?,
-            last_size: number(&t.last_sz, false)?,
-            best_ask: number(&t.ask_px, true)?,
-            best_ask_size: number(&t.ask_sz, false)?,
-            best_bid: number(&t.bid_px, true)?,
-            best_bid_size: number(&t.bid_sz, false)?,
-            open_24h: optional(&t.open24h),
-            high_24h: optional(&t.high24h),
-            low_24h: optional(&t.low24h),
-            volume_currency_24h: optional(&t.vol_ccy24h),
-            volume_24h: optional(&t.vol24h),
-            exchange_timestamp_ms: timestamp(&t.ts, now)?,
-        },
+        ticker: ticker_state(&t, now)?,
         mark_price: MarkPriceState {
             price: number(&m.mark_px, true)?,
             exchange_timestamp_ms: timestamp(&m.ts, now)?,
@@ -268,7 +415,7 @@ pub(crate) async fn market_overview(
     }))
 }
 
-pub(crate) fn websocket_overview(snapshot: &crate::public_ws::Snapshot) -> Value {
+fn websocket_overview(snapshot: &crate::public_ws::Snapshot) -> Value {
     json!({
         "schema": "okx.market.overview/v1",
         "source_mode": "websocket",
@@ -298,6 +445,30 @@ mod tests {
         assert!(number("-1", false).is_err());
         assert!(number("NaN", true).is_err());
     }
+    #[test]
+    fn spot_source_identity_and_ticker_are_fail_closed() {
+        assert_eq!(spot_pair("BTC-USDT"), Some(("BTC", "USDT")));
+        for other in ["BTC-USDT-SWAP", "BTC-USDT-271231", "BTC-", "BTC-BTC"] {
+            assert!(spot_pair(other).is_none());
+        }
+        let reference = br#"{"code":"0","msg":"","data":[{"instId":"BTC-USDT","instType":"SPOT","state":"live","baseCcy":"BTC","quoteCcy":"USDT"}]}"#;
+        assert!(spot_reference(reference, "BTC-USDT", "BTC", "USDT").is_ok());
+        assert_eq!(
+            spot_reference(reference, "BTC-USDT", "ETH", "USDT").unwrap_err(),
+            "SPOT_MARKET_REFERENCE_INVALID"
+        );
+        let ticker = br#"{"code":"0","msg":"","data":[{"instId":"BTC-USDT","instType":"SPOT","last":"100","lastSz":"1","bidPx":"99","bidSz":"2","askPx":"101","askSz":"2","ts":"999999"}]}"#;
+        assert!(spot_ticker(ticker, "BTC-USDT", 1_000_000).is_ok());
+        assert_eq!(
+            spot_ticker(ticker, "ETH-USDT", 1_000_000).unwrap_err(),
+            "SPOT_MARKET_TICKER_INVALID"
+        );
+        assert_eq!(
+            spot_ticker(ticker, "BTC-USDT", 1_300_000).unwrap_err(),
+            "SPOT_MARKET_TICKER_INVALID"
+        );
+    }
+
     #[test]
     fn rejects_stale_future_and_invalid_timestamps() {
         for ts in ["0", "bad", "1", "1006000"] {
