@@ -43,6 +43,37 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+    /// Read the original immutable protective-child binding. No mutation,
+    /// new ownership, or permission to release risk is granted by this read.
+    pub async fn recovery_cash_stop_child(
+        &self,
+        deadline: Instant,
+        account: String,
+        instrument: String,
+        client: String,
+        order: String,
+        at: i64,
+    ) -> StoreResult<Option<crate::finance::CashSpotStopTrigger>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let scope = (&installation[..], &account[..]);
+            super::source_permission::require_source_account(&tx, &installation, Some(&account))?;
+            let binding = AccountStore::cash_stop_source_owner_sql(
+                &tx,
+                scope,
+                &instrument,
+                &client,
+                &order,
+                at,
+            )?
+            .map(|(binding, _claim)| binding);
+            tx.commit()?;
+            Ok(binding)
+        })
+        .await
+    }
+
     pub async fn recovery_snapshot(
         &self,
         deadline: Instant,

@@ -1991,6 +1991,31 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             children
         );
         assert!(bind(&trigger).is_err());
+        for child in &children {
+            let (bound, parent) = AccountStore::cash_stop_source_owner_sql(
+                &tx,
+                scope,
+                &child.instrument_id,
+                &child.order_client_id,
+                &child.order_id,
+                child.order_created_at_ms,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(&bound, child);
+            assert_eq!(parent, claim);
+            assert!(
+                AccountStore::cash_stop_source_owner_sql(
+                    &tx,
+                    scope,
+                    &child.instrument_id,
+                    &child.order_client_id,
+                    "foreign-order",
+                    child.order_created_at_ms,
+                )
+                .is_err()
+            );
+        }
         foreign.order_id = "458".into();
         assert!(bind_group(&[foreign, other_child.clone()]).is_err());
         assert!(matches!(

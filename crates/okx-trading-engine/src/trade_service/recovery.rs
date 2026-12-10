@@ -139,6 +139,45 @@ fn recovery_history_order(
     }
 }
 
+// A retained binding was committed only after an independent signed parent
+// and child read. The history must still agree with that exact child.
+fn recovery_history_cash_child(
+    binding: &okx_trade_execution::finance::CashSpotStopTrigger,
+    order: &okx_api::HistoricalOrder,
+) -> Result<(), String> {
+    let created = order
+        .creation_time_ms
+        .parse::<i64>()
+        .map_err(|_| "STORAGE_RECOVERY_CASH_CHILD_TIME_INVALID")?;
+    let updated = order
+        .update_time_ms
+        .parse::<i64>()
+        .map_err(|_| "STORAGE_RECOVERY_CASH_CHILD_TIME_INVALID")?;
+    let size = dec(&order.sz)?;
+    let filled = dec(&order.accumulated_fill_size)?;
+    if order.instrument_type != "SPOT"
+        || order.instrument_id != binding.instrument_id
+        || order.order_id != binding.order_id
+        || order.client_order_id != binding.order_client_id
+        || order.trade_mode != "cash"
+        || order.side != "sell"
+        || order.order_type != "market"
+        || !matches!(order.position_side.as_str(), "" | "net")
+        || created != binding.order_created_at_ms
+        || created < binding.triggered_at_ms
+        || updated < created
+        || size != binding.order_base
+        || size <= Decimal::ZERO
+        || filled < Decimal::ZERO
+        || filled > size
+        || !matches!(order.state.as_str(), "filled" | "canceled")
+        || (order.state == "filled" && filled != size)
+    {
+        return Err("STORAGE_RECOVERY_CASH_CHILD_MISMATCH".into());
+    }
+    Ok(())
+}
+
 fn recovery_positions(rows: &[okx_observation::AccountPositionState]) -> Result<String, String> {
     let mut identity = Vec::new();
     for p in rows {
@@ -266,21 +305,47 @@ impl TradeService {
         }
         let history_proofs = vec![history.source_digest];
         for order in history.orders {
-            let client = order.client_order_id.clone();
-            let known = r
-                .execution
-                .store
-                .lookup_product_intent(
-                    deadline(),
-                    crate::execution_store::IntentLookup::new(
-                        okx_trade_execution::TradeIntentLookup::ClientOrderId(client),
+            let known = if order.client_order_id.is_empty() {
+                None
+            } else {
+                r.execution
+                    .store
+                    .lookup_product_intent(
+                        deadline(),
+                        crate::execution_store::IntentLookup::new(
+                            okx_trade_execution::TradeIntentLookup::ClientOrderId(
+                                order.client_order_id.clone(),
+                            ),
+                        )
+                        .map_err(err)?,
                     )
-                    .map_err(err)?,
-                )
-                .await
-                .map_err(err)?
-                .ok_or("STORAGE_RECOVERY_LOST_ORDER_FACT")?;
-            recovery_history_order(&known, &order)?;
+                    .await
+                    .map_err(err)?
+            };
+            if let Some(known) = known {
+                recovery_history_order(&known, &order)?;
+            } else if order.instrument_type == "SPOT" {
+                let (owner, account) = r.execution.store.scope();
+                let at = order
+                    .creation_time_ms
+                    .parse::<i64>()
+                    .map_err(|_| "STORAGE_RECOVERY_CASH_CHILD_TIME_INVALID")?;
+                let binding = owner
+                    .recovery_cash_stop_child(
+                        deadline(),
+                        account.to_owned(),
+                        order.instrument_id.clone(),
+                        order.client_order_id.clone(),
+                        order.order_id.clone(),
+                        at,
+                    )
+                    .await
+                    .map_err(err)?
+                    .ok_or("STORAGE_RECOVERY_LOST_ORDER_FACT")?;
+                recovery_history_cash_child(&binding, &order)?;
+            } else {
+                return Err("STORAGE_RECOVERY_LOST_ORDER_FACT".into());
+            }
         }
         let snapshot = crate::source_capture::capture_account_sources(
             &r.observer,
@@ -704,6 +769,47 @@ mod tests {
         assert_eq!(order.state, "canceled");
         assert_eq!(order.creation_time_ms, "10");
         assert_eq!(order.update_time_ms, "11");
+    }
+
+    #[test]
+    fn restored_cash_child_requires_exact_retained_binding() {
+        let binding = okx_trade_execution::finance::CashSpotStopTrigger {
+            original_intent_id: "buy".into(),
+            original_plan_hash: "a".repeat(64),
+            instrument_id: "BTC-USDT".into(),
+            stop_client_id: "stop".into(),
+            algo_id: "123".into(),
+            order_id: "456".into(),
+            order_client_id: String::new(),
+            order_base: Decimal::new(1, 1),
+            triggered_at_ms: 10,
+            order_created_at_ms: 11,
+            source_digest: "b".repeat(64),
+        };
+        let order: okx_api::HistoricalOrder = serde_json::from_value(json!({
+            "instType": "SPOT", "instId": "BTC-USDT", "ordId": "456",
+            "tdMode": "cash", "side": "sell", "ordType": "market",
+            "sz": "0.1", "accFillSz": "0.04", "state": "canceled",
+            "cTime": "11", "uTime": "12"
+        }))
+        .unwrap();
+        assert!(recovery_history_cash_child(&binding, &order).is_ok());
+        let mut bad = order.clone();
+        bad.order_id = "457".into();
+        assert!(recovery_history_cash_child(&binding, &bad).is_err());
+        bad = order.clone();
+        bad.sz = "0.2".into();
+        assert!(recovery_history_cash_child(&binding, &bad).is_err());
+        bad = order.clone();
+        bad.client_order_id = "foreign".into();
+        assert!(recovery_history_cash_child(&binding, &bad).is_err());
+        bad = order.clone();
+        bad.creation_time_ms = "10".into();
+        assert!(recovery_history_cash_child(&binding, &bad).is_err());
+        bad = order;
+        bad.state = "live".into();
+        bad.accumulated_fill_size = "0".into();
+        assert!(recovery_history_cash_child(&binding, &bad).is_err());
     }
 
     fn restored() -> okx_trade_execution::AccountStore {
