@@ -69,7 +69,7 @@ impl AccountStore {
                     order_id,
                     filled,
                     venue_at,
-                )?,
+                )?.0,
                 intent.instrument_id,
                 intent.request_hash,
             ),
@@ -190,7 +190,7 @@ impl AccountStore {
         order_id: &str,
         filled: Decimal,
         venue_at: i64,
-    ) -> StoreResult<String> {
+    ) -> StoreResult<(String, Decimal)> {
         let id = &intent.intent_id;
         let invalid = || StoreError::Invalid("SPOT_SALE_TERMINAL_PROOF_UNPROVEN");
         let receipt =
@@ -228,7 +228,7 @@ impl AccountStore {
             venue_at,
             |fill| Self::verify_managed_spot_sale_fill_sql(db, scope, intent, fill),
         )?;
-        Ok(format!(
+        let digest = format!(
             "{:x}",
             Sha256::digest(
                 serde_json::to_vec(&(
@@ -242,7 +242,8 @@ impl AccountStore {
                 ))
                 .map_err(|_| invalid())?
             )
-        ))
+        );
+        Ok((digest, sources.base_debit))
     }
 
     /// The same native coverage, projected fills and independent fee bills
@@ -508,6 +509,198 @@ impl AccountStore {
             return Ok(false);
         }
         Ok(Self::cash_stop_terminal_proof_sql(db, scope, &saved.terminal)? == saved)
+    }
+
+    /// Before releasing a positive SPOT entry, prove conservation of its
+    /// native BASE against every reducing execution and immutable receipt.
+    /// No empty/missing lot, derivative position census, or stale ACK can
+    /// substitute for the original signed purchase and sale facts.
+    pub(crate) fn cash_spot_flat_close_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        entry: &EntrySettlementEvidence,
+        read_floor: i64,
+    ) -> StoreResult<String> {
+        let denied = || StoreError::Invalid("SPOT_CENTRAL_FLAT_UNPROVEN");
+        let Some(TradeIntentReadback::CashSpot(buy)) =
+            Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?
+        else {
+            return Err(denied());
+        };
+        if !matches!(buy.state, IntentState::Filled | IntentState::Cancelled)
+            || entry.intent_id != id || entry.account_key != scope.1
+            || entry.plan_hash != buy.plan_hash || entry.venue_filled_quantity <= Decimal::ZERO
+            || buy.exchange_order_id.as_deref() != Some(entry.venue_order_id.as_str())
+            || read_floor <= entry.venue_update_ms
+            || Self::entry_late_pending_sql(tx, Some(scope), id)?
+            || Self::verify_cash_owned_inventory_sql(
+                tx, scope, &buy.instrument_id, id, &buy.plan_hash,
+            )? != Decimal::ZERO
+        {
+            return Err(denied());
+        }
+        let mut frontier = i64::MAX;
+        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
+            let cursor = Self::entry_settlement_cursor_sql(tx, Some(scope), source, partition)?
+                .ok_or_else(denied)?;
+            if cursor.generation <= 0 || !cursor.cursor.is_empty()
+                || !cursor.coverage_gaps.is_empty()
+            {
+                return Err(denied());
+            }
+            frontier = frontier.min(cursor.watermark);
+        }
+        let changes = tx.total_changes();
+        if Self::bind_terminal_entry_settlement_sql(
+            tx, Some(scope), id, entry.venue_update_ms, entry.venue_filled_quantity, frontier,
+        )? != *entry || tx.total_changes() != changes {
+            return Err(denied());
+        }
+        // Also check the latest covered frontier, not only the frozen entry
+        // receipt: later unmatched cash fees must prevent release.
+        let current = Self::intent_fee_bill_evidence_sql(tx, Some(scope), id, frontier)?;
+        if current.fill.filled_quantity != entry.venue_filled_quantity
+            || current.fill.gross_notional_usdt.checked_add(current.conservative_verified_fee_usdt)
+                != Some(entry.booked_notional_and_fee_usdt)
+        {
+            return Err(denied());
+        }
+        let mut acquired = Decimal::ZERO;
+        let mut gross = Decimal::ZERO;
+        let mut query = tx.prepare(
+            "SELECT fill_id,trade_id,exchange_order_id,time,qty,price,fee,currency,side
+             FROM fills WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+             ORDER BY fill_id",
+        )?;
+        let mut rows = query.query(params![scope.0, scope.1, id])?;
+        while let Some(row) = rows.next()? {
+            let fill = Fill {
+                fill_id: row.get(0)?,
+                trade_id: row.get(1)?,
+                exchange_order_id: row.get(2)?,
+                time: row.get(3)?,
+                qty: decimal(row.get::<_, String>(4)?)?,
+                price: decimal(row.get::<_, String>(5)?)?,
+                fee: decimal(row.get::<_, String>(6)?)?,
+                currency: row.get(7)?,
+                side: row.get(8)?,
+                instrument_id: buy.instrument_id.clone(),
+                intent_id: Some(id.into()),
+            };
+            Self::verify_managed_spot_buy_fill_sql(tx, scope, &buy, &fill)?;
+            Self::verified_spot_fill_bill_id_sql(
+                tx, Some(scope), &fill, Some(&buy.client_order_id),
+            )?.ok_or_else(denied)?;
+            let effect = crate::finance::cash_spot_fill_effect(&fill)?;
+            acquired = acquired.checked_add(effect.base_delta).ok_or_else(denied)?;
+            gross = gross.checked_add(fill.qty).ok_or_else(denied)?;
+        }
+        if gross != entry.venue_filled_quantity || acquired <= Decimal::ZERO {
+            return Err(denied());
+        }
+        let mut debited = Decimal::ZERO;
+        let mut proofs = Vec::new();
+        if Self::cash_spot_stop_claim_sql(tx, scope, id)?.is_some() {
+            if !Self::cash_stop_terminal_released_sql(tx, scope, id, read_floor)? {
+                return Err(denied());
+            }
+            let receipt = Self::operation_sql(tx, Some(scope), &format!("cash-stop-terminal:{id}"))?
+                .ok_or_else(denied)?;
+            let stop: crate::finance::CashSpotStopSettlement = serde_json::from_str(&receipt.result_ref)
+                .map_err(|_| denied())?;
+            debited = stop.base_debit;
+            proofs.push(stop.source_digest);
+        } else if Self::protection_sql(tx, Some(scope), id)?.is_some() {
+            return Err(denied());
+        }
+        let mut sales = tx.prepare(
+            "SELECT i.intent_id FROM intents i JOIN intent_plans p
+             USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND p.product='spot'
+             AND p.operation='close' AND json_extract(p.cash_plan,'$.original_intent_id')=?3
+             ORDER BY i.intent_id LIMIT 1001",
+        )?;
+        let mut count = 0;
+        for row in sales.query_map(params![scope.0, scope.1, id], |r| r.get::<_, String>(0))? {
+            count += 1;
+            if count > 1000 {
+                return Err(denied());
+            }
+            let sale_id = row?;
+            let Some(TradeIntentReadback::CashSpotSale(sale)) =
+                Self::find_product_intent_sql(tx, Some(scope), "intent_id", &sale_id)?
+            else {
+                return Err(denied());
+            };
+            if sale.plan.original_plan_hash != buy.plan_hash || sale.instrument_id != buy.instrument_id {
+                return Err(denied());
+            }
+            if sale.exchange_order_id.is_none() {
+                let unsent: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM intents i WHERE i.installation_id=?1
+                     AND i.account_key=?2 AND i.intent_id=?3 AND i.begin_post_at IS NULL
+                     AND i.state IN('PREPARED','REJECTED')
+                     AND NOT EXISTS(SELECT 1 FROM risk_receipts r WHERE r.installation_id=i.installation_id
+                       AND r.account_key=i.account_key AND r.intent_id=i.intent_id AND r.state<>'RELEASED')
+                     AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
+                       AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
+                     AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                       AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
+                    params![scope.0, scope.1, sale_id],
+                    |r| r.get(0),
+                )?;
+                if unsent {
+                    continue;
+                }
+                let terminal = Self::operation_sql(tx, Some(scope), &format!("terminal:{sale_id}"))?
+                    .ok_or_else(denied)?;
+                let release = Self::operation_sql(tx, Some(scope), &format!("local-terminal-release:{sale_id}"))?
+                    .ok_or_else(denied)?;
+                Self::verify_cash_sale_rejection_sql(tx, scope, &sale_id, &terminal.result_ref)?;
+                if sale.state != IntentState::Rejected || terminal.kind != "TERMINAL"
+                    || release.kind != "LOCAL_TERMINAL_RELEASE" || release.request_hash != sale.request_hash
+                    || terminal.request_hash != sale.request_hash || release.result_ref != terminal.result_ref
+                    || release.committed_at >= read_floor
+                {
+                    return Err(denied());
+                }
+                continue;
+            }
+            let order_id = sale.exchange_order_id.as_deref().ok_or_else(denied)?;
+            let release = Self::operation_sql(tx, Some(scope), &format!("local-terminal-release:{sale_id}"))?
+                .ok_or_else(denied)?;
+            let released: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM risk_receipts WHERE installation_id=?1 AND account_key=?2
+                 AND intent_id=?3 AND state='RELEASED' AND reservation_key='local:'||intent_id)",
+                params![scope.0, scope.1, sale_id], |r| r.get(0),
+            )?;
+            if !released || release.kind != "LOCAL_TERMINAL_RELEASE"
+                || release.request_hash != sale.request_hash || release.committed_at >= read_floor
+            {
+                return Err(denied());
+            }
+            let filled: String = tx.query_row(
+                "SELECT filled_qty FROM orders WHERE installation_id=?1 AND account_key=?2
+                 AND intent_id=?3 AND order_id=?4",
+                params![scope.0, scope.1, sale_id, order_id], |r| r.get(0),
+            )?;
+            let (digest, debit) = Self::cash_sale_terminal_proof_sql(
+                tx, scope, &sale, order_id, decimal(filled)?, release.committed_at,
+            )?;
+            if release.result_ref != digest {
+                return Err(denied());
+            }
+            debited = debited.checked_add(debit).ok_or_else(denied)?;
+            proofs.push(digest);
+        }
+        if proofs.is_empty() || acquired != debited {
+            return Err(denied());
+        }
+        Ok(format!("{:x}", Sha256::digest(
+            serde_json::to_vec(&("okx.cash-flat-close/v1", scope, id,
+                &entry.source_digest, acquired, debited, proofs)).map_err(|_| denied())?,
+        )))
     }
 
     /// Match the independent account bill, not a second fee derived from
