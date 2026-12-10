@@ -1755,19 +1755,30 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 62).unwrap()
         );
         let entry = AccountStore::final_entry_settlement_receipt_sql(
-            &tx, scope.0, scope.1, "cash-intent", false,
-        ).unwrap().unwrap();
-        assert!(AccountStore::cash_spot_flat_close_sql(
-            &tx, scope, "cash-intent", &entry, 62,
-        ).is_err());
+            &tx,
+            scope.0,
+            scope.1,
+            "cash-intent",
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 62,).is_err()
+        );
         // Even a corrupted/missing lot is not evidence that the actual
         // acquired BASE was fully sold.
         tx.execute_batch("SAVEPOINT false_flat").unwrap();
-        tx.execute("UPDATE position_lots SET remaining_qty='0' WHERE intent_id='cash-intent'", []).unwrap();
-        assert!(AccountStore::cash_spot_flat_close_sql(
-            &tx, scope, "cash-intent", &entry, 62,
-        ).is_err());
-        tx.execute_batch("ROLLBACK TO false_flat; RELEASE false_flat").unwrap();
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='0' WHERE intent_id='cash-intent'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 62,).is_err()
+        );
+        tx.execute_batch("ROLLBACK TO false_flat; RELEASE false_flat")
+            .unwrap();
         let mut conflicting = terminal_stop.clone();
         conflicting.filled_base = Decimal::new(5, 2);
         assert!(AccountStore::settle_cash_stop_sql(&tx, scope, &conflicting, 62).is_err());
@@ -1805,8 +1816,14 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &fills_cursor).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &bills_cursor).unwrap();
         let entry = AccountStore::bind_terminal_entry_settlement_sql(
-            &tx, Some(scope), "cash-intent", 46, Decimal::new(1, 1), 49,
-        ).unwrap();
+            &tx,
+            Some(scope),
+            "cash-intent",
+            46,
+            Decimal::new(1, 1),
+            49,
+        )
+        .unwrap();
         let full_input = crate::finance::CashSpotSellInput {
             lot_size: Decimal::new(1, 4),
             min_base: Decimal::new(1, 4),
@@ -1822,17 +1839,23 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         let mut full_capture = triggered_capture.clone();
         full_capture.rows[0].fill.qty = full.quote.order_base;
         full_capture.rows[0].fill.fee = Decimal::ZERO;
-        let captured = AccountStore::bind_captured_fills_sql(
-            &tx, Some(scope), &full_capture,
-        ).unwrap();
+        let captured =
+            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &full_capture).unwrap();
         AccountStore::record_source_fills_sql(&tx, Some(scope), &captured.fills).unwrap();
-        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &full_capture, 60).unwrap();
+        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &full_capture, 60)
+            .unwrap();
         let f = captured.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
-        let projected = AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None).unwrap();
+        let projected =
+            AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None).unwrap();
         assert_eq!(projected.lots[0].remaining_qty, Decimal::ZERO);
         AccountStore::record_position_lots_sql(&tx, Some(scope), &projected.lots).unwrap();
-        AccountStore::acknowledge_projected_fills_sql(&tx, Some(scope), &projected.projected_fill_ids).unwrap();
+        AccountStore::acknowledge_projected_fills_sql(
+            &tx,
+            Some(scope),
+            &projected.projected_fill_ids,
+        )
+        .unwrap();
         AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &captured).unwrap();
         let mut full_bill = stop_bill.clone();
         full_bill.rows[0].fee = Some(Decimal::ZERO);
@@ -1847,12 +1870,24 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             filled_base: full.quote.order_base,
             venue_updated_at_ms: 56,
         };
-        assert_eq!(AccountStore::settle_cash_stop_sql(&tx, scope, &terminal, 61).unwrap().remaining_base, Decimal::ZERO);
-        assert!(AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 61).is_err());
-        let flat = AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 62).unwrap();
+        assert_eq!(
+            AccountStore::settle_cash_stop_sql(&tx, scope, &terminal, 61)
+                .unwrap()
+                .remaining_base,
+            Decimal::ZERO
+        );
+        assert!(
+            AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 61).is_err()
+        );
+        let flat =
+            AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 62).unwrap();
         assert_eq!(flat.len(), 64);
-        assert_eq!(AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 63).unwrap(), flat);
-        tx.execute_batch("ROLLBACK TO full_cash_stop; RELEASE full_cash_stop").unwrap();
+        assert_eq!(
+            AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 63).unwrap(),
+            flat
+        );
+        tx.execute_batch("ROLLBACK TO full_cash_stop; RELEASE full_cash_stop")
+            .unwrap();
 
         let held = AccountStore::reserve_cash_spot_sale_sql(
             &tx,
