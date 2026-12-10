@@ -5,7 +5,10 @@ use std::time::Instant;
 impl UnifiedFinanceHandle {
     /// The single installation writer commits the stop claim before the
     /// caller receives it. An uncertain commit never authorizes a send.
-    #[expect(clippy::too_many_arguments, reason = "Keep the exact attempt and source scope explicit.")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the exact attempt and source scope explicit."
+    )]
     pub async fn claim_cash_spot_stop(
         &self,
         deadline: Instant,

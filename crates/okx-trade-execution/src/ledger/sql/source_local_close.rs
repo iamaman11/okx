@@ -662,8 +662,10 @@ impl AccountStore {
             &format!("cash-stop-terminal:{}", claim.client_order_id),
         )?
         else {
-            return Ok(Self::cash_stop_no_child_released_sql(db, scope, claim, funds_at)?
-                .map(|digest| (Decimal::ZERO, digest)));
+            return Ok(
+                Self::cash_stop_no_child_released_sql(db, scope, claim, funds_at)?
+                    .map(|digest| (Decimal::ZERO, digest)),
+            );
         };
         let saved: crate::finance::CashSpotStopSettlement = serde_json::from_str(&prior.result_ref)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_CORRUPT"))?;

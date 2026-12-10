@@ -775,8 +775,12 @@ impl AccountStore {
             else {
                 return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
             };
-            let client =
-                crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash, claim.attempt)?;
+            let client = crate::finance::cash_spot_stop_client_id(
+                scope,
+                id,
+                &intent.plan_hash,
+                claim.attempt,
+            )?;
             if claims.len() >= 1000
                 || key != format!("{prefix}{}", claim.attempt)
                 || kind != "CASH_SPOT_STOP_POST"
@@ -965,7 +969,8 @@ impl AccountStore {
         }
         let client = &claim.client_order_id;
         Self::verify_cash_stop_algo_owner_sql(tx, scope, client, &trigger.algo_id)?;
-        if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{client}"))?.is_some() {
+        if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{client}"))?.is_some()
+        {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CHILD_CONFLICT"));
         }
         let key = format!("cash-stop-trigger:{client}");
@@ -1101,7 +1106,10 @@ impl AccountStore {
     /// Commit one protective sale claim after the purchase is terminal and
     /// its own fill/bill proof and lots are complete. Until cleanup/trigger
     /// settlement is implemented this marker must never be treated as free.
-    #[expect(clippy::too_many_arguments, reason = "The original scoped SQL claim and exact attempt are explicit.")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The original scoped SQL claim and exact attempt are explicit."
+    )]
     pub(crate) fn claim_cash_spot_stop_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -1126,9 +1134,16 @@ impl AccountStore {
         }
         if let Some(prior) = claims.last() {
             if now <= prior.claimed_at_ms
-                || !Self::cash_stop_terminal_released_sql(tx, scope, id, sources.funds_received_at_ms)?
+                || !Self::cash_stop_terminal_released_sql(
+                    tx,
+                    scope,
+                    id,
+                    sources.funds_received_at_ms,
+                )?
             {
-                return Err(StoreError::Invalid("SPOT_STOP_PREVIOUS_ATTEMPT_UNRECONCILED"));
+                return Err(StoreError::Invalid(
+                    "SPOT_STOP_PREVIOUS_ATTEMPT_UNRECONCILED",
+                ));
             }
         }
         let owned = Self::verify_cash_owned_inventory_sql(

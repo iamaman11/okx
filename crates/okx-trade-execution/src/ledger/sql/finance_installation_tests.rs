@@ -1844,9 +1844,9 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(rearm(2, 58).unwrap().is_none());
         assert_eq!(record(&canceled).unwrap(), canceled);
         assert!(bind(&trigger).is_err());
-        assert!(!AccountStore::cash_stop_terminal_released_sql(
-            &tx, scope, "cash-intent", 59
-        ).unwrap());
+        assert!(
+            !AccountStore::cash_stop_terminal_released_sql(&tx, scope, "cash-intent", 59).unwrap()
+        );
         assert!(
             AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
                 .unwrap()
