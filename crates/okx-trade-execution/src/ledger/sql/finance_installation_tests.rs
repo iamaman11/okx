@@ -1665,7 +1665,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert_eq!(bind(&foreign).unwrap(), trigger);
         foreign.order_id = "457".into();
         assert!(bind(&foreign).is_err());
-        assert!(matches!(verify_stop(&protection), Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))));
+        assert!(matches!(
+            verify_stop(&protection),
+            Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))
+        ));
         assert!(stop(&input).unwrap().is_none());
         assert!(matches!(
             AccountStore::reserve_cash_spot_sale_sql(

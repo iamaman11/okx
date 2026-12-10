@@ -926,12 +926,18 @@ impl TradeService {
             .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
             if source.state == "effective" {
                 let child = request.triggered_order_id(&source).map_err(err)?;
-                let order = resource.execution.trade.order_by_exchange_id_until(
-                    &claim.instrument_id, child, until,
-                ).await.map_err(err)?;
-                request.verify_triggered_order(&source, &order).map_err(err)?;
+                let order = resource
+                    .execution
+                    .trade
+                    .order_by_exchange_id_until(&claim.instrument_id, child, until)
+                    .await
+                    .map_err(err)?;
+                request
+                    .verify_triggered_order(&source, &order)
+                    .map_err(err)?;
                 if resource.private_ws.status().await.connection_generation != generation
-                    || !resource.source_identity_ready().await || Instant::now() >= until
+                    || !resource.source_identity_ready().await
+                    || Instant::now() >= until
                 {
                     return Err("SPOT_STOP_ACCOUNT_SOURCE_CHANGED".into());
                 }
@@ -943,13 +949,20 @@ impl TradeService {
                     algo_id: source.algo_order_id.clone(),
                     order_id: order.order_id.clone(),
                     order_base: dec(&order.size)?,
-                    triggered_at_ms: source.trigger_time_ms.parse().map_err(|_| "SPOT_STOP_TRIGGER_TIME_INVALID")?,
-                    order_created_at_ms: order.creation_time_ms.parse().map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
+                    triggered_at_ms: source
+                        .trigger_time_ms
+                        .parse()
+                        .map_err(|_| "SPOT_STOP_TRIGGER_TIME_INVALID")?,
+                    order_created_at_ms: order
+                        .creation_time_ms
+                        .parse()
+                        .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
                     source_digest: super::digest(&(&source, &order))?,
                 };
-                let binding = owner.bind_cash_spot_stop_trigger(
-                    until, account.to_owned(), trigger,
-                ).await.map_err(err)?;
+                let binding = owner
+                    .bind_cash_spot_stop_trigger(until, account.to_owned(), trigger)
+                    .await
+                    .map_err(err)?;
                 return Ok(CashSpotProtectionReadback::TriggeredOrderVerified {
                     binding,
                     venue_order: order,

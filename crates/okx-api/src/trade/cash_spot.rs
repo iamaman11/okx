@@ -170,10 +170,13 @@ impl CashStopOrderRequest {
     /// exact native order and reject a foreign, resized, inactive or TP order.
     pub fn verify_live(&self, source: &TradeAlgoOrderDetails) -> Result<(), OkxError> {
         self.verify_terms(source)?;
-        if source.state != "live" || !source.child_order_ids.is_empty()
+        if source.state != "live"
+            || !source.child_order_ids.is_empty()
             || !source.latest_order_id.is_empty()
         {
-            return Err(OkxError::Response("SPOT_STOP_LIVE_SOURCE_UNVERIFIED".into()));
+            return Err(OkxError::Response(
+                "SPOT_STOP_LIVE_SOURCE_UNVERIFIED".into(),
+            ));
         }
         Ok(())
     }
@@ -202,9 +205,7 @@ impl CashStopOrderRequest {
             || !same_decimal(&source.size, &self.size)
             || !same_decimal(&source.stop_loss_trigger_price, &self.trigger_price)
         {
-            return Err(OkxError::Response(
-                "SPOT_STOP_TERMS_UNVERIFIED".into(),
-            ));
+            return Err(OkxError::Response("SPOT_STOP_TERMS_UNVERIFIED".into()));
         }
         Ok(())
     }
@@ -212,16 +213,25 @@ impl CashStopOrderRequest {
     /// The native single conditional sell can spawn one regular order.
     /// Multiple children are not a proven single sale. No execution is
     /// inferred from "effective" or actualSz.
-    pub fn triggered_order_id<'a>(&self, source: &'a TradeAlgoOrderDetails) -> Result<&'a str, OkxError> {
+    pub fn triggered_order_id<'a>(
+        &self,
+        source: &'a TradeAlgoOrderDetails,
+    ) -> Result<&'a str, OkxError> {
         self.verify_terms(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_TRIGGER_SOURCE_UNVERIFIED".into());
-        if source.state != "effective" || source.child_order_ids.len() != 1
-            || source.trigger_time_ms.parse::<i64>().ok().is_none_or(|t| t <= 0)
+        if source.state != "effective"
+            || source.child_order_ids.len() != 1
+            || source
+                .trigger_time_ms
+                .parse::<i64>()
+                .ok()
+                .is_none_or(|t| t <= 0)
         {
             return Err(invalid());
         }
         let id = &source.child_order_ids[0];
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit())
+        if id.is_empty()
+            || !id.bytes().all(|b| b.is_ascii_digit())
             || (!source.latest_order_id.is_empty() && source.latest_order_id != *id)
         {
             return Err(invalid());
@@ -240,22 +250,41 @@ impl CashStopOrderRequest {
         let invalid = || OkxError::Response("SPOT_STOP_CHILD_ORDER_UNVERIFIED".into());
         let size = order.size.parse::<Decimal>().map_err(|_| invalid())?;
         let limit = self.size.parse::<Decimal>().map_err(|_| invalid())?;
-        let filled = order.accumulated_fill_size.parse::<Decimal>().map_err(|_| invalid())?;
-        let trigger = source.trigger_time_ms.parse::<i64>().map_err(|_| invalid())?;
-        let created = order.creation_time_ms.parse::<i64>().map_err(|_| invalid())?;
+        let filled = order
+            .accumulated_fill_size
+            .parse::<Decimal>()
+            .map_err(|_| invalid())?;
+        let trigger = source
+            .trigger_time_ms
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
+        let created = order
+            .creation_time_ms
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
         let updated = order.update_time_ms.parse::<i64>().map_err(|_| invalid())?;
-        if order.instrument_id != self.instrument_id || order.order_id != id
+        if order.instrument_id != self.instrument_id
+            || order.order_id != id
             || order.parent_algo_id != source.algo_order_id
-            || (!order.parent_algo_client_id.is_empty() && order.parent_algo_client_id != self.client_order_id)
-            || order.side != "sell" || order.trade_mode != "cash"
+            || (!order.parent_algo_client_id.is_empty()
+                && order.parent_algo_client_id != self.client_order_id)
+            || order.side != "sell"
+            || order.trade_mode != "cash"
             || order.order_type != "market"
             || !matches!(order.position_side.as_str(), "" | "net")
-            || !matches!(order.state.as_str(), "live" | "partially_filled" | "filled" | "canceled")
-            || size <= Decimal::ZERO || size > limit || filled < Decimal::ZERO || filled > size
+            || !matches!(
+                order.state.as_str(),
+                "live" | "partially_filled" | "filled" | "canceled"
+            )
+            || size <= Decimal::ZERO
+            || size > limit
+            || filled < Decimal::ZERO
+            || filled > size
             || (order.state == "filled" && filled != size)
             || (order.state == "live" && filled != Decimal::ZERO)
             || (order.state == "partially_filled" && (filled <= Decimal::ZERO || filled >= size))
-            || created < trigger || updated < created
+            || created < trigger
+            || updated < created
         {
             return Err(invalid());
         }
@@ -271,7 +300,9 @@ mod tests {
 
     #[test]
     fn cash_stop_trigger_requires_independent_exact_child_order() {
-        let request = CashStopOrderRequest::new("BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100)).unwrap();
+        let request =
+            CashStopOrderRequest::new("BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100))
+                .unwrap();
         let algo = json!({
             "instId":"BTC-USDT","algoId":"123","algoClOrdId":"cashstop001",
             "state":"effective","tdMode":"cash","side":"sell","ordType":"conditional",
@@ -286,20 +317,37 @@ mod tests {
         let source = serde_json::from_value(algo.clone()).unwrap();
         assert_eq!(request.triggered_order_id(&source).unwrap(), "456");
         assert!(request.verify_live(&source).is_err());
-        request.verify_triggered_order(&source, &serde_json::from_value(child.clone()).unwrap()).unwrap();
+        request
+            .verify_triggered_order(&source, &serde_json::from_value(child.clone()).unwrap())
+            .unwrap();
         for (field, value) in [
-            ("algoId", "124"), ("ordId", "457"), ("side", "buy"), ("ordType", "limit"),
-            ("tdMode", "cross"), ("sz", "2"), ("accFillSz", "1.1"),
-            ("state", "filled"), ("cTime", "49"), ("algoClOrdId", "foreign"),
+            ("algoId", "124"),
+            ("ordId", "457"),
+            ("side", "buy"),
+            ("ordType", "limit"),
+            ("tdMode", "cross"),
+            ("sz", "2"),
+            ("accFillSz", "1.1"),
+            ("state", "filled"),
+            ("cTime", "49"),
+            ("algoClOrdId", "foreign"),
         ] {
             let mut bad = child.clone();
             bad[field] = json!(value);
-            assert!(request.verify_triggered_order(&source, &serde_json::from_value(bad).unwrap()).is_err());
+            assert!(
+                request
+                    .verify_triggered_order(&source, &serde_json::from_value(bad).unwrap())
+                    .is_err()
+            );
         }
-        for ids in [json!([]), json!(["456","457"]), json!(["457"])] {
+        for ids in [json!([]), json!(["456", "457"]), json!(["457"])] {
             let mut bad = algo.clone();
             bad["ordIdList"] = ids;
-            assert!(request.triggered_order_id(&serde_json::from_value(bad).unwrap()).is_err());
+            assert!(
+                request
+                    .triggered_order_id(&serde_json::from_value(bad).unwrap())
+                    .is_err()
+            );
         }
     }
 

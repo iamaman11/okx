@@ -812,11 +812,13 @@ impl AccountStore {
         }
         let key = format!("cash-stop-trigger:{id}");
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
-            let saved: crate::finance::CashSpotStopTrigger = serde_json::from_str(&prior.result_ref)
-                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            let saved: crate::finance::CashSpotStopTrigger =
+                serde_json::from_str(&prior.result_ref)
+                    .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
             let mut same = trigger.clone();
             same.source_digest = saved.source_digest.clone();
-            if prior.kind != "CASH_SPOT_STOP_TRIGGER" || prior.request_hash != claim.original_plan_hash
+            if prior.kind != "CASH_SPOT_STOP_TRIGGER"
+                || prior.request_hash != claim.original_plan_hash
                 || saved != same
             {
                 return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CONFLICT"));
@@ -825,7 +827,9 @@ impl AccountStore {
         }
         // The child's exchange order ID cannot already belong to a different
         // normal order or another protective claim within this account.
-        if Self::find_product_intent_sql(tx, Some(scope), "exchange_order_id", &trigger.order_id)?.is_some() {
+        if Self::find_product_intent_sql(tx, Some(scope), "exchange_order_id", &trigger.order_id)?
+            .is_some()
+        {
             return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
         }
         let mut query = tx.prepare(
@@ -859,7 +863,13 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let claim = Self::cash_spot_stop_claim_sql(db, scope, &p.intent_id)?
             .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
-        if Self::operation_sql(db, Some(scope), &format!("cash-stop-trigger:{}", p.intent_id))?.is_some() {
+        if Self::operation_sql(
+            db,
+            Some(scope),
+            &format!("cash-stop-trigger:{}", p.intent_id),
+        )?
+        .is_some()
+        {
             return Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"));
         }
         let owned = Self::verify_cash_owned_inventory_sql(

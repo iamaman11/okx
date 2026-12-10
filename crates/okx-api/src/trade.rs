@@ -379,7 +379,11 @@ impl<T> From<ApiEnvelope<T>> for TradeResponse<T> {
 pub struct TradeOrderDetails {
     #[serde(rename = "algoId", default, skip_serializing_if = "String::is_empty")]
     pub parent_algo_id: String,
-    #[serde(rename = "algoClOrdId", default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "algoClOrdId",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub parent_algo_client_id: String,
     #[serde(rename = "instId", default)]
     pub instrument_id: String,
@@ -417,7 +421,11 @@ pub struct TradeAlgoOrderDetails {
     pub latest_order_id: String,
     #[serde(rename = "ordIdList", default, skip_serializing_if = "Vec::is_empty")]
     pub child_order_ids: Vec<String>,
-    #[serde(rename = "triggerTime", default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "triggerTime",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub trigger_time_ms: String,
     #[serde(rename = "tgtCcy", default, skip_serializing_if = "String::is_empty")]
     pub target_currency: String,
@@ -1308,13 +1316,17 @@ impl TradeApi {
                 &params,
                 until.saturating_duration_since(Instant::now()),
             ),
-        ).await.map_err(|_| OkxError::Response("ORDER_READBACK_DEADLINE_EXCEEDED".into()))??;
+        )
+        .await
+        .map_err(|_| OkxError::Response("ORDER_READBACK_DEADLINE_EXCEEDED".into()))??;
         if rows.len() != 1 {
             return Err(OkxError::Response("ORDER_READBACK_CARDINALITY".into()));
         }
         let row = rows.remove(0);
         if row.instrument_id != instrument_id || row.order_id != order_id {
-            return Err(OkxError::Response("ORDER_READBACK_IDENTITY_CONFLICT".into()));
+            return Err(OkxError::Response(
+                "ORDER_READBACK_IDENTITY_CONFLICT".into(),
+            ));
         }
         Ok(row)
     }
