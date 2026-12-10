@@ -567,6 +567,7 @@ mod tests {
                 max_market_size: "100000".to_owned(),
                 max_limit_amount: String::new(),
                 max_market_amount: String::new(),
+                max_stop_size: String::new(),
                 contract_type: "linear".to_owned(),
                 contract_value: "1000".to_owned(),
                 contract_value_currency: "DOGE".to_owned(),
