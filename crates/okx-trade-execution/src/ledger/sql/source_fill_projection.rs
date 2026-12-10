@@ -131,7 +131,8 @@ impl AccountStore {
                     &claim.original_plan_hash,
                 )?;
                 let active = Self::active_lots_sql(db, Some(scope), &fill.instrument_id)?;
-                lots = crate::finance::cash_spot_stop_lot_updates(&trigger, &claim, &fill, &active)?;
+                lots =
+                    crate::finance::cash_spot_stop_lot_updates(&trigger, &claim, &fill, &active)?;
             }
             if let Some(id) = &fill.intent_id {
                 let scope = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
