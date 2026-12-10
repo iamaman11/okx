@@ -753,8 +753,8 @@ pub(super) enum CashSpotProtectionReadback {
         reason_code: String,
     },
     TriggeredOrderVerified {
-        binding: okx_trade_execution::finance::CashSpotStopTrigger,
-        venue_order: okx_api::TradeOrderDetails,
+        bindings: Vec<okx_trade_execution::finance::CashSpotStopTrigger>,
+        venue_orders: Vec<okx_api::TradeOrderDetails>,
         reason_code: &'static str,
     },
     TerminalWithoutChild {
@@ -1079,44 +1079,61 @@ impl TradeService {
         until: Instant,
     ) -> CashSpotProtectionReadback {
         let CashSpotProtectionReadback::TriggeredOrderVerified {
-            binding,
-            venue_order,
+            bindings,
+            venue_orders,
             ..
         } = &result
         else {
             return result;
         };
-        let state = match venue_order.state.as_str() {
-            "filled" => IntentState::Filled,
-            "canceled" => IntentState::Cancelled,
-            _ => return result,
-        };
+        if venue_orders
+            .iter()
+            .any(|order| !matches!(order.state.as_str(), "filled" | "canceled"))
+        {
+            return result;
+        }
         let proof: Result<_, String> = async {
-            let terminal = okx_trade_execution::finance::CashSpotStopTerminal {
-                binding: binding.clone(),
-                state,
-                filled_base: dec(&venue_order.accumulated_fill_size)?,
-                venue_updated_at_ms: venue_order
+            let first = bindings.first().ok_or("SPOT_STOP_TRIGGER_MISSING")?;
+            if bindings.len() != venue_orders.len() {
+                return Err("SPOT_STOP_CHILD_SET_CONFLICT".into());
+            }
+            let mut terminals = Vec::with_capacity(bindings.len());
+            let mut floor = 0;
+            for (binding, order) in bindings.iter().zip(venue_orders) {
+                if binding.order_id != order.order_id {
+                    return Err("SPOT_STOP_CHILD_SET_CONFLICT".into());
+                }
+                let venue_at = order
                     .update_time_ms
-                    .parse()
-                    .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
-            };
-            // A terminal ordinary child is not sufficient if its algo
-            // parent is still pending. Recheck after capture, before any
-            // immutable terminal proof can authorize a successor or sale.
+                    .parse::<i64>()
+                    .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?;
+                floor = floor.max(venue_at);
+                terminals.push(okx_trade_execution::finance::CashSpotStopTerminal {
+                    binding: binding.clone(),
+                    state: if order.state == "filled" {
+                        IntentState::Filled
+                    } else {
+                        IntentState::Cancelled
+                    },
+                    filled_base: dec(&order.accumulated_fill_size)?,
+                    venue_updated_at_ms: venue_at,
+                });
+            }
+            // Every child must be terminal and the parent independently
+            // absent before the original reservation can be reduced.
             let generation = resource.private_ws.status().await.connection_generation;
             verified_cash_stop_absence(
                 resource,
-                &binding.algo_id,
-                &binding.stop_client_id,
-                terminal.venue_updated_at_ms,
+                &first.algo_id,
+                &first.stop_client_id,
+                floor,
                 generation,
                 until,
             )
             .await?;
             let (owner, account) = resource.execution.store.scope();
             owner
-                .settle_cash_stop(until, account.to_owned(), terminal)
+                .settle_cash_stop(until, account.to_owned(), terminals)
                 .await
                 .map_err(err)
         }
@@ -1159,7 +1176,7 @@ impl TradeService {
             CashSpotProtectionReadback::TriggeredSaleSettled { settlement, .. }
                 if settlement.remaining_base > Decimal::ZERO =>
             {
-                Some(settlement.terminal.binding.stop_client_id.as_str())
+                Some(settlement.stop_client_id.as_str())
             }
             _ => return readback,
         };
@@ -1214,70 +1231,72 @@ impl TradeService {
             .map_err(|_| "SPOT_STOP_READBACK_DEADLINE")?
             .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
             if matches!(source.state.as_str(), "effective" | "partially_failed") {
-                let child = request.triggered_order_id(&source).map_err(err)?;
-                let order = resource
-                    .execution
-                    .trade
-                    .order_by_exchange_id_until(&claim.instrument_id, child, until)
-                    .await
-                    .map_err(err)?;
-                request
-                    .verify_triggered_order(&source, &order)
-                    .map_err(err)?;
-                // A partially failed parent must have independently left
-                // the pending inventory before its sole child can be bound.
-                // This does not claim that the ordinary order has settled.
-                let partial_failure_inventory = if source.state == "partially_failed" {
-                    let updated = source
-                        .update_time_ms
-                        .parse()
-                        .map_err(|_| "SPOT_STOP_PARENT_TIME_INVALID")?;
-                    Some(
-                        verified_cash_stop_absence(
-                            resource,
-                            &source.algo_order_id,
-                            &claim.client_order_id,
-                            updated,
-                            generation,
-                            until,
-                        )
-                        .await?,
-                    )
+                let mut ids = request.triggered_order_ids(&source).map_err(err)?.to_vec();
+                ids.sort();
+                let triggered_at = source
+                    .trigger_time_ms
+                    .parse::<i64>()
+                    .map_err(|_| "SPOT_STOP_TRIGGER_TIME_INVALID")?;
+                let parent_at = if source.update_time_ms.is_empty() {
+                    triggered_at
                 } else {
-                    None
+                    source
+                        .update_time_ms
+                        .parse::<i64>()
+                        .map_err(|_| "SPOT_STOP_PARENT_TIME_INVALID")?
                 };
+                let inventory = verified_cash_stop_absence(
+                    resource,
+                    &source.algo_order_id,
+                    &claim.client_order_id,
+                    parent_at.max(triggered_at),
+                    generation,
+                    until,
+                )
+                .await?;
+                let mut triggers = Vec::with_capacity(ids.len());
+                let mut orders = Vec::with_capacity(ids.len());
+                for child in ids {
+                    let order = resource
+                        .execution
+                        .trade
+                        .order_by_exchange_id_until(&claim.instrument_id, &child, until)
+                        .await
+                        .map_err(err)?;
+                    request
+                        .verify_triggered_order(&source, &order)
+                        .map_err(err)?;
+                    triggers.push(okx_trade_execution::finance::CashSpotStopTrigger {
+                        original_intent_id: claim.original_intent_id.clone(),
+                        original_plan_hash: claim.original_plan_hash.clone(),
+                        instrument_id: claim.instrument_id.clone(),
+                        stop_client_id: claim.client_order_id.clone(),
+                        algo_id: source.algo_order_id.clone(),
+                        order_id: order.order_id.clone(),
+                        order_client_id: order.client_order_id.clone(),
+                        order_base: dec(&order.size)?,
+                        triggered_at_ms: triggered_at,
+                        order_created_at_ms: order
+                            .creation_time_ms
+                            .parse()
+                            .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
+                        source_digest: super::digest(&(&source, &order, &inventory))?,
+                    });
+                    orders.push(order);
+                }
                 if resource.private_ws.status().await.connection_generation != generation
                     || !resource.source_identity_ready().await
                     || Instant::now() >= until
                 {
                     return Err("SPOT_STOP_ACCOUNT_SOURCE_CHANGED".into());
                 }
-                let trigger = okx_trade_execution::finance::CashSpotStopTrigger {
-                    original_intent_id: claim.original_intent_id,
-                    original_plan_hash: claim.original_plan_hash,
-                    instrument_id: claim.instrument_id,
-                    stop_client_id: claim.client_order_id,
-                    algo_id: source.algo_order_id.clone(),
-                    order_id: order.order_id.clone(),
-                    order_client_id: order.client_order_id.clone(),
-                    order_base: dec(&order.size)?,
-                    triggered_at_ms: source
-                        .trigger_time_ms
-                        .parse()
-                        .map_err(|_| "SPOT_STOP_TRIGGER_TIME_INVALID")?,
-                    order_created_at_ms: order
-                        .creation_time_ms
-                        .parse()
-                        .map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
-                    source_digest: super::digest(&(&source, &order, &partial_failure_inventory))?,
-                };
-                let binding = owner
-                    .bind_cash_spot_stop_trigger(until, account.to_owned(), trigger)
+                let bindings = owner
+                    .bind_cash_spot_stop_triggers(until, account.to_owned(), triggers)
                     .await
                     .map_err(err)?;
                 return Ok(CashSpotProtectionReadback::TriggeredOrderVerified {
-                    binding,
-                    venue_order: order,
+                    bindings,
+                    venue_orders: orders,
                     reason_code: "SPOT_STOP_TRIGGER_FINANCIAL_SETTLEMENT_PENDING",
                 });
             }

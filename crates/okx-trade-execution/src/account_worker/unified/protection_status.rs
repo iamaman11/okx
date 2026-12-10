@@ -91,20 +91,20 @@ impl UnifiedFinanceHandle {
         .await
     }
 
-    pub async fn bind_cash_spot_stop_trigger(
+    pub async fn bind_cash_spot_stop_triggers(
         &self,
         deadline: Instant,
         account: String,
-        trigger: crate::finance::CashSpotStopTrigger,
-    ) -> StoreResult<crate::finance::CashSpotStopTrigger> {
+        triggers: Vec<crate::finance::CashSpotStopTrigger>,
+    ) -> StoreResult<Vec<crate::finance::CashSpotStopTrigger>> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             require_verified_live_finance_authority(&tx, &installation)?;
-            let bound = AccountStore::bind_cash_spot_stop_trigger_sql(
+            let bound = AccountStore::bind_cash_spot_stop_triggers_sql(
                 &tx,
                 (&installation, &account),
-                &trigger,
+                &triggers,
                 super::opening_ingress::owner_now_ms()?,
             )?;
             tx.commit().map_err(|_| {
@@ -143,7 +143,7 @@ impl UnifiedFinanceHandle {
         &self,
         deadline: Instant,
         account: String,
-        terminal: crate::finance::CashSpotStopTerminal,
+        terminals: Vec<crate::finance::CashSpotStopTerminal>,
     ) -> StoreResult<crate::finance::CashSpotStopSettlement> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
@@ -152,7 +152,7 @@ impl UnifiedFinanceHandle {
             let proof = AccountStore::settle_cash_stop_sql(
                 &tx,
                 (&installation, &account),
-                &terminal,
+                &terminals,
                 super::opening_ingress::owner_now_ms()?,
             )?;
             tx.commit().map_err(|_| {

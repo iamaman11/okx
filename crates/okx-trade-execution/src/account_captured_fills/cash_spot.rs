@@ -360,6 +360,50 @@ impl AccountStore {
         if quantity > trigger.order_base || debit > claim.quote.upper_base_debit {
             return Err(StoreError::Invalid("SPOT_STOP_FILL_DEBIT_EXCEEDED"));
         }
+        // The entire attempt has one fee-inclusive debit ceiling, even
+        // when OKX splits it into several regular child orders.
+        let bindings = Self::cash_stop_trigger_set_sql(db, scope, claim)?;
+        if !bindings.contains(trigger) {
+            return Err(invalid());
+        }
+        let mut other = db.prepare(
+            "SELECT qty,price,fee,currency,side,intent_id,time,exchange_order_id
+             FROM fills WHERE installation_id=?1 AND account_key=?2
+             AND instrument_id=?3 AND exchange_order_id=?4",
+        )?;
+        for child in bindings.iter().filter(|child| child.order_id != trigger.order_id) {
+            let mut child_quantity = Decimal::ZERO;
+            let mut rows = other.query(params![scope.0, scope.1, child.instrument_id, child.order_id])?;
+            while let Some(row) = rows.next()? {
+                let saved = Fill {
+                    qty: decimal(row.get::<_, String>(0)?)?,
+                    price: decimal(row.get::<_, String>(1)?)?,
+                    fee: decimal(row.get::<_, String>(2)?)?,
+                    currency: row.get(3)?,
+                    side: row.get(4)?,
+                    intent_id: row.get(5)?,
+                    time: row.get(6)?,
+                    exchange_order_id: row.get(7)?,
+                    ..fill.clone()
+                };
+                if saved.intent_id.is_some()
+                    || saved.side != "sell"
+                    || saved.time < child.order_created_at_ms
+                    || saved.exchange_order_id != child.order_id
+                {
+                    return Err(invalid());
+                }
+                let effect = crate::finance::cash_spot_fill_effect(&saved)?;
+                child_quantity = child_quantity.checked_add(saved.qty).ok_or_else(invalid)?;
+                debit = debit.checked_sub(effect.base_delta).ok_or_else(invalid)?;
+            }
+            if child_quantity > child.order_base {
+                return Err(StoreError::Invalid("SPOT_STOP_FILL_DEBIT_EXCEEDED"));
+            }
+        }
+        if debit > claim.quote.upper_base_debit {
+            return Err(StoreError::Invalid("SPOT_STOP_FILL_DEBIT_EXCEEDED"));
+        }
         Ok(())
     }
 

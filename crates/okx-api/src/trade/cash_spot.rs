@@ -249,14 +249,12 @@ impl CashStopOrderRequest {
         Ok(updated)
     }
 
-    /// A single conditional sell can be reconciled through its exact child,
-    /// even if the native algo reports a partial failure. The caller must
-    /// independently establish terminal algo inventory and child execution.
-    /// Multiple children are not a proven single sale.
-    pub fn triggered_order_id<'a>(
+    /// Recover the entire native child list, not only the latest order.
+    /// Every ordinary order must be independently read and verified.
+    pub fn triggered_order_ids<'a>(
         &self,
         source: &'a TradeAlgoOrderDetails,
-    ) -> Result<&'a str, OkxError> {
+    ) -> Result<&'a [String], OkxError> {
         self.verify_terms(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_TRIGGER_SOURCE_UNVERIFIED".into());
         let trigger = source
@@ -280,22 +278,19 @@ impl CashStopOrderRequest {
         if !valid_state || trigger <= 0 {
             return Err(invalid());
         }
-        if source.child_order_ids.len() > 1 {
-            return Err(OkxError::Response(
-                "SPOT_STOP_MULTIPLE_CHILDREN_UNRESOLVED".into(),
-            ));
-        }
-        if source.child_order_ids.len() != 1 {
-            return Err(invalid());
-        }
-        let id = &source.child_order_ids[0];
-        if id.is_empty()
-            || !id.bytes().all(|b| b.is_ascii_digit())
-            || (!source.latest_order_id.is_empty() && source.latest_order_id != *id)
+        let ids = &source.child_order_ids;
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        if ids.is_empty()
+            || ids.len() > 100
+            || unique.len() != ids.len()
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
+            || (!source.latest_order_id.is_empty() && !ids.contains(&source.latest_order_id))
         {
             return Err(invalid());
         }
-        Ok(id)
+        Ok(ids)
     }
 
     /// Require the ordinary signed order to independently point back at the
@@ -305,7 +300,7 @@ impl CashStopOrderRequest {
         source: &TradeAlgoOrderDetails,
         order: &TradeOrderDetails,
     ) -> Result<(), OkxError> {
-        let id = self.triggered_order_id(source)?;
+        let ids = self.triggered_order_ids(source)?;
         let invalid = || OkxError::Response("SPOT_STOP_CHILD_ORDER_UNVERIFIED".into());
         let size = order.size.parse::<Decimal>().map_err(|_| invalid())?;
         let limit = self.size.parse::<Decimal>().map_err(|_| invalid())?;
@@ -323,7 +318,7 @@ impl CashStopOrderRequest {
             .map_err(|_| invalid())?;
         let updated = order.update_time_ms.parse::<i64>().map_err(|_| invalid())?;
         if order.instrument_id != self.instrument_id
-            || order.order_id != id
+            || !ids.contains(&order.order_id)
             || order.parent_algo_id != source.algo_order_id
             || (!order.parent_algo_client_id.is_empty()
                 && order.parent_algo_client_id != self.client_order_id)
@@ -374,7 +369,7 @@ mod tests {
             "state":"partially_filled","cTime":"50","uTime":"51"
         });
         let source = serde_json::from_value(algo.clone()).unwrap();
-        assert_eq!(request.triggered_order_id(&source).unwrap(), "456");
+        assert_eq!(request.triggered_order_ids(&source).unwrap(), ["456"]);
         assert!(request.verify_live(&source).is_err());
         request
             .verify_triggered_order(&source, &serde_json::from_value(child.clone()).unwrap())
@@ -399,12 +394,22 @@ mod tests {
                     .is_err()
             );
         }
-        for ids in [json!([]), json!(["456", "457"]), json!(["457"])] {
+        let mut multiple = algo.clone();
+        multiple["ordIdList"] = json!(["456", "457"]);
+        let multiple = serde_json::from_value(multiple).unwrap();
+        assert_eq!(
+            request.triggered_order_ids(&multiple).unwrap(),
+            ["456", "457"]
+        );
+        request
+            .verify_triggered_order(&multiple, &serde_json::from_value(child.clone()).unwrap())
+            .unwrap();
+        for ids in [json!([]), json!(["456", "456"]), json!(["457"])] {
             let mut bad = algo.clone();
             bad["ordIdList"] = ids;
             assert!(
                 request
-                    .triggered_order_id(&serde_json::from_value(bad).unwrap())
+                    .triggered_order_ids(&serde_json::from_value(bad).unwrap())
                     .is_err()
             );
         }
@@ -434,7 +439,7 @@ mod tests {
             ("failCode", json!("0")),
             ("uTime", json!("49")),
             ("uTime", json!("")),
-            ("ordIdList", json!(["456", "457"])),
+            ("ordIdList", json!(["456", "456"])),
             ("subAlgoIdList", json!(["789"])),
             ("ordId", json!("457")),
         ] {

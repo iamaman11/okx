@@ -970,9 +970,13 @@ impl AccountStore {
         let conflict: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM operation_receipts
              WHERE installation_id=?1 AND account_key=?2
-             AND kind IN('CASH_SPOT_STOP_TRIGGER','CASH_SPOT_STOP_NO_CHILD')
-             AND json_extract(result_ref,'$.algo_id')=?3
-             AND json_extract(result_ref,'$.stop_client_id')<>?4)",
+             AND ((kind='CASH_SPOT_STOP_NO_CHILD'
+               AND json_extract(result_ref,'$.algo_id')=?3
+               AND json_extract(result_ref,'$.stop_client_id')<>?4)
+             OR (kind='CASH_SPOT_STOP_TRIGGER' AND EXISTS(
+               SELECT 1 FROM json_each(result_ref) child
+               WHERE json_extract(child.value,'$.algo_id')=?3
+                 AND json_extract(child.value,'$.stop_client_id')<>?4))))",
             params![scope.0, scope.1, algo, client],
             |row| row.get(0),
         )?;
@@ -1001,22 +1005,35 @@ impl AccountStore {
         let mut stmt = db.prepare(
             "SELECT operation_id,request_hash,result_ref FROM operation_receipts
              WHERE installation_id=?1 AND account_key=?2 AND kind='CASH_SPOT_STOP_TRIGGER'
-             AND (json_extract(result_ref,'$.order_id')=?3 OR
-               (?4<>'' AND json_extract(result_ref,'$.order_client_id')=?4))",
+             AND EXISTS(SELECT 1 FROM json_each(result_ref) child
+             WHERE json_extract(child.value,'$.order_id')=?3 OR
+               (?4<>'' AND json_extract(child.value,'$.order_client_id')=?4))",
         )?;
         let mut rows = stmt.query(params![scope.0, scope.1, order, client])?;
         if let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
             let hash: String = row.get(1)?;
             let body: String = row.get(2)?;
-            let t: crate::finance::CashSpotStopTrigger = serde_json::from_str(&body)
-                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            let bindings: Vec<crate::finance::CashSpotStopTrigger> =
+                serde_json::from_str(&body)
+                    .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            let mut matching = bindings.iter().filter(|t| {
+                t.order_id == order || (!client.is_empty() && t.order_client_id == client)
+            });
+            let t = matching
+                .next()
+                .ok_or(StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?
+                .clone();
+            if matching.next().is_some() {
+                return Err(StoreError::Invalid("SPOT_STOP_SOURCE_IDENTITY_CONFLICT"));
+            }
             let claim = Self::cash_stop_claim_by_client_sql(
                 db,
                 scope,
                 &t.original_intent_id,
                 &t.stop_client_id,
             )?;
+            Self::verify_cash_stop_trigger_set(&bindings, &claim, i64::MAX)?;
             if rows.next()?.is_some()
                 || key != format!("cash-stop-trigger:{}", t.stop_client_id)
                 || hash != claim.original_plan_hash
@@ -1058,55 +1075,106 @@ impl AccountStore {
         Ok(None)
     }
 
-    /// Bind the native regular child to its immutable stop claim. Only the
-    /// original finance writer may persist it; no fill is booked here.
-    pub(crate) fn bind_cash_spot_stop_trigger_sql(
+    /// Validate the complete child set before attribution. The total
+    /// native order size is bounded by the single original claim.
+    fn verify_cash_stop_trigger_set(
+        bindings: &[crate::finance::CashSpotStopTrigger],
+        claim: &crate::finance::CashSpotStopClaim,
+        now: i64,
+    ) -> StoreResult<()> {
+        let invalid = || StoreError::Invalid("SPOT_STOP_TRIGGER_BINDING_INVALID");
+        let first = bindings.first().ok_or_else(invalid)?;
+        if bindings.len() > 100 {
+            return Err(invalid());
+        }
+        let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let mut orders = std::collections::BTreeSet::new();
+        let mut clients = std::collections::BTreeSet::new();
+        let mut total = Decimal::ZERO;
+        for trigger in bindings {
+            if trigger.original_intent_id != claim.original_intent_id
+                || trigger.original_plan_hash != claim.original_plan_hash
+                || trigger.instrument_id != claim.instrument_id
+                || trigger.stop_client_id != claim.client_order_id
+                || trigger.algo_id != first.algo_id
+                || trigger.triggered_at_ms != first.triggered_at_ms
+                || !numeric(&trigger.algo_id)
+                || !numeric(&trigger.order_id)
+                || !orders.insert(&trigger.order_id)
+                || (!trigger.order_client_id.is_empty()
+                    && (trigger.order_client_id.len() > 32
+                        || !trigger.order_client_id.bytes().all(|b| b.is_ascii_alphanumeric())
+                        || !clients.insert(&trigger.order_client_id)))
+                || trigger.order_base <= Decimal::ZERO
+                || trigger.triggered_at_ms < claim.claimed_at_ms
+                || trigger.order_created_at_ms < trigger.triggered_at_ms
+                || trigger.order_created_at_ms > now
+                || trigger.source_digest.len() != 64
+                || !trigger.source_digest.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(invalid());
+            }
+            total = total.checked_add(trigger.order_base).ok_or_else(invalid)?;
+        }
+        if total > claim.quote.order_base {
+            return Err(StoreError::Invalid("SPOT_STOP_CHILD_TOTAL_EXCEEDED"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cash_stop_trigger_set_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        claim: &crate::finance::CashSpotStopClaim,
+    ) -> StoreResult<Vec<crate::finance::CashSpotStopTrigger>> {
+        let key = format!("cash-stop-trigger:{}", claim.client_order_id);
+        let receipt = Self::operation_sql(db, Some(scope), &key)?
+            .ok_or(StoreError::Invalid("SPOT_STOP_TRIGGER_MISSING"))?;
+        let bindings: Vec<crate::finance::CashSpotStopTrigger> =
+            serde_json::from_str(&receipt.result_ref)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+        if receipt.kind != "CASH_SPOT_STOP_TRIGGER"
+            || receipt.request_hash != claim.original_plan_hash
+            || bindings.windows(2).any(|p| p[0].order_id >= p[1].order_id)
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"));
+        }
+        Self::verify_cash_stop_trigger_set(&bindings, claim, receipt.committed_at)?;
+        Ok(bindings)
+    }
+
+    /// Commit the complete set atomically. No partial attribution or new
+    /// financial reservation is created by a native child observation.
+    pub(crate) fn bind_cash_spot_stop_triggers_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
-        trigger: &crate::finance::CashSpotStopTrigger,
+        triggers: &[crate::finance::CashSpotStopTrigger],
         now: i64,
-    ) -> StoreResult<crate::finance::CashSpotStopTrigger> {
-        let id = &trigger.original_intent_id;
-        let claim = Self::cash_stop_claim_by_client_sql(tx, scope, id, &trigger.stop_client_id)?;
-        let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        if trigger.original_plan_hash != claim.original_plan_hash
-            || trigger.instrument_id != claim.instrument_id
-            || trigger.stop_client_id != claim.client_order_id
-            || !numeric(&trigger.algo_id)
-            || !numeric(&trigger.order_id)
-            || (!trigger.order_client_id.is_empty()
-                && (trigger.order_client_id.len() > 32
-                    || !trigger
-                        .order_client_id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric())))
-            || trigger.order_base <= Decimal::ZERO
-            || trigger.order_base > claim.quote.order_base
-            || trigger.triggered_at_ms < claim.claimed_at_ms
-            || trigger.order_created_at_ms < trigger.triggered_at_ms
-            || trigger.order_created_at_ms > now
-            || trigger.source_digest.len() != 64
-            || !trigger.source_digest.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_BINDING_INVALID"));
-        }
-        let client = &claim.client_order_id;
-        Self::verify_cash_stop_algo_owner_sql(tx, scope, client, &trigger.algo_id)?;
+    ) -> StoreResult<Vec<crate::finance::CashSpotStopTrigger>> {
+        let first = triggers
+            .first()
+            .ok_or(StoreError::Invalid("SPOT_STOP_TRIGGER_BINDING_INVALID"))?;
+        let id = &first.original_intent_id;
+        let client = &first.stop_client_id;
+        let claim = Self::cash_stop_claim_by_client_sql(tx, scope, id, client)?;
+        Self::verify_cash_stop_trigger_set(triggers, &claim, now)?;
+        Self::verify_cash_stop_algo_owner_sql(tx, scope, client, &first.algo_id)?;
         if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{client}"))?.is_some()
         {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CHILD_CONFLICT"));
         }
         let key = format!("cash-stop-trigger:{client}");
-        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
-            let saved: crate::finance::CashSpotStopTrigger =
-                serde_json::from_str(&prior.result_ref)
-                    .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
-            let mut same = trigger.clone();
-            same.source_digest = saved.source_digest.clone();
-            if prior.kind != "CASH_SPOT_STOP_TRIGGER"
-                || prior.request_hash != claim.original_plan_hash
-                || saved != same
-            {
+        let mut bindings = triggers.to_vec();
+        bindings.sort_by(|a, b| a.order_id.cmp(&b.order_id));
+        if Self::operation_sql(tx, Some(scope), &key)?.is_some() {
+            let saved = Self::cash_stop_trigger_set_sql(tx, scope, &claim)?;
+            if saved.len() != bindings.len() {
+                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CONFLICT"));
+            }
+            for (bound, prior) in bindings.iter_mut().zip(&saved) {
+                bound.source_digest = prior.source_digest.clone();
+            }
+            if saved != bindings {
                 return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CONFLICT"));
             }
             return Ok(saved);
@@ -1115,43 +1183,53 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_NOT_CURRENT"));
         }
         if let Some(live) = Self::protection_sql(tx, Some(scope), id)? {
-            if live.algo_id != trigger.algo_id {
+            if live.algo_id != first.algo_id {
                 return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
             }
-        }
-        // The child's exchange order ID cannot already belong to a different
-        // normal order or another protective claim within this account.
-        if Self::find_product_intent_sql(tx, Some(scope), "exchange_order_id", &trigger.order_id)?
-            .is_some()
-        {
-            return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
         }
         let mut query = tx.prepare(
             "SELECT result_ref FROM operation_receipts WHERE installation_id=?1
              AND account_key=?2 AND kind='CASH_SPOT_STOP_TRIGGER'",
         )?;
+        let mut owned_orders = std::collections::BTreeSet::new();
+        let mut owned_clients = std::collections::BTreeSet::new();
         for row in query.query_map(params![scope.0, scope.1], |r| r.get::<_, String>(0))? {
-            let peer: crate::finance::CashSpotStopTrigger = serde_json::from_str(&row?)
+            let peers: Vec<crate::finance::CashSpotStopTrigger> = serde_json::from_str(&row?)
                 .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
-            if peer.order_id == trigger.order_id || peer.algo_id == trigger.algo_id {
-                return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
+            for peer in peers {
+                owned_orders.insert(peer.order_id);
+                if !peer.order_client_id.is_empty() {
+                    owned_clients.insert(peer.order_client_id);
+                }
             }
         }
-        // A pre-existing unowned execution must not silently change its
-        // immutable financial attribution. The capture gate prevents this
-        // for new claims; old conflicting data needs explicit reconciliation.
-        let preexisting: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1
-             AND account_key=?2 AND exchange_order_id=?3)
-             OR EXISTS(SELECT 1 FROM bill_order_sources WHERE installation_id=?1
-             AND account_key=?2 AND exchange_order_id=?3)",
-            params![scope.0, scope.1, trigger.order_id],
-            |r| r.get(0),
-        )?;
-        if preexisting {
-            return Err(StoreError::Invalid("SPOT_STOP_CHILD_SOURCE_PREEXISTING"));
+        for trigger in &bindings {
+            if owned_orders.contains(&trigger.order_id)
+                || (!trigger.order_client_id.is_empty()
+                    && owned_clients.contains(&trigger.order_client_id))
+                || Self::find_product_intent_sql(
+                    tx,
+                    Some(scope),
+                    "exchange_order_id",
+                    &trigger.order_id,
+                )?
+                .is_some()
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_CHILD_ALREADY_OWNED"));
+            }
+            let preexisting: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fills WHERE installation_id=?1
+                 AND account_key=?2 AND exchange_order_id=?3)
+                 OR EXISTS(SELECT 1 FROM bill_order_sources WHERE installation_id=?1
+                 AND account_key=?2 AND exchange_order_id=?3)",
+                params![scope.0, scope.1, trigger.order_id],
+                |r| r.get(0),
+            )?;
+            if preexisting {
+                return Err(StoreError::Invalid("SPOT_STOP_CHILD_SOURCE_PREEXISTING"));
+            }
         }
-        let body = serde_json::to_string(trigger)
+        let body = serde_json::to_string(&bindings)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_ENCODING"))?;
         tx.execute(
             "INSERT INTO operation_receipts
@@ -1159,7 +1237,7 @@ impl AccountStore {
              VALUES(?1,?2,?3,'CASH_SPOT_STOP_TRIGGER',?4,?5,?6)",
             params![scope.0, scope.1, key, claim.original_plan_hash, body, now],
         )?;
-        Ok(trigger.clone())
+        Ok(bindings)
     }
 
     /// Accept only a receipt matching the committed stop, not the original

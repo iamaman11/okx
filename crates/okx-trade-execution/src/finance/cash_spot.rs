@@ -374,7 +374,8 @@ pub struct CashSpotStopTerminal {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CashSpotStopSettlement {
-    pub terminal: CashSpotStopTerminal,
+    pub stop_client_id: String,
+    pub terminals: Vec<CashSpotStopTerminal>,
     pub base_debit: Decimal,
     pub net_quote_credit: Decimal,
     pub remaining_base: Decimal,

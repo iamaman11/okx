@@ -1751,7 +1751,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             source_digest: "b".repeat(64),
         };
         let bind = |t: &crate::finance::CashSpotStopTrigger| {
-            AccountStore::bind_cash_spot_stop_trigger_sql(&tx, scope, t, 56)
+            AccountStore::bind_cash_spot_stop_triggers_sql(&tx, scope, std::slice::from_ref(t), 56)
+                .map(|mut bound| bound.remove(0))
         };
         tx.execute_batch("SAVEPOINT stop_no_child").unwrap();
         let canceled = crate::finance::CashSpotStopNoChild {
@@ -1891,6 +1892,24 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         foreign = trigger.clone();
         foreign.order_base += input.lot_size;
         assert!(bind(&foreign).is_err());
+        let trigger = crate::finance::CashSpotStopTrigger {
+            order_base: Decimal::new(5, 2),
+            ..trigger
+        };
+        let other_child = crate::finance::CashSpotStopTrigger {
+            order_id: "457".into(),
+            order_client_id: "stopchild457".into(),
+            order_base: claim.quote.order_base - trigger.order_base,
+            ..trigger.clone()
+        };
+        let children = vec![trigger.clone(), other_child.clone()];
+        let bind_group = |items: &[crate::finance::CashSpotStopTrigger]| {
+            AccountStore::bind_cash_spot_stop_triggers_sql(&tx, scope, items, 56)
+        };
+        let mut excessive = other_child.clone();
+        excessive.order_base += input.lot_size;
+        assert!(bind_group(&[trigger.clone(), excessive]).is_err());
+        assert!(bind_group(&[trigger.clone(), trigger.clone()]).is_err());
         let mut triggered_capture = capture.clone();
         triggered_capture.cursor.watermark = 60;
         triggered_capture.rows[0].client_order_id = trigger.order_client_id.clone();
@@ -1911,12 +1930,19 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::bind_captured_fills_sql(&tx, Some(scope), &triggered_capture),
             Err(StoreError::Invalid("SPOT_STOP_SOURCE_BINDING_PENDING"))
         ));
-        assert_eq!(bind(&trigger).unwrap(), trigger);
+        assert_eq!(
+            bind_group(&[other_child.clone(), trigger.clone()]).unwrap(),
+            children
+        );
         foreign = trigger.clone();
         foreign.source_digest = "c".repeat(64);
-        assert_eq!(bind(&foreign).unwrap(), trigger);
-        foreign.order_id = "457".into();
-        assert!(bind(&foreign).is_err());
+        assert_eq!(
+            bind_group(&[foreign.clone(), other_child.clone()]).unwrap(),
+            children
+        );
+        assert!(bind(&trigger).is_err());
+        foreign.order_id = "458".into();
+        assert!(bind_group(&[foreign, other_child.clone()]).is_err());
         assert!(matches!(
             verify_stop(&protection),
             Err(StoreError::Invalid("SPOT_STOP_ALREADY_TRIGGERED"))
@@ -1967,14 +1993,31 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             filled_base: Decimal::new(4, 2),
             venue_updated_at_ms: 56,
         };
-        let settle = || AccountStore::settle_cash_stop_sql(&tx, scope, &terminal_stop, 61);
+        let other_terminal = crate::finance::CashSpotStopTerminal {
+            binding: other_child,
+            state: IntentState::Cancelled,
+            filled_base: Decimal::ZERO,
+            venue_updated_at_ms: 57,
+        };
+        let terminals = vec![terminal_stop.clone(), other_terminal.clone()];
+        let settle = || AccountStore::settle_cash_stop_sql(&tx, scope, &terminals, 61);
         assert!(settle().is_err());
         let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &stop_bill).unwrap();
         AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &triggered_capture.cursor)
             .unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &stop_bill.cursor).unwrap();
+        assert!(
+            AccountStore::settle_cash_stop_sql(
+                &tx,
+                scope,
+                std::slice::from_ref(&terminal_stop),
+                61,
+            )
+            .is_err()
+        );
         let settlement = settle().unwrap();
+        assert_eq!(settlement.terminals, terminals);
         assert_eq!(settlement.base_debit, Decimal::new(4004, 5));
         assert_eq!(settlement.net_quote_credit, Decimal::new(28, 1));
         assert_eq!(settlement.remaining_base, Decimal::new(5986, 5));
@@ -2055,7 +2098,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap();
         let mut conflicting = terminal_stop.clone();
         conflicting.filled_base = Decimal::new(5, 2);
-        assert!(AccountStore::settle_cash_stop_sql(&tx, scope, &conflicting, 62).is_err());
+        assert!(
+            AccountStore::settle_cash_stop_sql(&tx, scope, &[conflicting, other_terminal], 62)
+                .is_err()
+        );
         // A later conflicting bill invalidates the release proof.
         tx.execute_batch("SAVEPOINT stop_late_bill").unwrap();
         let mut late = stop_bill.clone();
@@ -2145,7 +2191,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             venue_updated_at_ms: 56,
         };
         assert_eq!(
-            AccountStore::settle_cash_stop_sql(&tx, scope, &terminal, 61)
+            AccountStore::settle_cash_stop_sql(&tx, scope, std::slice::from_ref(&terminal), 61)
                 .unwrap()
                 .remaining_base,
             Decimal::ZERO
