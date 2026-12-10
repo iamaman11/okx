@@ -209,6 +209,7 @@ impl AccountStore {
         if !order_proven {
             return Err(invalid());
         }
+        let mut bill_through = 0;
         for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
             let cursor = Self::entry_settlement_cursor_sql(db, Some(scope), source, partition)?
                 .ok_or_else(invalid)?;
@@ -218,6 +219,9 @@ impl AccountStore {
                 || cursor.watermark < venue_at
             {
                 return Err(StoreError::Invalid("SPOT_SALE_SOURCE_INCOMPLETE"));
+            }
+            if source == "bills" {
+                bill_through = cursor.watermark;
             }
         }
         let pending: bool = db.query_row(
@@ -261,47 +265,24 @@ impl AccountStore {
                 return Err(invalid());
             }
             Self::verify_managed_spot_sale_fill_sql(db, scope, intent, &fill)?;
-            let bill = Self::verified_spot_fill_bill_id_sql(
+            let source_bill = Self::verified_spot_fill_bill_id_sql(
                 db,
                 Some(scope),
                 &fill,
                 Some(&intent.client_order_id),
             )?
-            .filter(|b| !b.is_empty())
             .ok_or_else(invalid)?;
+            // An empty bill address in a signed fill does not prevent later
+            // settlement. The independent, uniquely matching account bill
+            // supplies the address; a supplied address must still match.
+            let (bill, bill_at) = Self::cash_sale_fee_bill_sql(
+                db,
+                scope,
+                &fill,
+                &source_bill,
+                bill_through,
+            )?;
             if !bills.insert(bill.clone()) {
-                return Err(invalid());
-            }
-            // An economic fee may already exist from fill capture. Require
-            // the independent bill's source link, including explicit zero.
-            let matched: Option<(String, String, i64)> = db
-                .query_row(
-                    "SELECT e.amount,e.currency,b.time FROM bill_order_sources o
-                 JOIN bills b USING(installation_id,account_key,bill_id)
-                 JOIN finance_entries e ON e.installation_id=b.installation_id
-                  AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
-                 JOIN finance_source_links l ON l.installation_id=e.installation_id
-                  AND l.account_key=e.account_key AND l.entry_id=e.entry_id
-                  AND l.source_ref='bill:'||b.bill_id
-                 WHERE o.installation_id=?1 AND o.account_key=?2 AND o.bill_id=?3
-                  AND o.instrument_id=?4 AND o.exchange_order_id=?5 AND o.trade_id=?6
-                  AND b.kind LIKE '2:%' AND e.component='FEE' AND e.allocation_leg='account'
-                  AND e.reverses_entry_id IS NULL",
-                    params![
-                        scope.0,
-                        scope.1,
-                        bill,
-                        intent.instrument_id,
-                        order_id,
-                        fill.trade_id
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((fee, currency, bill_at)) = matched else {
-                return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_UNPROVEN"));
-            };
-            if decimal(fee)? != fill.fee || currency != fill.currency || bill_at < fill.time {
                 return Err(invalid());
             }
             total = total.checked_add(fill.qty).ok_or_else(invalid)?;
@@ -352,6 +333,59 @@ impl AccountStore {
                 .map_err(|_| invalid())?
             )
         ))
+    }
+
+    /// Match the independent account bill, not a second fee derived from
+    /// the fill. The exact signed amount and currency belong to this trade.
+    fn cash_sale_fee_bill_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        fill: &Fill,
+        source_bill: &str,
+        bill_through: i64,
+    ) -> StoreResult<(String, i64)> {
+        let mut query = db.prepare(
+            "SELECT o.bill_id,e.amount,e.currency,b.time FROM bill_order_sources o
+             JOIN bills b USING(installation_id,account_key,bill_id)
+             JOIN finance_entries e ON e.installation_id=b.installation_id
+              AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
+             JOIN finance_source_links l ON l.installation_id=e.installation_id
+              AND l.account_key=e.account_key AND l.entry_id=e.entry_id
+              AND l.source_ref='bill:'||b.bill_id
+             WHERE o.installation_id=?1 AND o.account_key=?2
+              AND (?3='' OR o.bill_id=?3)
+              AND o.instrument_id=?4 AND o.exchange_order_id=?5 AND o.trade_id=?6
+              AND b.kind='2:2' AND e.component='FEE' AND e.allocation_leg='account'
+              AND e.reverses_entry_id IS NULL AND e.currency=?7 AND e.amount=?8
+             ORDER BY o.bill_id LIMIT 2",
+        )?;
+        let mut rows = query.query(params![
+            scope.0,
+            scope.1,
+            source_bill,
+            fill.instrument_id,
+            fill.exchange_order_id,
+            fill.trade_id,
+            fill.currency,
+            exact(fill.fee),
+        ])?;
+        let Some(row) = rows.next()? else {
+            return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_UNPROVEN"));
+        };
+        let bill: String = row.get(0)?;
+        let amount = decimal(row.get::<_, String>(1)?)?;
+        let currency: String = row.get(2)?;
+        let at: i64 = row.get(3)?;
+        if rows.next()?.is_some() {
+            return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_AMBIGUOUS"));
+        }
+        if bill.is_empty() || amount != fill.fee || currency != fill.currency || at < fill.time {
+            return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_CONFLICT"));
+        }
+        if at > bill_through {
+            return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_AFTER_FRONTIER"));
+        }
+        Ok((bill, at))
     }
 
     pub(crate) fn local_terminal_close_evidence_sql(

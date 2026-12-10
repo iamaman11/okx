@@ -74,6 +74,7 @@ ENGINE_FEEDBACK = (
     "trade_service::cash_spot::tests::cash_preview_address_is_not_a_derivative_or_same_asset",
     "trade_service::cash_spot::tests::cash_source_age_reports_the_exact_expired_source",
     "trade_service::unsent_release::tests::cash_prepare_uses_original_owner_without_reserve_or_post",
+    "trade_service::execute::tests::cash_sale_rejection_requires_definitive_bound_no_order_ack",
 )
 VENUE_HTTP_FEEDBACK = (
     "public_data::futures_history::tests::exact_daily_and_delivery_sources_preserve_original_bytes_and_precision",

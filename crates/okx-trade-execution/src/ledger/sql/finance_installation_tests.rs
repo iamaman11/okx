@@ -1633,14 +1633,19 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute_batch("ROLLBACK TO sale_rejected; RELEASE sale_rejected")
             .unwrap();
 
-        // Exercise both ordinary and explicitly zero fee sales from the same
-        // posted intent, without duplicating setup or the terminal proof.
-        for fee in [Decimal::new(-4, 5), Decimal::ZERO] {
+        // Exercise both ordinary and explicitly zero fee sales, including
+        // fills whose bill address is only supplied by later account history.
+        for (fee, bill_address) in [
+            (Decimal::new(-4, 5), "cash-sale-bill"),
+            (Decimal::ZERO, "cash-sale-bill"),
+            (Decimal::new(-4, 5), ""),
+            (Decimal::ZERO, ""),
+        ] {
             tx.execute_batch("SAVEPOINT sale_fee_case").unwrap();
             let mut sale_capture = capture.clone();
             sale_capture.cursor.watermark = 60;
             sale_capture.rows[0].client_order_id = sale.client_order_id.clone();
-            sale_capture.rows[0].bill_id = "cash-sale-bill".into();
+            sale_capture.rows[0].bill_id = bill_address.into();
             sale_capture.rows[0].sub_type = "2".into();
             sale_capture.rows[0].fill = crate::Fill {
                 fill_id: "BTC-USDT:trade-2:order-2".into(),
@@ -1701,7 +1706,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             sale_bill.rows[0].order_id = "order-2".into();
             sale_bill.rows[0].trade_id = "trade-2".into();
             sale_bill.rows[0].bill_sub_type = "2".into();
-            sale_bill.rows[0].time = 56;
+            // The account bill arrives after the terminal order timestamp.
+            sale_bill.rows[0].time = 61;
             sale_bill.rows[0].fee = Some(fee);
             sale_bill.rows[0].balance_change = Some(Decimal::new(-4, 2) + fee);
             AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_bill.cursor).unwrap();
@@ -1728,7 +1734,17 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             let billed =
                 AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
             AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
+            assert!(matches!(
+                release(),
+                Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_AFTER_FRONTIER"))
+            ));
+            sale_bill.cursor.watermark = 62;
+            AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_bill.cursor).unwrap();
             release().unwrap();
+            release().unwrap();
+            let replay =
+                AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
+            AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &replay).unwrap();
             release().unwrap();
             assert_eq!(
                 tx.query_row::<String, _, _>(
@@ -1741,10 +1757,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             );
             // A contradictory later fee must not silently retain a green proof.
             sale_bill.rows[0].bill_id = "cash-sale-late-fee".into();
-            sale_bill.rows[0].time = 61;
+            sale_bill.rows[0].time = 63;
             sale_bill.rows[0].fee = Some(Decimal::new(-4, 5));
             sale_bill.rows[0].balance_change = Some(Decimal::new(-4004, 5));
-            sale_bill.cursor.watermark = 62;
+            sale_bill.cursor.watermark = 64;
             let late = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
             AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &late).unwrap();
             assert!(release().is_err());
