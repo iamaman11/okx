@@ -12,7 +12,10 @@ use okx_ipc_contracts::{
 };
 use okx_trade_execution::{
     CashSpotIntentPlan, CashSpotPlanSources, CashSpotSaleIntentPlan, IntentState,
-    finance::{CashSpotSellInput, CashSpotStopClaim, CashSpotStopLimits, cash_spot_sell_quantity, cash_spot_stop_client_id},
+    finance::{
+        CashSpotSellInput, CashSpotStopClaim, CashSpotStopLimits, cash_spot_sell_quantity,
+        cash_spot_stop_client_id,
+    },
     risk::{CashSpotBuyPlan, CashSpotOrderType},
 };
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -205,9 +208,18 @@ struct CashSpotObservation {
 }
 
 impl CashSpotObservation {
-    fn sell_input(&self, owned: Decimal, requested: Decimal, max_base: Decimal) -> CashSpotSellInput {
+    fn sell_input(
+        &self,
+        owned: Decimal,
+        requested: Decimal,
+        max_base: Decimal,
+    ) -> CashSpotSellInput {
         CashSpotSellInput {
-            requested_base_debit: if requested == Decimal::ZERO { owned } else { requested },
+            requested_base_debit: if requested == Decimal::ZERO {
+                owned
+            } else {
+                requested
+            },
             owned_base: owned,
             available_base: self.available_quote,
             peer_base_debit: Decimal::ZERO,
@@ -227,15 +239,27 @@ impl CashSpotObservation {
         let last = dec(&self.last)?;
         let ask = dec(&self.best_ask)?;
         let bid = dec(&self.best_bid)?;
-        if trigger <= Decimal::ZERO || last <= trigger || ask <= Decimal::ZERO
-            || bid <= Decimal::ZERO || bid > ask
+        if trigger <= Decimal::ZERO
+            || last <= trigger
+            || ask <= Decimal::ZERO
+            || bid <= Decimal::ZERO
+            || bid > ask
         {
             return Err("SPOT_STOP_TRIGGER_OR_MARKET_UNVERIFIED".into());
         }
         Ok(CashSpotStopLimits {
-            max_stop_usdt: dec(self.max_stop_size.as_deref().ok_or("SPOT_STOP_MAX_STOP_MISSING")?)?,
-            max_market_usdt: dec(self.max_market_size.as_deref().ok_or("SPOT_STOP_MAX_MARKET_MISSING")?)?,
-            max_market_usd: dec(self.max_market_amount.as_deref().ok_or("SPOT_STOP_MAX_USD_MISSING")?)?,
+            max_stop_usdt: dec(self
+                .max_stop_size
+                .as_deref()
+                .ok_or("SPOT_STOP_MAX_STOP_MISSING")?)?,
+            max_market_usdt: dec(self
+                .max_market_size
+                .as_deref()
+                .ok_or("SPOT_STOP_MAX_MARKET_MISSING")?)?,
+            max_market_usd: dec(self
+                .max_market_amount
+                .as_deref()
+                .ok_or("SPOT_STOP_MAX_USD_MISSING")?)?,
             observed_base_usdt: ask.max(last),
             observed_base_usd: self.usd_per_quote,
             tick_size: self.tick,
@@ -534,7 +558,9 @@ impl TradeService {
         requested: Decimal,
         until: Instant,
     ) -> Result<(CashSpotSellInput, CashSpotPlanSources, Decimal, Decimal), String> {
-        let (observed, owned) = self.observe_cash_reduction(resource, original, until).await?;
+        let (observed, owned) = self
+            .observe_cash_reduction(resource, original, until)
+            .await?;
         let input = observed.sell_input(owned, requested, observed.max_base);
         let bid = dec(&observed.best_bid)?;
         let limit = quantize_executable_price(bid, None, 10, observed.tick, false, "ioc")?;
@@ -750,10 +776,18 @@ impl TradeService {
         {
             return Err("SPOT_MANUAL_REAL_STOP_REQUIRED".into());
         }
-        let _capacity = resource.mutation_capacity.try_acquire().map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+        let _capacity = resource
+            .mutation_capacity
+            .try_acquire()
+            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
         self.authority(resource, None).await?;
         let generation = resource.private_ws.status().await.connection_generation;
-        let clock = resource.execution.clock.clock_evidence().await.map_err(err)?;
+        let clock = resource
+            .execution
+            .clock
+            .clock_evidence()
+            .await
+            .map_err(err)?;
         let (observed, owned) = self.observe_cash_reduction(resource, intent, until).await?;
         // Market-stop maximum is not the ordinary limit-order BASE maximum.
         let input = observed.sell_input(owned, owned, owned);
@@ -762,47 +796,82 @@ impl TradeService {
         limits.verify(intent.plan.stop_price, &quote).map_err(err)?;
         let (owner, account) = resource.execution.store.scope();
         let client = cash_spot_stop_client_id(
-            (owner.installation_id(), account), &intent.intent_id, &intent.plan_hash,
-        ).map_err(err)?;
+            (owner.installation_id(), account),
+            &intent.intent_id,
+            &intent.plan_hash,
+        )
+        .map_err(err)?;
         let request = okx_api::CashStopOrderRequest::new(
-            &intent.instrument_id, &client, quote.order_base, intent.plan.stop_price,
-        ).map_err(err)?;
-        let timing = clock.mutation_timing(
-            until.saturating_duration_since(Instant::now()).as_millis()
-                .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
-        ).map_err(err)?;
-        let rate = resource.execution.trade.admit_cash_stop_order(&request).map_err(err)?;
+            &intent.instrument_id,
+            &client,
+            quote.order_base,
+            intent.plan.stop_price,
+        )
+        .map_err(err)?;
+        let timing = clock
+            .mutation_timing(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+            )
+            .map_err(err)?;
+        let rate = resource
+            .execution
+            .trade
+            .admit_cash_stop_order(&request)
+            .map_err(err)?;
         let sources = observed.sources;
         SourceAges::check(&sources, now())?;
-        if generation == 0 || resource.private_ws.status().await.connection_generation != generation
-            || !resource.source_identity_ready().await || Instant::now() >= until
+        if generation == 0
+            || resource.private_ws.status().await.connection_generation != generation
+            || !resource.source_identity_ready().await
+            || Instant::now() >= until
         {
             return Err("SPOT_STOP_ACCOUNT_SOURCE_CHANGED".into());
         }
-        let Some(claim) = owner.claim_cash_spot_stop(
-            until, account.to_owned(), intent.intent_id.clone(), input, limits, sources,
-        ).await.map_err(err)? else {
+        let Some(claim) = owner
+            .claim_cash_spot_stop(
+                until,
+                account.to_owned(),
+                intent.intent_id.clone(),
+                input,
+                limits,
+                sources,
+            )
+            .await
+            .map_err(err)?
+        else {
             // Another caller already owns the claim. Read it, never POST.
-            return owner.cash_spot_stop_claim(
-                until, account.to_owned(), intent.intent_id.clone(),
-            ).await.map_err(err)?.ok_or("SPOT_STOP_CLAIM_MISSING".into());
+            return owner
+                .cash_spot_stop_claim(until, account.to_owned(), intent.intent_id.clone())
+                .await
+                .map_err(err)?
+                .ok_or("SPOT_STOP_CLAIM_MISSING".into());
         };
-        if claim.client_order_id != client || claim.quote != quote
+        if claim.client_order_id != client
+            || claim.quote != quote
             || claim.trigger_price != intent.plan.stop_price
         {
             return Err("SPOT_STOP_CLAIM_CONFLICT_NO_RESUBMIT".into());
         }
         if resource.private_ws.status().await.connection_generation != generation
-            || !resource.source_identity_ready().await || Instant::now() >= until
+            || !resource.source_identity_ready().await
+            || Instant::now() >= until
             || SourceAges::check(&claim.sources, now()).is_err()
         {
             return Err("SPOT_STOP_POST_SOURCE_CHANGED_NO_RESUBMIT".into());
         }
         let reply = tokio::time::timeout_at(
             until.into(),
-            resource.execution.trade.place_cash_stop_order_after_admission(&request, &timing, &rate),
-        ).await.map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?
-            .map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
+            resource
+                .execution
+                .trade
+                .place_cash_stop_order_after_admission(&request, &timing, &rate),
+        )
+        .await
+        .map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?
+        .map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
         verify_cash_stop_ack(&request, &reply)?;
         Ok(claim)
     }
@@ -824,7 +893,9 @@ impl TradeService {
                 .map_err(err)?
             {
                 Some(claim) => claim,
-                None if CASH_EXECUTION_ACCEPTED => self.submit_cash_stop(resource, intent, until).await?,
+                None if CASH_EXECUTION_ACCEPTED => {
+                    self.submit_cash_stop(resource, intent, until).await?
+                }
                 None => return Ok(CashSpotProtectionReadback::NotClaimed),
             };
             let generation = resource.private_ws.status().await.connection_generation;
@@ -899,7 +970,10 @@ fn verify_cash_stop_ack(
         || reply.data[0].status_code != "0"
         || reply.data[0].client_order_id != request.client_order_id()
         || reply.data[0].algo_order_id.is_empty()
-        || !reply.data[0].algo_order_id.bytes().all(|b| b.is_ascii_digit())
+        || !reply.data[0]
+            .algo_order_id
+            .bytes()
+            .all(|b| b.is_ascii_digit())
     {
         return Err("SPOT_STOP_ACK_UNVERIFIED_NO_RESUBMIT".into());
     }
@@ -1030,8 +1104,12 @@ mod tests {
     #[test]
     fn cash_stop_ack_cannot_authorize_resubmit_or_replace_live_evidence() {
         let request = okx_api::CashStopOrderRequest::new(
-            "BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(100),
-        ).unwrap();
+            "BTC-USDT",
+            "cashstop001",
+            Decimal::ONE,
+            Decimal::from(100),
+        )
+        .unwrap();
         let reply = okx_api::TradeResponse {
             code: "0".into(),
             message: String::new(),

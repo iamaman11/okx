@@ -1548,24 +1548,48 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(stop(&forged).is_err());
         let check_limit = |limits: &crate::finance::CashSpotStopLimits| {
             AccountStore::claim_cash_spot_stop_sql(
-                &tx, scope, "cash-intent", &input, limits, &observed(51), 51,
+                &tx,
+                scope,
+                "cash-intent",
+                &input,
+                limits,
+                &observed(51),
+                51,
             )
         };
         for (limits, expected) in [
-            (crate::finance::CashSpotStopLimits {
-                max_stop_usdt: Decimal::ONE, ..stop_limits.clone()
-            }, "SPOT_STOP_MAX_STOP_USDT_EXCEEDED"),
-            (crate::finance::CashSpotStopLimits {
-                max_market_usdt: Decimal::ONE, ..stop_limits.clone()
-            }, "SPOT_STOP_MAX_MARKET_USDT_EXCEEDED"),
-            (crate::finance::CashSpotStopLimits {
-                max_market_usd: Decimal::ONE, ..stop_limits.clone()
-            }, "SPOT_STOP_MAX_MARKET_USD_EXCEEDED"),
-            (crate::finance::CashSpotStopLimits {
-                max_stop_usdt: Decimal::ZERO, ..stop_limits.clone()
-            }, "SPOT_STOP_MARKET_LIMIT_SOURCE_INVALID"),
+            (
+                crate::finance::CashSpotStopLimits {
+                    max_stop_usdt: Decimal::ONE,
+                    ..stop_limits.clone()
+                },
+                "SPOT_STOP_MAX_STOP_USDT_EXCEEDED",
+            ),
+            (
+                crate::finance::CashSpotStopLimits {
+                    max_market_usdt: Decimal::ONE,
+                    ..stop_limits.clone()
+                },
+                "SPOT_STOP_MAX_MARKET_USDT_EXCEEDED",
+            ),
+            (
+                crate::finance::CashSpotStopLimits {
+                    max_market_usd: Decimal::ONE,
+                    ..stop_limits.clone()
+                },
+                "SPOT_STOP_MAX_MARKET_USD_EXCEEDED",
+            ),
+            (
+                crate::finance::CashSpotStopLimits {
+                    max_stop_usdt: Decimal::ZERO,
+                    ..stop_limits.clone()
+                },
+                "SPOT_STOP_MARKET_LIMIT_SOURCE_INVALID",
+            ),
         ] {
-            assert!(matches!(check_limit(&limits), Err(StoreError::Invalid(code)) if code == expected));
+            assert!(
+                matches!(check_limit(&limits), Err(StoreError::Invalid(code)) if code == expected)
+            );
         }
         let claim = stop(&input).unwrap().unwrap();
         assert_eq!(claim.original_intent_id, "cash-intent");

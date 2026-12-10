@@ -219,11 +219,7 @@ pub struct CashSpotStopLimits {
 }
 
 impl CashSpotStopLimits {
-    pub fn verify(
-        &self,
-        trigger: Decimal,
-        quote: &CashSpotSellQuote,
-    ) -> StoreResult<()> {
+    pub fn verify(&self, trigger: Decimal, quote: &CashSpotSellQuote) -> StoreResult<()> {
         if [
             self.max_stop_usdt,
             self.max_market_usdt,
@@ -233,19 +229,20 @@ impl CashSpotStopLimits {
             self.tick_size,
             trigger,
             quote.order_base,
-        ].into_iter().any(|amount| amount <= Decimal::ZERO) {
+        ]
+        .into_iter()
+        .any(|amount| amount <= Decimal::ZERO)
+        {
             return Err(StoreError::Invalid("SPOT_STOP_MARKET_LIMIT_SOURCE_INVALID"));
         }
         if trigger.checked_rem(self.tick_size) != Some(Decimal::ZERO) {
             return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_TICK_MISMATCH"));
         }
         let range = || StoreError::Invalid("SPOT_STOP_NOTIONAL_RANGE");
-        let value_usdt = exact_decimal::mul(
-            quote.order_base, self.observed_base_usdt.max(trigger),
-        ).ok_or_else(range)?;
-        let value_usd = exact_decimal::mul(
-            quote.order_base, self.observed_base_usd,
-        ).ok_or_else(range)?;
+        let value_usdt = exact_decimal::mul(quote.order_base, self.observed_base_usdt.max(trigger))
+            .ok_or_else(range)?;
+        let value_usd =
+            exact_decimal::mul(quote.order_base, self.observed_base_usd).ok_or_else(range)?;
         if value_usdt > self.max_stop_usdt {
             return Err(StoreError::Invalid("SPOT_STOP_MAX_STOP_USDT_EXCEEDED"));
         }
