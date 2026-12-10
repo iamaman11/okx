@@ -1819,7 +1819,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                         reservation_key: live_entry.reservation_key.clone(),
                         plan_sha256: live_entry.plan_hash.clone(),
                         expected_sequence: sequence(),
-                        cumulative_entry_usd: live_entry.cumulative_entry_usd.normalize().to_string(),
+                        cumulative_entry_usd: live_entry
+                            .cumulative_entry_usd
+                            .normalize()
+                            .to_string(),
                         settlement_revision: live_entry.settlement_revision,
                         source_digest: live_entry.source_digest.clone(),
                     },
@@ -1830,7 +1833,9 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         ));
         let (_, live, _) = AccountStore::census_intents_sql(&tx, scope, 16, 52, None).unwrap();
         assert_eq!(
-            live.iter().filter(|entry| entry.live_exposure.is_some()).count(),
+            live.iter()
+                .filter(|entry| entry.live_exposure.is_some())
+                .count(),
             1
         );
         let buy = live

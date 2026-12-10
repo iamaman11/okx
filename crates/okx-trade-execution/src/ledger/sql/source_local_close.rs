@@ -800,7 +800,11 @@ impl AccountStore {
             return Err(denied());
         }
         Self::verify_cash_entry_settlement_sources_sql(
-            tx, scope, id, entry, "SPOT_CENTRAL_FLAT_UNPROVEN",
+            tx,
+            scope,
+            id,
+            entry,
+            "SPOT_CENTRAL_FLAT_UNPROVEN",
         )?;
         let mut acquired = Decimal::ZERO;
         let mut gross = Decimal::ZERO;

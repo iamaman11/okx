@@ -344,12 +344,12 @@ impl TradeService {
                     {
                         return Err("COHORT_SPOT_ALGO_INVENTORY_INCOMPLETE".into());
                     }
-                    algo_source_floor = algo_source_floor.min(verified_algo_source_time(
-                        inventory.received_at_ms,
-                        now(),
-                    )?);
-                    let cash_balances =
-                        super::recovery::recovery_cash_balances(&snapshot.balance, &cash_protections)?;
+                    algo_source_floor = algo_source_floor
+                        .min(verified_algo_source_time(inventory.received_at_ms, now())?);
+                    let cash_balances = super::recovery::recovery_cash_balances(
+                        &snapshot.balance,
+                        &cash_protections,
+                    )?;
                     for check in &cash_protections {
                         let (proof, received) = tokio::time::timeout_at(
                             read_deadline.into(),

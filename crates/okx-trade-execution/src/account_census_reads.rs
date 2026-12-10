@@ -411,7 +411,8 @@ impl AccountStore {
         if protections.len() != live_cash.len() {
             return Err(StoreError::Invalid("COHORT_SPOT_EXPOSURE_UNPROVEN"));
         }
-        for ((index, settlement, _), (claim, protection)) in live_cash.into_iter().zip(protections) {
+        for ((index, settlement, _), (claim, protection)) in live_cash.into_iter().zip(protections)
+        {
             if claim.original_intent_id != cash[index].intent.intent_id
                 || protection.intent_id != claim.original_intent_id
             {
