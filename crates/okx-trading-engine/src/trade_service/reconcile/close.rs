@@ -135,7 +135,7 @@ impl TradeService {
         match result {
             Ok(response) => {
                 drop(capacity);
-                self.finish_execute_outcome(r, &id, &prepared.client_order_id, response, None)
+                self.finish_execute_outcome(r, &id, &prepared.client_order_id, response, None, true)
                     .await
             }
             Err(reason) => {

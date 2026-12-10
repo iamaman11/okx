@@ -273,6 +273,23 @@ fn place_ack_verdict(
     }
 }
 
+fn completion_ack_verdict(
+    reply: &okx_api::TradeResponse<okx_api::OrderOperationAck>,
+    client_order_id: &str,
+    cash_sale: bool,
+) -> PlaceAckVerdict {
+    let verdict = place_ack_verdict(reply, client_order_id);
+    if cash_sale && verdict == PlaceAckVerdict::ExplicitRejected {
+        let ack = &reply.data[0];
+        if !ack.order_id.is_empty()
+            || !okx_trade_execution::finance::cash_sale_definitive_rejection(&ack.status_code)
+        {
+            return PlaceAckVerdict::Unknown;
+        }
+    }
+    verdict
+}
+
 struct PostFxFence<'a> {
     owner: &'a AccountResources,
     conversion: &'a UsdConversion,
@@ -1400,7 +1417,7 @@ impl TradeService {
 
         drop(_new_risk_admission);
         drop(_capacity);
-        self.finish_execute_outcome(r, &id, &client_id, result, central)
+        self.finish_execute_outcome(r, &id, &client_id, result, central, false)
             .await
     }
     /// The cash producer uses the existing preparation, reservation, cohort
@@ -1670,7 +1687,7 @@ impl TradeService {
             .send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
             .await?;
         drop(permits);
-        self.finish_execute_outcome(r, &id, &client_id, result, None)
+        self.finish_execute_outcome(r, &id, &client_id, result, None, false)
             .await
     }
 
@@ -2138,9 +2155,10 @@ impl TradeService {
         client_order_id: &str,
         result: Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>,
         central: Option<RiskResult>,
+        cash_sale: bool,
     ) -> Result<TradeOutcome, String> {
         match result {
-            Some(response) => match place_ack_verdict(&response, client_order_id) {
+            Some(response) => match completion_ack_verdict(&response, client_order_id, cash_sale) {
                 PlaceAckVerdict::Accepted => {
                     let order_id = response.data[0].order_id.clone();
                     self.record_execute_outcome(
@@ -2163,7 +2181,11 @@ impl TradeService {
                             intent_id: id.to_owned(),
                             state: IntentState::Rejected,
                             exchange_order_id: None,
-                            evidence: "exchange-explicit-rejection".into(),
+                            evidence: if cash_sale {
+                                format!("exchange-explicit-rejection:{}", response.data[0].status_code)
+                            } else {
+                                "exchange-explicit-rejection".into()
+                            },
                             observed_at: now(),
                         },
                     )
@@ -2840,6 +2862,29 @@ mod tests {
             place_ack_verdict(&duplicate_row, client),
             PlaceAckVerdict::Unknown,
         );
+    }
+
+    #[test]
+    fn cash_sale_rejection_requires_definitive_bound_no_order_ack() {
+        let client = "cash-sale-client";
+        for code in ["51000", "51008"] {
+            let reply = venue_ack_fixture("1", client, code, "");
+            assert_eq!(
+                completion_ack_verdict(&reply, client, true),
+                PlaceAckVerdict::ExplicitRejected
+            );
+        }
+        for reply in [
+            venue_ack_fixture("1", client, "50004", ""),
+            venue_ack_fixture("1", client, "51011", ""),
+            venue_ack_fixture("1", client, "51008", "existing-order"),
+            venue_ack_fixture("1", "other-client", "51008", ""),
+        ] {
+            assert_eq!(
+                completion_ack_verdict(&reply, client, true),
+                PlaceAckVerdict::Unknown
+            );
+        }
     }
 
     #[test]

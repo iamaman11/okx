@@ -3,6 +3,12 @@ use super::exact_decimal;
 use crate::{Fill, StoreError, StoreResult};
 use rust_decimal::Decimal;
 
+/// The definitive no-order placement failures admitted by cash sale settlement.
+/// Other venue codes are not proof that no order exists.
+pub fn cash_sale_definitive_rejection(code: &str) -> bool {
+    matches!(code, "51000" | "51008")
+}
+
 /// Address only: native product evidence must independently prove SPOT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CashSpotPair<'a> {

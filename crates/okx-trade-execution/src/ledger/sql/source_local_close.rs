@@ -100,6 +100,17 @@ impl AccountStore {
                 ));
             }
         }
+        Self::acknowledge_local_terminal_proof_sql(tx, scope, id, &request_hash, &proof, now)
+    }
+
+    pub(super) fn acknowledge_local_terminal_proof_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        id: &str,
+        request_hash: &str,
+        proof: &str,
+        now: i64,
+    ) -> StoreResult<()> {
         let local_key = format!("local:{id}");
         let key = format!("local-terminal-release:{id}");
         let prior = Self::operation_sql(tx, scope, &key)?;
@@ -127,6 +138,42 @@ impl AccountStore {
         }
         Ok(())
     }
+    /// A definitive rejection has no venue order or financial execution.
+    /// Verify the original local POST fence before allowing its release.
+    pub(super) fn verify_cash_sale_rejection_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+        evidence: &str,
+    ) -> StoreResult<()> {
+        if !evidence
+            .strip_prefix("exchange-explicit-rejection:")
+            .is_some_and(crate::finance::cash_sale_definitive_rejection)
+        {
+            return Err(StoreError::Invalid("SPOT_SALE_REJECTION_UNPROVEN"));
+        }
+        let proved: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+             USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+             AND i.risk_increase=0 AND i.begin_post_at>0 AND i.exchange_order_id IS NULL
+             AND r.reservation_key='local:'||i.intent_id AND r.plan_hash=i.plan_hash
+             AND r.policy_revision=i.policy_revision
+             AND ((i.state IN ('POSTING','UNKNOWN') AND r.state IN ('POSTED','UNKNOWN'))
+               OR (i.state='REJECTED' AND r.state='RELEASED'))
+             AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
+                  AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
+             AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                  AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
+            params![scope.0, scope.1, id],
+            |r| r.get(0),
+        )?;
+        if !proved {
+            return Err(StoreError::Invalid("SPOT_SALE_REJECTION_POST_UNPROVEN"));
+        }
+        Ok(())
+    }
+
     /// Reconcile the whole immutable sell order, not a balance guessed from
     /// ACK. Base and quote fees are checked in their own native currency.
     fn cash_sale_terminal_proof_sql(

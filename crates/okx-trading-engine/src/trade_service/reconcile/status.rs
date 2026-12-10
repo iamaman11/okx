@@ -284,6 +284,7 @@ pub(in crate::trade_service) struct CashSpotStatus {
 pub(in crate::trade_service) struct CashSpotSaleStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
     venue_order: Option<okx_api::TradeOrderDetails>,
+    venue_rejection_code: Option<String>,
     reason_code: String,
     financial_complete: bool,
     local_owned_base: Option<String>,
@@ -860,6 +861,7 @@ impl TradeService {
         let mut complete = false;
         let mut released = false;
         let mut owned = None;
+        let mut venue_rejection_code = None;
         if intent.state == IntentState::Rejected {
             if r.execution
                 .store
@@ -887,7 +889,34 @@ impl TradeService {
                     Err(failure) => reason = failure.reason_code,
                 }
             } else {
-                reason = "SPOT_SALE_REJECTION_RECONCILIATION_PENDING".into();
+                let store = &r.execution.store;
+                let operation_id = |key| {
+                    crate::execution_store::OperationId::new(key).map_err(err)
+                };
+                let terminal = store
+                    .operation(deadline(), operation_id(format!("terminal:{id}"))?)
+                    .await
+                    .map_err(err)?;
+                let release = store
+                    .operation(deadline(), operation_id(format!("local-terminal-release:{id}"))?)
+                    .await
+                    .map_err(err)?;
+                if let (Some(terminal), Some(release)) = (terminal, release)
+                    && terminal.kind == "TERMINAL"
+                    && release.kind == "LOCAL_TERMINAL_RELEASE"
+                    && terminal.request_hash == intent.request_hash
+                    && release.request_hash == intent.request_hash
+                    && terminal.result_ref == release.result_ref
+                    && let Some(code) = terminal.result_ref.strip_prefix("exchange-explicit-rejection:")
+                    && okx_trade_execution::finance::cash_sale_definitive_rejection(code)
+                {
+                    venue_rejection_code = Some(code.to_owned());
+                    complete = true;
+                    released = true;
+                    reason = "SPOT_SALE_EXCHANGE_REJECTED_RELEASED".into();
+                } else {
+                    reason = "SPOT_SALE_REJECTION_RECONCILIATION_PENDING".into();
+                }
             }
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
             let observed = async {
@@ -977,7 +1006,7 @@ impl TradeService {
                 }
             }
         }
-        let execution_quality = if order.is_some() {
+        let execution_quality = if order.is_some() || venue_rejection_code.is_some() {
             "verified"
         } else if complete {
             "not_started"
@@ -996,6 +1025,7 @@ impl TradeService {
                 CashSpotSaleStatus {
                     intent,
                     venue_order: order,
+                    venue_rejection_code,
                     reason_code: reason,
                     financial_complete: complete,
                     local_owned_base: owned,

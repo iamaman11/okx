@@ -1586,6 +1586,56 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(claim(&observed(52), &input).unwrap());
         assert!(!claim(&observed(52), &input).unwrap());
 
+        tx.execute_batch("SAVEPOINT sale_rejected").unwrap();
+        let reject = |evidence| {
+            AccountStore::record_outcome_sql_transaction(
+                &tx,
+                Some(scope),
+                &sale.intent_id,
+                IntentState::Rejected,
+                None,
+                evidence,
+                54,
+            )
+        };
+        assert!(reject("exchange-explicit-rejection:50004").is_err());
+        assert!(reject("exchange-explicit-rejection").is_err());
+        let evidence = "exchange-explicit-rejection:51008";
+        reject(evidence).unwrap();
+        reject(evidence).unwrap();
+        assert!(reject("exchange-explicit-rejection:51000").is_err());
+        assert!(!claim(&observed(52), &input).unwrap());
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT state FROM risk_receipts WHERE intent_id='cash-sale'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            "RELEASED"
+        );
+        let receipt = AccountStore::operation_sql(
+            &tx,
+            Some(scope),
+            "local-terminal-release:cash-sale",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt.result_ref, evidence);
+        assert_eq!(receipt.request_hash, sale.request_hash);
+        assert_eq!(
+            AccountStore::verify_cash_sale_inventory_sql(
+                &tx,
+                scope,
+                &sale.instrument_id,
+                &sale.plan,
+            )
+            .unwrap(),
+            input.owned_base
+        );
+        tx.execute_batch("ROLLBACK TO sale_rejected; RELEASE sale_rejected")
+            .unwrap();
+
         // Exercise both ordinary and explicitly zero fee sales from the same
         // posted intent, without duplicating setup or the terminal proof.
         for fee in [Decimal::new(-4, 5), Decimal::ZERO] {

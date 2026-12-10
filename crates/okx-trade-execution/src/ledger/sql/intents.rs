@@ -2166,6 +2166,8 @@ impl AccountStore {
         // shared state transition. Outcome identity is product-independent.
         let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+        let cash_sale_rejected = matches!(&original, TradeIntentReadback::CashSpotSale(_))
+            && state == IntentState::Rejected;
         let (original_state, original_exchange_id, risk_increase, request_hash) = match original {
             TradeIntentReadback::Contract(intent) => (
                 intent.state,
@@ -2217,6 +2219,28 @@ impl AccountStore {
             .is_some_and(|old| Some(old) != exchange_order_id)
         {
             return Err(StoreError::Invalid("EXCHANGE_ID_CONFLICT"));
+        }
+        if cash_sale_rejected {
+            let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            if exchange_order_id.is_some() {
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_UNPROVEN"));
+            }
+            Self::verify_cash_sale_rejection_sql(tx, native, id, evidence)?;
+            if original_state == IntentState::Rejected {
+                let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+                let release =
+                    Self::operation_sql(tx, scope, &format!("local-terminal-release:{id}"))?;
+                if terminal.is_some_and(|v| {
+                    v.kind == "TERMINAL" && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) && release.is_some_and(|v| {
+                    v.kind == "LOCAL_TERMINAL_RELEASE" && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) {
+                    return Ok(());
+                }
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_RECEIPT_CONFLICT"));
+            }
         }
         let changed = match scope {
             Some((installation, account)) => tx.execute(
@@ -2304,6 +2328,11 @@ impl AccountStore {
                     )?;
                 }
             }
+        }
+        if cash_sale_rejected {
+            Self::acknowledge_local_terminal_proof_sql(
+                tx, scope, id, &request_hash, evidence, now,
+            )?;
         }
         Ok(())
     }
