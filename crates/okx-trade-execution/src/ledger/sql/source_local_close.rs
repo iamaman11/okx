@@ -225,17 +225,17 @@ impl AccountStore {
             if !bills.insert(bill.clone()) {
                 return Err(invalid());
             }
-            // Zero-fee requires a separate explicit fee witness; absent
-            // finance rows cannot be treated as proof of zero.
-            if fill.fee == Decimal::ZERO {
-                return Err(StoreError::Invalid("SPOT_SALE_ZERO_FEE_BILL_UNPROVEN"));
-            }
+            // An economic fee may already exist from fill capture. Require
+            // the independent bill's source link, including explicit zero.
             let matched: Option<(String, String, i64)> = db
                 .query_row(
                     "SELECT e.amount,e.currency,b.time FROM bill_order_sources o
                  JOIN bills b USING(installation_id,account_key,bill_id)
                  JOIN finance_entries e ON e.installation_id=b.installation_id
                   AND e.account_key=b.account_key AND e.economic_event_key=b.economic_event_key
+                 JOIN finance_source_links l ON l.installation_id=e.installation_id
+                  AND l.account_key=e.account_key AND l.entry_id=e.entry_id
+                  AND l.source_ref='bill:'||b.bill_id
                  WHERE o.installation_id=?1 AND o.account_key=?2 AND o.bill_id=?3
                   AND o.instrument_id=?4 AND o.exchange_order_id=?5 AND o.trade_id=?6
                   AND b.kind LIKE '2:%' AND e.component='FEE' AND e.allocation_leg='account'
@@ -252,7 +252,7 @@ impl AccountStore {
                 )
                 .optional()?;
             let Some((fee, currency, bill_at)) = matched else {
-                return Err(invalid());
+                return Err(StoreError::Invalid("SPOT_SALE_FEE_BILL_UNPROVEN"));
             };
             if decimal(fee)? != fill.fee || currency != fill.currency || bill_at < fill.time {
                 return Err(invalid());

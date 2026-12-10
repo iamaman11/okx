@@ -1634,6 +1634,10 @@ impl AccountStore {
             }
             let product =
                 Self::source_product_order_owner_sql(db, scope, &b.client_order_id, &b.order_id)?;
+            // A missing fee is not an explicit zero fee. Preserve a reported
+            // zero for managed cash sales in the same canonical fee ledger.
+            let cash_sale = matches!(&product, Some(TradeIntentReadback::CashSpotSale(_)));
+            let explicit_zero_sale_fee = cash_sale && b.fee == Some(Decimal::ZERO);
             let (owner, cash_owner) = match product {
                 Some(TradeIntentReadback::Contract(intent)) => (Some(*intent), None),
                 Some(TradeIntentReadback::CashSpotSale(intent)) => {
@@ -1774,7 +1778,7 @@ impl AccountStore {
                     captured_bill_pnl(&b.bill_sub_type, b.pnl)?,
                 ),
             ] {
-                if value == Decimal::ZERO {
+                if value == Decimal::ZERO && !(component == "FEE" && explicit_zero_sale_fee) {
                     continue;
                 }
                 if component == "FUNDING" {

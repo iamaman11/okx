@@ -1586,105 +1586,124 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(claim(&observed(52), &input).unwrap());
         assert!(!claim(&observed(52), &input).unwrap());
 
-        let mut sale_capture = capture.clone();
-        sale_capture.cursor.watermark = 60;
-        sale_capture.rows[0].client_order_id = sale.client_order_id.clone();
-        sale_capture.rows[0].bill_id = "cash-sale-bill".into();
-        sale_capture.rows[0].sub_type = "2".into();
-        sale_capture.rows[0].fill = crate::Fill {
-            fill_id: "BTC-USDT:trade-2:order-2".into(),
-            trade_id: "trade-2".into(),
-            exchange_order_id: "order-2".into(),
-            side: "sell".into(),
-            qty: Decimal::new(4, 2),
-            fee: Decimal::new(-4, 5),
-            time: 55,
-            ..capture.rows[0].fill.clone()
-        };
-        let sale_page =
-            AccountStore::bind_captured_fills_sql(&tx, Some(scope), &sale_capture).unwrap();
-        AccountStore::record_source_fills_sql(&tx, Some(scope), &sale_page.fills).unwrap();
-        AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &sale_capture, 60)
+        // Exercise both ordinary and explicitly zero fee sales from the same
+        // posted intent, without duplicating setup or the terminal proof.
+        for fee in [Decimal::new(-4, 5), Decimal::ZERO] {
+            tx.execute_batch("SAVEPOINT sale_fee_case").unwrap();
+            let mut sale_capture = capture.clone();
+            sale_capture.cursor.watermark = 60;
+            sale_capture.rows[0].client_order_id = sale.client_order_id.clone();
+            sale_capture.rows[0].bill_id = "cash-sale-bill".into();
+            sale_capture.rows[0].sub_type = "2".into();
+            sale_capture.rows[0].fill = crate::Fill {
+                fill_id: "BTC-USDT:trade-2:order-2".into(),
+                trade_id: "trade-2".into(),
+                exchange_order_id: "order-2".into(),
+                side: "sell".into(),
+                qty: Decimal::new(4, 2),
+                fee,
+                time: 55,
+                ..capture.rows[0].fill.clone()
+            };
+            let sale_page =
+                AccountStore::bind_captured_fills_sql(&tx, Some(scope), &sale_capture).unwrap();
+            AccountStore::record_source_fills_sql(&tx, Some(scope), &sale_page.fills).unwrap();
+            AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &sale_capture, 60)
+                .unwrap();
+            let fill = sale_page.fills[0].clone();
+            let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+            let reduced =
+                AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                    .unwrap();
+            assert_eq!(reduced.lots.len(), 1);
+            assert_eq!(reduced.lots[0].remaining_qty, Decimal::new(599, 4) + fee);
+            assert_eq!(reduced.lots[0].intent_id.as_deref(), Some("cash-intent"));
+            AccountStore::record_position_lots_sql(&tx, Some(scope), &reduced.lots).unwrap();
+            AccountStore::acknowledge_projected_fills_sql(
+                &tx,
+                Some(scope),
+                &reduced.projected_fill_ids,
+            )
             .unwrap();
-        let fill = sale_page.fills[0].clone();
-        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-        let reduced =
-            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
-                .unwrap();
-        assert_eq!(reduced.lots.len(), 1);
-        assert_eq!(reduced.lots[0].remaining_qty, Decimal::new(5986, 5));
-        assert_eq!(reduced.lots[0].intent_id.as_deref(), Some("cash-intent"));
-        AccountStore::record_position_lots_sql(&tx, Some(scope), &reduced.lots).unwrap();
-        AccountStore::acknowledge_projected_fills_sql(
-            &tx,
-            Some(scope),
-            &reduced.projected_fill_ids,
-        )
-        .unwrap();
-        let fill = sale_page.fills[0].clone();
-        let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-        let replay =
-            AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
-                .unwrap();
-        assert!(replay.lots.is_empty());
+            let fill = sale_page.fills[0].clone();
+            let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
+            let replay =
+                AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
+                    .unwrap();
+            assert!(replay.lots.is_empty());
 
-        // The signed order and complete fills are insufficient until the
-        // independent fee bill is recorded by the original owner.
-        AccountStore::record_order_readback_sql(
-            &tx,
-            Some(scope),
-            &sale.intent_id,
-            "order-2",
-            IntentState::Cancelled,
-            Decimal::new(4, 2),
-            56,
-        )
-        .unwrap();
-        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &sale_page).unwrap();
-        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_capture.cursor).unwrap();
-        let mut sale_bill = bill_page.clone();
-        sale_bill.cursor.watermark = 60;
-        sale_bill.rows[0].bill_id = "cash-sale-bill".into();
-        sale_bill.rows[0].client_order_id = sale.client_order_id.clone();
-        sale_bill.rows[0].order_id = "order-2".into();
-        sale_bill.rows[0].trade_id = "trade-2".into();
-        sale_bill.rows[0].bill_sub_type = "2".into();
-        sale_bill.rows[0].time = 56;
-        sale_bill.rows[0].fee = Some(Decimal::new(-4, 5));
-        sale_bill.rows[0].balance_change = Some(Decimal::new(-4004, 5));
-        AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_bill.cursor).unwrap();
-        let release = || {
-            AccountStore::acknowledge_local_terminal_close_sql(
+            // The signed order and complete fills are insufficient until the
+            // independent fee bill is recorded by the original owner.
+            AccountStore::record_order_readback_sql(
                 &tx,
                 Some(scope),
                 &sale.intent_id,
                 "order-2",
+                IntentState::Cancelled,
                 Decimal::new(4, 2),
                 56,
-                60,
             )
-        };
-        assert!(release().is_err());
-        let billed = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
-        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
-        release().unwrap();
-        release().unwrap();
-        assert_eq!(
-            tx.query_row::<String, _, _>(
-                "SELECT state FROM risk_receipts WHERE intent_id='cash-sale'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap(),
-            "RELEASED"
-        );
-        // A contradictory later fee must not silently retain a green proof.
-        sale_bill.rows[0].bill_id = "cash-sale-late-fee".into();
-        sale_bill.rows[0].time = 61;
-        sale_bill.cursor.watermark = 62;
-        let late = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
-        AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &late).unwrap();
-        assert!(release().is_err());
+            .unwrap();
+            AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &sale_page)
+                .unwrap();
+            AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_capture.cursor).unwrap();
+            let mut sale_bill = bill_page.clone();
+            sale_bill.cursor.watermark = 60;
+            sale_bill.rows[0].bill_id = "cash-sale-bill".into();
+            sale_bill.rows[0].client_order_id = sale.client_order_id.clone();
+            sale_bill.rows[0].order_id = "order-2".into();
+            sale_bill.rows[0].trade_id = "trade-2".into();
+            sale_bill.rows[0].bill_sub_type = "2".into();
+            sale_bill.rows[0].time = 56;
+            sale_bill.rows[0].fee = Some(fee);
+            sale_bill.rows[0].balance_change = Some(Decimal::new(-4, 2) + fee);
+            AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &sale_bill.cursor).unwrap();
+            let release = || {
+                AccountStore::acknowledge_local_terminal_close_sql(
+                    &tx,
+                    Some(scope),
+                    &sale.intent_id,
+                    "order-2",
+                    Decimal::new(4, 2),
+                    56,
+                    60,
+                )
+            };
+            assert!(release().is_err());
+            // A bill with no reported fee is not proof even if the fill's
+            // canonical economic fee is already present.
+            let mut missing_fee = sale_bill.clone();
+            missing_fee.rows[0].fee = None;
+            let missing =
+                AccountStore::bind_captured_bills_sql(&tx, Some(scope), &missing_fee).unwrap();
+            AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &missing).unwrap();
+            assert!(release().is_err());
+            let billed =
+                AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
+            AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &billed).unwrap();
+            release().unwrap();
+            release().unwrap();
+            assert_eq!(
+                tx.query_row::<String, _, _>(
+                    "SELECT state FROM risk_receipts WHERE intent_id='cash-sale'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+                "RELEASED"
+            );
+            // A contradictory later fee must not silently retain a green proof.
+            sale_bill.rows[0].bill_id = "cash-sale-late-fee".into();
+            sale_bill.rows[0].time = 61;
+            sale_bill.rows[0].fee = Some(Decimal::new(-4, 5));
+            sale_bill.rows[0].balance_change = Some(Decimal::new(-4004, 5));
+            sale_bill.cursor.watermark = 62;
+            let late = AccountStore::bind_captured_bills_sql(&tx, Some(scope), &sale_bill).unwrap();
+            AccountStore::ingest_unified_source_page_sql(&tx, scope.0, scope.1, &late).unwrap();
+            assert!(release().is_err());
+            tx.execute_batch("ROLLBACK TO sale_fee_case; RELEASE sale_fee_case")
+                .unwrap();
+        }
         tx.execute_batch("ROLLBACK TO cash_recorded_fill; RELEASE cash_recorded_fill")
             .unwrap();
 
