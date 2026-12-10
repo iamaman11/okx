@@ -44,9 +44,8 @@ impl UnifiedFinanceHandle {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-            let claim = AccountStore::cash_spot_stop_claim_sql(
-                &tx, (&installation, &account), &intent,
-            )?;
+            let claim =
+                AccountStore::cash_spot_stop_claim_sql(&tx, (&installation, &account), &intent)?;
             tx.commit()?;
             Ok(claim)
         })

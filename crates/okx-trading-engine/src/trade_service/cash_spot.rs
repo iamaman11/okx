@@ -684,7 +684,9 @@ impl TradeService {
 pub(super) enum CashSpotProtectionReadback {
     NotEvaluated,
     NotClaimed,
-    Pending { reason_code: String },
+    Pending {
+        reason_code: String,
+    },
     LiveOrderVerified {
         receipt: okx_trade_execution::ProtectionReceipt,
         upper_base_debit: String,
@@ -701,11 +703,13 @@ impl TradeService {
         intent: &okx_trade_execution::StoredIntent<CashSpotIntentPlan>,
         until: Instant,
     ) -> CashSpotProtectionReadback {
-        let result = async {
+        let result: Result<CashSpotProtectionReadback, String> = async {
             let (owner, account) = resource.execution.store.scope();
-            let Some(claim) = owner.cash_spot_stop_claim(
-                until, account.to_owned(), intent.intent_id.clone(),
-            ).await.map_err(err)? else {
+            let Some(claim) = owner
+                .cash_spot_stop_claim(until, account.to_owned(), intent.intent_id.clone())
+                .await
+                .map_err(err)?
+            else {
                 return Ok(CashSpotProtectionReadback::NotClaimed);
             };
             let generation = resource.private_ws.status().await.connection_generation;
@@ -713,14 +717,22 @@ impl TradeService {
                 return Err("SPOT_STOP_ACCOUNT_SOURCE_UNVERIFIED".into());
             }
             let request = okx_api::CashStopOrderRequest::new(
-                &claim.instrument_id, &claim.client_order_id,
-                claim.quote.order_base, claim.trigger_price,
-            ).map_err(err)?;
+                &claim.instrument_id,
+                &claim.client_order_id,
+                claim.quote.order_base,
+                claim.trigger_price,
+            )
+            .map_err(err)?;
             let source = tokio::time::timeout_at(
                 until.into(),
-                resource.execution.trade.algo_order_by_client_id(&claim.client_order_id),
-            ).await.map_err(|_| "SPOT_STOP_READBACK_DEADLINE")?
-                .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
+                resource
+                    .execution
+                    .trade
+                    .algo_order_by_client_id(&claim.client_order_id),
+            )
+            .await
+            .map_err(|_| "SPOT_STOP_READBACK_DEADLINE")?
+            .map_err(|_| "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT")?;
             request.verify_live(&source).map_err(err)?;
             if resource.private_ws.status().await.connection_generation != generation
                 || !resource.source_identity_ready().await
@@ -738,17 +750,26 @@ impl TradeService {
                 verified_at: now(),
                 source_digest: super::digest(&(&claim, &source))?,
             };
-            resource.execution.store.verify_protection(until, receipt.clone()).await.map_err(err)?;
+            resource
+                .execution
+                .store
+                .verify_protection(until, receipt.clone())
+                .await
+                .map_err(err)?;
             Ok(CashSpotProtectionReadback::LiveOrderVerified {
                 receipt,
                 upper_base_debit: exact(claim.quote.upper_base_debit),
                 modeled_owned_remainder: exact(claim.quote.modeled_owned_remainder),
             })
-        }.await;
+        }
+        .await;
         match result {
             Ok(readback) => readback,
             Err(reason) => CashSpotProtectionReadback::Pending {
-                reason_code: crate::diagnostics::safe_code(&reason, "SPOT_STOP_READBACK_UNVERIFIED"),
+                reason_code: crate::diagnostics::safe_code(
+                    &reason,
+                    "SPOT_STOP_READBACK_UNVERIFIED",
+                ),
             },
         }
     }

@@ -788,7 +788,11 @@ impl AccountStore {
         let claim = Self::cash_spot_stop_claim_sql(db, scope, &p.intent_id)?
             .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
         let owned = Self::verify_cash_owned_inventory_sql(
-            db, scope, &claim.instrument_id, &claim.original_intent_id, &claim.original_plan_hash,
+            db,
+            scope,
+            &claim.instrument_id,
+            &claim.original_intent_id,
+            &claim.original_plan_hash,
         )?;
         if p.algo_id.is_empty()
             || !p.algo_id.bytes().all(|b| b.is_ascii_digit())

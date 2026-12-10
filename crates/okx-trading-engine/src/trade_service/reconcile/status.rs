@@ -733,8 +733,10 @@ impl TradeService {
         let protection = if order_verified
             && matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
             && !zero_fill_proven
-            && matches!(incremental_entry, IncrementalEntrySettlement::VerifiedOrNoChange)
-        {
+            && matches!(
+                incremental_entry,
+                IncrementalEntrySettlement::VerifiedOrNoChange
+            ) {
             self.recover_cash_stop(r, &intent, deadline()).await
         } else {
             super::super::cash_spot::CashSpotProtectionReadback::NotEvaluated

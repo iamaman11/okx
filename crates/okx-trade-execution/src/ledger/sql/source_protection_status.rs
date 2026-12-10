@@ -54,7 +54,11 @@ impl AccountStore {
                 return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
             }
             TradeIntentReadback::Contract(intent) => {
-                let required_side = if intent.plan.side == "buy" { "sell" } else { "buy" };
+                let required_side = if intent.plan.side == "buy" {
+                    "sell"
+                } else {
+                    "buy"
+                };
                 if p.algo_id.is_empty()
                     || p.side != required_side
                     || p.quantity <= Decimal::ZERO

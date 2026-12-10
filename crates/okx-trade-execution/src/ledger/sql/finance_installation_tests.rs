@@ -1557,16 +1557,19 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             verified_at: 52,
             source_digest: "a".repeat(64),
         };
-        let verify_stop = |p: &crate::ProtectionReceipt| {
-            AccountStore::verify_protection_sql(&tx, Some(scope), p)
-        };
+        let verify_stop =
+            |p: &crate::ProtectionReceipt| AccountStore::verify_protection_sql(&tx, Some(scope), p);
         let mut bad = protection.clone();
         bad.quantity += input.lot_size;
         assert!(verify_stop(&bad).is_err());
         bad = protection.clone();
         bad.trigger_basis = "mark".into();
         assert!(verify_stop(&bad).is_err());
-        assert!(AccountStore::protection_sql(&tx, Some(scope), "cash-intent").unwrap().is_none());
+        assert!(
+            AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
+                .unwrap()
+                .is_none()
+        );
         verify_stop(&protection).unwrap();
         verify_stop(&protection).unwrap();
         bad = protection.clone();
@@ -1576,7 +1579,9 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         verify_stop(&protection).unwrap();
         assert_eq!(
             AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
-                .unwrap().unwrap().algo_id,
+                .unwrap()
+                .unwrap()
+                .algo_id,
             "123"
         );
         assert!(matches!(
