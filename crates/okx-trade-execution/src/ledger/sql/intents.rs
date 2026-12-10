@@ -2435,10 +2435,10 @@ impl AccountStore {
                      WHERE i.installation_id=?1 AND i.account_key=?2
                        AND i.state='POSTING'
                        AND (i.begin_post_at IS NULL OR i.begin_post_at<=0
-                         OR (i.risk_increase=1 AND (
-                              r.intent_id IS NULL OR r.state!='POSTED'
-                              OR r.plan_hash!=i.plan_hash
-                              OR r.policy_revision!=i.policy_revision)))",
+                         OR r.intent_id IS NULL OR r.state!='POSTED'
+                         OR r.plan_hash!=i.plan_hash
+                         OR r.policy_revision!=i.policy_revision
+                         OR (i.risk_increase=0 AND r.reservation_key!='local:'||i.intent_id))",
                     params![installation, account],
                     |r| r.get(0),
                 )?;
@@ -2449,12 +2449,14 @@ impl AccountStore {
                 }
                 let originals: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM intents WHERE installation_id=?1
-                     AND account_key=?2 AND state='POSTING' AND risk_increase=1",
+                     AND account_key=?2 AND state='POSTING'",
                     params![installation, account],
                     |r| r.get(0),
                 )?;
-                // Only receipts for intents that are CURRENTLY POSTING may
-                // transition. Previously UNKNOWN/terminal entries retain
+                // Both central opening and local reduction receipts must
+                // follow their original POST fence in the same transaction.
+                // Only CURRENTLY POSTING receipts may transition.
+                // Previously UNKNOWN/terminal entries retain
                 // their exact durable evidence; repeated recovery is no-op.
                 let updated_receipts = tx.execute(
                     "UPDATE risk_receipts SET state='UNKNOWN'
@@ -2462,7 +2464,7 @@ impl AccountStore {
                        AND intent_id IN (
                          SELECT intent_id FROM intents
                          WHERE installation_id=?1 AND account_key=?2
-                           AND state='POSTING' AND risk_increase=1
+                           AND state='POSTING'
                        )",
                     params![installation, account],
                 )?;

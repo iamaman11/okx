@@ -495,16 +495,15 @@ impl TradeService {
         &self,
         r: &AccountResources,
         intent: &StoredIntent<P>,
-        verify: fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<(IntentState, Decimal), String>,
+        verify: fn(
+            &StoredIntent<P>,
+            &okx_api::TradeOrderDetails,
+        ) -> Result<(IntentState, Decimal), String>,
     ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
         let read = r
             .execution
             .trade
-            .order_by_client_id_until(
-                &intent.instrument_id,
-                &intent.client_order_id,
-                deadline(),
-            )
+            .order_by_client_id_until(&intent.instrument_id, &intent.client_order_id, deadline())
             .await
             .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
         let (state, filled) = verify(intent, &read)?;

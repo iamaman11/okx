@@ -2495,17 +2495,50 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute_batch("ROLLBACK TO sale_rejected; RELEASE sale_rejected")
             .unwrap();
 
-        // Lost ordinary sale POST reply: the original claim stays consumed.
-        AccountStore::record_outcome_sql_transaction(
-            &tx,
-            Some(scope),
-            &sale.intent_id,
-            IntentState::Unknown,
-            None,
-            "exchange-post-outcome-unknown",
-            54,
+        // Restart after a lost sale POST reply: preserve the original
+        // local reservation and consume no second venue send claim.
+        tx.execute_batch("SAVEPOINT sale_bad_post").unwrap();
+        tx.execute(
+            "UPDATE risk_receipts SET state='HELD' WHERE intent_id='cash-sale'",
+            [],
         )
         .unwrap();
+        assert!(matches!(
+            AccountStore::recover_posting_sql_transaction(&tx, Some(scope), 54),
+            Err(StoreError::Invalid(
+                "UNIFIED_RECOVERY_ORIGINAL_POST_UNPROVEN"
+            ))
+        ));
+        assert_eq!(
+            tx.query_row::<String, _, _>(
+                "SELECT state FROM intents WHERE intent_id='cash-sale'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            "POSTING"
+        );
+        tx.execute_batch("ROLLBACK TO sale_bad_post; RELEASE sale_bad_post")
+            .unwrap();
+        assert_eq!(
+            AccountStore::recover_posting_sql_transaction(&tx, Some(scope), 54).unwrap(),
+            1
+        );
+        assert_eq!(
+            AccountStore::recover_posting_sql_transaction(&tx, Some(scope), 55).unwrap(),
+            0
+        );
+        assert_eq!(
+            tx.query_row::<(String, String, i64), _, _>(
+                "SELECT i.state,r.state,i.begin_post_at FROM intents i
+                 JOIN risk_receipts r USING(installation_id,account_key,intent_id)
+                 WHERE i.intent_id='cash-sale'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap(),
+            ("UNKNOWN".into(), "UNKNOWN".into(), 53)
+        );
         assert!(!claim(&observed(52), &input).unwrap());
         // Exercise both ordinary and explicitly zero fee sales, including
         // fills whose bill address is only supplied by later account history.
