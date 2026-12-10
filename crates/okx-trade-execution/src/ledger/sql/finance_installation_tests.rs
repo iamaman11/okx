@@ -1180,6 +1180,16 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
              UPDATE risk_receipts SET state='POSTED' WHERE intent_id='cash-intent';",
         )
         .unwrap();
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            IntentState::Unknown,
+            None,
+            "exchange-post-outcome-unknown",
+            36,
+        )
+        .unwrap();
         let page = AccountStore::bind_captured_fills_sql(&tx, Some(scope), &capture).unwrap();
         assert_eq!(page.fills[0].intent_id.as_deref(), Some("cash-intent"));
         let bill_page = crate::CapturedBillPage {
@@ -1225,13 +1235,53 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         AccountStore::record_source_fills_sql(&tx, Some(scope), &page.fills).unwrap();
         AccountStore::record_spot_fill_sources_sql(&tx, scope.0, scope.1, &capture, 45).unwrap();
         AccountStore::upsert_source_cursor_sql(&tx, Some(scope), &capture.cursor).unwrap();
-        AccountStore::record_outcome_sql_transaction(
+        assert!(matches!(
+            AccountStore::record_outcome_sql_transaction(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                IntentState::Acknowledged,
+                Some("foreign-order"),
+                "exchange-ack",
+                41,
+            ),
+            Err(StoreError::Invalid(
+                "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+            ))
+        ));
+        assert!(matches!(
+            AccountStore::record_order_readback_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "foreign-order",
+                IntentState::PartiallyFilled,
+                Decimal::new(1, 1),
+                41,
+            ),
+            Err(StoreError::Invalid(
+                "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+            ))
+        ));
+        assert!(matches!(
+            AccountStore::record_order_readback_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "order-1",
+                IntentState::Acknowledged,
+                Decimal::ZERO,
+                41,
+            ),
+            Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"))
+        ));
+        AccountStore::record_order_readback_sql(
             &tx,
             Some(scope),
             "cash-intent",
-            IntentState::Acknowledged,
-            Some("order-1"),
-            "recorded-cash-ack",
+            "order-1",
+            IntentState::PartiallyFilled,
+            Decimal::new(1, 1),
             41,
         )
         .unwrap();
@@ -2445,6 +2495,18 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         tx.execute_batch("ROLLBACK TO sale_rejected; RELEASE sale_rejected")
             .unwrap();
 
+        // Lost ordinary sale POST reply: the original claim stays consumed.
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            Some(scope),
+            &sale.intent_id,
+            IntentState::Unknown,
+            None,
+            "exchange-post-outcome-unknown",
+            54,
+        )
+        .unwrap();
+        assert!(!claim(&observed(52), &input).unwrap());
         // Exercise both ordinary and explicitly zero fee sales, including
         // fills whose bill address is only supplied by later account history.
         for (fee, bill_address) in [
@@ -2496,6 +2558,21 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                     .unwrap();
             assert!(replay.lots.is_empty());
 
+            // A lost reply is recovered from the same signed order only.
+            assert!(matches!(
+                AccountStore::record_order_readback_sql(
+                    &tx,
+                    Some(scope),
+                    &sale.intent_id,
+                    "foreign-sale-order",
+                    IntentState::Cancelled,
+                    Decimal::new(4, 2),
+                    56,
+                ),
+                Err(StoreError::Invalid(
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                ))
+            ));
             // The signed order and complete fills are insufficient until the
             // independent fee bill is recorded by the original owner.
             AccountStore::record_order_readback_sql(

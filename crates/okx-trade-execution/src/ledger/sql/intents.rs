@@ -2199,6 +2199,10 @@ impl AccountStore {
         // shared state transition. Outcome identity is product-independent.
         let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+        let cash = matches!(
+            &original,
+            TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)
+        );
         let cash_sale_rejected = matches!(&original, TradeIntentReadback::CashSpotSale(_))
             && state == IntentState::Rejected;
         let (original_state, original_exchange_id, risk_increase, request_hash) = match original {
@@ -2252,6 +2256,24 @@ impl AccountStore {
             .is_some_and(|old| Some(old) != exchange_order_id)
         {
             return Err(StoreError::Invalid("EXCHANGE_ID_CONFLICT"));
+        }
+        // A signed fill can arrive before the POST response or order GET.
+        // Never bind its intent to a different ordinary order afterwards.
+        if cash && let Some(order_id) = exchange_order_id {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            let conflict: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fills
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                 AND exchange_order_id<>?4)",
+                params![installation, account, id, order_id],
+                |row| row.get(0),
+            )?;
+            if conflict {
+                return Err(StoreError::Invalid(
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
+                ));
+            }
         }
         if cash_sale_rejected {
             let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
