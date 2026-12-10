@@ -1367,6 +1367,48 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             )
             .unwrap()
         };
+        // Simulate cancellation arriving before the original debit ACK.
+        // This isolated branch must retain central exposure and recover
+        // the same partial revision, not synthesize a replacement.
+        tx.execute_batch("SAVEPOINT partial_ack_after_cancel").unwrap();
+        AccountStore::record_order_readback_sql(
+            &tx,
+            Some(scope),
+            "cash-intent",
+            "order-1",
+            IntentState::Cancelled,
+            Decimal::new(1, 1),
+            44,
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::bind_terminal_entry_settlement_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                44,
+                Decimal::new(1, 1),
+                45,
+            ),
+            Err(StoreError::Invalid("SPOT_ENTRY_PARTIAL_ACK_PENDING"))
+        ));
+        assert!(matches!(
+            settle_partial(),
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
+        ));
+        assert!(
+            !AccountStore::partial_entry_ack_pending_sql(&tx, Some(scope), "cash-intent").unwrap()
+        );
+        let retained: String = tx
+            .query_row(
+                "SELECT state FROM risk_receipts WHERE intent_id='cash-intent'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, "TERMINAL_PENDING_CENTRAL");
+        tx.execute_batch("ROLLBACK TO partial_ack_after_cancel; RELEASE partial_ack_after_cancel")
+            .unwrap();
         assert!(matches!(
             settle_partial(),
             UnifiedFinanceWriteReceipt::BoundEntrySettled(ref receipt)

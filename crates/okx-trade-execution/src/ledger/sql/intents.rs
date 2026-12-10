@@ -670,7 +670,40 @@ impl AccountStore {
         // debit. Preserve the risk obligation and accept only that exact
         // AccountStore source revision; UNKNOWN itself grants no second POST.
         if !matches!(state.as_deref(), Some("OPEN" | "POSTED" | "UNKNOWN")) {
-            return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            // A cash IOC can be canceled after a positive partial execution.
+            // Its original reservation remains held in TERMINAL_PENDING_CENTRAL.
+            // Acknowledge only the existing exact debit, not a release or POST.
+            let scope = Some((installation, account));
+            let cash_cancelled = matches!(
+                Self::find_product_intent_sql(tx, scope, "intent_id", &accepted.intent_id)?,
+                Some(TradeIntentReadback::CashSpot(intent))
+                    if intent.state == IntentState::Cancelled && intent.risk_increase
+            );
+            if state.as_deref() != Some("TERMINAL_PENDING_CENTRAL") || !cash_cancelled {
+                return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            }
+            let filled: Option<String> = tx
+                .query_row(
+                    "SELECT filled_qty FROM orders
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                       AND order_id=?4 AND state='CANCELLED'",
+                    rusqlite::params![
+                        installation,
+                        account,
+                        &accepted.intent_id,
+                        &accepted.venue_order_id
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if accepted.venue_filled_quantity <= Decimal::ZERO
+                || filled
+                    .map(decimal)
+                    .transpose()?
+                    .is_none_or(|qty| qty < accepted.venue_filled_quantity)
+            {
+                return Err(StoreError::Invalid("UNIFIED_PARTIAL_ACK_RESERVATION_STATE"));
+            }
         }
         let operation = format!(
             "entry-partial-settled:{}:r{}",

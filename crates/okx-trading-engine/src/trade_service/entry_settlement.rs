@@ -608,6 +608,42 @@ async fn settle_inner<P>(
                 .acknowledge_partial_entry_settlement(sql_deadline(), committed)
                 .await
                 .map_err(store_failure)?;
+            if partition == "SPOT" {
+                if proof.venue_filled_quantity != filled {
+                    // The preceding immutable revision was recovered. Do not
+                    // claim that today's larger execution is already settled.
+                    return Err(failure(
+                        Stage::Settlement,
+                        Kind::AwaitingEvidence,
+                        "SPOT_ENTRY_NEW_FILL_SETTLEMENT_PENDING".into(),
+                    ));
+                }
+                if i.state.terminal() {
+                    // Protection needs the terminal acquisition proof while
+                    // owned BASE remains. Do not wait for flat-position release.
+                    let terminal = store
+                        .bind_terminal_entry_settlement(
+                            sql_deadline(),
+                            i.intent_id.clone(),
+                            venue_at,
+                            filled,
+                            through,
+                        )
+                        .await
+                        .map_err(store_failure)?;
+                    if terminal.reservation_key != receipt.reservation_key
+                        || terminal.plan_hash != i.plan_hash
+                        || terminal.venue_order_id != venue.order_id
+                        || terminal.venue_filled_quantity != filled
+                    {
+                        return Err(failure(
+                            Stage::Identity,
+                            Kind::Conflict,
+                            "SPOT_TERMINAL_ENTRY_SETTLEMENT_IDENTITY_MISMATCH".into(),
+                        ));
+                    }
+                }
+            }
             return Ok(EntrySettlementOutcome::RevisionAcknowledged);
         }
         if !matches!(

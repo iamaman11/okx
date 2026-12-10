@@ -807,6 +807,25 @@ impl AccountStore {
         if full_usdt <= Decimal::ZERO || usd <= Decimal::ZERO {
             return Err(StoreError::Invalid("ENTRY_SETTLEMENT_MONEY_INVALID"));
         }
+        // Cash recovery must never overwrite an unacknowledged partial
+        // revision, even if a newer signed fill has already arrived.
+        // Reconcile the original immutable debit before creating a successor.
+        if cash.is_some()
+            && terminal_receipt.is_none()
+            && let Some(old) = saved.as_ref()
+            && Self::partial_entry_ack_pending_sql(db, scope, id)?
+        {
+            if terminal {
+                return Err(StoreError::Invalid("SPOT_ENTRY_PARTIAL_ACK_PENDING"));
+            }
+            if usd < old.cumulative_entry_usd
+                || venue_filled_quantity < old.venue_filled_quantity
+                || venue_updated_at < old.venue_update_ms
+            {
+                return Err(StoreError::Invalid("ENTRY_SETTLEMENT_REGRESSION"));
+            }
+            return Ok(old.clone());
+        }
         // A genuine exchange debit above the approved quote is not permission
         // to hide it. The cumulative proof retains the full native amount;
         // RiskBook records the breach atomically and bans new entry grants.
