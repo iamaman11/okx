@@ -452,7 +452,7 @@ impl AccountStore {
         if now < terminal.venue_updated_at_ms {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_TIME_INVALID"));
         }
-        let key = format!("cash-stop-terminal:{}", t.original_intent_id);
+        let key = format!("cash-stop-terminal:{}", t.stop_client_id);
         let proof = Self::cash_stop_terminal_proof_sql(tx, scope, terminal)?;
         let body = serde_json::to_string(&proof)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_ENCODING"))?;
@@ -494,7 +494,7 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let id = &proof.original_intent_id;
         let denied = || StoreError::Invalid("SPOT_STOP_NO_CHILD_PROOF_UNVERIFIED");
-        let claim = Self::cash_spot_stop_claim_sql(db, scope, id)?.ok_or_else(denied)?;
+        let claim = Self::cash_stop_claim_by_client_sql(db, scope, id, &proof.stop_client_id)?;
         let valid_state = match proof.state.as_str() {
             "canceled" => matches!(proof.failure_code.as_str(), "" | "0"),
             "order_failed" => proof.failure_code.parse::<u32>().is_ok_and(|code| code > 0),
@@ -511,15 +511,27 @@ impl AccountStore {
             || at < proof.inventory_read_at_ms
             || proof.source_digest.len() != 64
             || !proof.source_digest.bytes().all(|b| b.is_ascii_hexdigit())
-            || Self::operation_sql(db, Some(scope), &format!("cash-stop-trigger:{id}"))?.is_some()
-            || Self::operation_sql(db, Some(scope), &format!("cash-stop-terminal:{id}"))?.is_some()
+            || Self::operation_sql(
+                db,
+                Some(scope),
+                &format!("cash-stop-trigger:{}", claim.client_order_id),
+            )?
+            .is_some()
+            || Self::operation_sql(
+                db,
+                Some(scope),
+                &format!("cash-stop-terminal:{}", claim.client_order_id),
+            )?
+            .is_some()
         {
             return Err(denied());
         }
-        if let Some(live) = Self::protection_sql(db, Some(scope), id)? {
-            if live.algo_id != proof.algo_id || live.verified_at > proof.inventory_read_at_ms {
-                return Err(denied());
-            }
+        Self::verify_cash_stop_algo_owner_sql(db, scope, &claim.client_order_id, &proof.algo_id)?;
+        if Self::cash_spot_stop_claim_sql(db, scope, id)?.as_ref() == Some(&claim)
+            && let Some(live) = Self::protection_sql(db, Some(scope), id)?
+            && (live.algo_id != proof.algo_id || live.verified_at > proof.inventory_read_at_ms)
+        {
+            return Err(denied());
         }
         Ok(())
     }
@@ -534,7 +546,7 @@ impl AccountStore {
         now: i64,
     ) -> StoreResult<crate::finance::CashSpotStopNoChild> {
         Self::verify_cash_stop_no_child_sql(tx, scope, proof, now)?;
-        let key = format!("cash-stop-no-child:{}", proof.original_intent_id);
+        let key = format!("cash-stop-no-child:{}", proof.stop_client_id);
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
             let saved: crate::finance::CashSpotStopNoChild =
                 serde_json::from_str(&prior.result_ref)
@@ -560,7 +572,7 @@ impl AccountStore {
         )?;
         let claim = Self::cash_spot_stop_claim_sql(tx, scope, &proof.original_intent_id)?
             .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
-        if owned != claim.input.owned_base {
+        if claim.client_order_id != proof.stop_client_id || owned != claim.input.owned_base {
             return Err(StoreError::Invalid("SPOT_STOP_NO_CHILD_LOTS_MISMATCH"));
         }
         let body = serde_json::to_string(proof)
@@ -577,11 +589,14 @@ impl AccountStore {
     fn cash_stop_no_child_released_sql(
         db: &Connection,
         scope: (&str, &str),
-        id: &str,
+        claim: &crate::finance::CashSpotStopClaim,
         funds_at: i64,
     ) -> StoreResult<Option<String>> {
-        let Some(prior) =
-            Self::operation_sql(db, Some(scope), &format!("cash-stop-no-child:{id}"))?
+        let Some(prior) = Self::operation_sql(
+            db,
+            Some(scope),
+            &format!("cash-stop-no-child:{}", claim.client_order_id),
+        )?
         else {
             return Ok(None);
         };
@@ -589,7 +604,8 @@ impl AccountStore {
             .map_err(|_| StoreError::Invalid("SPOT_STOP_NO_CHILD_CORRUPT"))?;
         if prior.kind != "CASH_SPOT_STOP_NO_CHILD"
             || prior.request_hash != saved.original_plan_hash
-            || saved.original_intent_id != id
+            || saved.original_intent_id != claim.original_intent_id
+            || saved.stop_client_id != claim.client_order_id
             || funds_at <= prior.committed_at
         {
             return Ok(None);
@@ -620,22 +636,56 @@ impl AccountStore {
         id: &str,
         funds_at: i64,
     ) -> StoreResult<bool> {
-        let Some(prior) =
-            Self::operation_sql(db, Some(scope), &format!("cash-stop-terminal:{id}"))?
+        let claims = Self::cash_stop_claims_sql(db, scope, id)?;
+        if claims.is_empty() {
+            return Ok(false);
+        }
+        for claim in &claims {
+            if Self::cash_stop_attempt_release_sql(db, scope, claim, funds_at)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A terminal attempt contributes exactly its own actual asset debit.
+    /// A canceled no-child attempt contributes zero, never a modeled sale.
+    fn cash_stop_attempt_release_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        claim: &crate::finance::CashSpotStopClaim,
+        funds_at: i64,
+    ) -> StoreResult<Option<(Decimal, String)>> {
+        let Some(prior) = Self::operation_sql(
+            db,
+            Some(scope),
+            &format!("cash-stop-terminal:{}", claim.client_order_id),
+        )?
         else {
-            return Ok(Self::cash_stop_no_child_released_sql(db, scope, id, funds_at)?.is_some());
+            return Ok(Self::cash_stop_no_child_released_sql(db, scope, claim, funds_at)?
+                .map(|digest| (Decimal::ZERO, digest)));
         };
         let saved: crate::finance::CashSpotStopSettlement = serde_json::from_str(&prior.result_ref)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_CORRUPT"))?;
         if prior.kind != "CASH_SPOT_STOP_TERMINAL"
             || prior.request_hash != saved.terminal.binding.original_plan_hash
-            || saved.terminal.binding.original_intent_id != id
+            || saved.terminal.binding.original_intent_id != claim.original_intent_id
+            || saved.terminal.binding.stop_client_id != claim.client_order_id
             || prior.committed_at < saved.terminal.venue_updated_at_ms
             || funds_at <= prior.committed_at
+            || Self::operation_sql(
+                db,
+                Some(scope),
+                &format!("cash-stop-no-child:{}", claim.client_order_id),
+            )?
+            .is_some()
         {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(Self::cash_stop_terminal_proof_sql(db, scope, &saved.terminal)? == saved)
+        if Self::cash_stop_terminal_proof_sql(db, scope, &saved.terminal)? != saved {
+            return Ok(None);
+        }
+        Ok(Some((saved.base_debit, saved.source_digest)))
     }
 
     /// Before releasing a positive SPOT entry, prove conservation of its
@@ -749,25 +799,16 @@ impl AccountStore {
         }
         let mut debited = Decimal::ZERO;
         let mut proofs = Vec::new();
-        if Self::cash_spot_stop_claim_sql(tx, scope, id)?.is_some() {
-            if !Self::cash_stop_terminal_released_sql(tx, scope, id, read_floor)? {
-                return Err(denied());
-            }
-            if let Some(no_child) =
-                Self::cash_stop_no_child_released_sql(tx, scope, id, read_floor)?
-            {
-                proofs.push(no_child);
-            } else {
-                let receipt =
-                    Self::operation_sql(tx, Some(scope), &format!("cash-stop-terminal:{id}"))?
-                        .ok_or_else(denied)?;
-                let stop: crate::finance::CashSpotStopSettlement =
-                    serde_json::from_str(&receipt.result_ref).map_err(|_| denied())?;
-                debited = stop.base_debit;
-                proofs.push(stop.source_digest);
-            }
-        } else if Self::protection_sql(tx, Some(scope), id)?.is_some() {
+        let claims = Self::cash_stop_claims_sql(tx, scope, id)?;
+        if claims.is_empty() && Self::protection_sql(tx, Some(scope), id)?.is_some() {
             return Err(denied());
+        }
+        for claim in &claims {
+            let (debit, digest) =
+                Self::cash_stop_attempt_release_sql(tx, scope, claim, read_floor)?
+                    .ok_or_else(denied)?;
+            debited = debited.checked_add(debit).ok_or_else(denied)?;
+            proofs.push(digest);
         }
         let mut sales = tx.prepare(
             "SELECT i.intent_id FROM intents i JOIN intent_plans p

@@ -294,9 +294,13 @@ pub fn cash_spot_stop_client_id(
     scope: (&str, &str),
     id: &str,
     plan_hash: &str,
+    attempt: u32,
 ) -> StoreResult<String> {
     use sha2::{Digest, Sha256};
-    let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, plan_hash))
+    if !(1..=1000).contains(&attempt) {
+        return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_RANGE"));
+    }
+    let identity = serde_json::to_vec(&("okx.cash-stop/v2", scope, id, plan_hash, attempt))
         .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
     let digest = format!("{:x}", Sha256::digest(identity));
     Ok(format!("s{}", &digest[..31]))
@@ -307,6 +311,7 @@ pub fn cash_spot_stop_client_id(
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CashSpotStopClaim {
+    pub attempt: u32,
     pub original_intent_id: String,
     pub original_plan_hash: String,
     pub instrument_id: String,

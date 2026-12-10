@@ -812,6 +812,7 @@ impl TradeService {
             (owner.installation_id(), account),
             &intent.intent_id,
             &intent.plan_hash,
+            1,
         )
         .map_err(err)?;
         let request = okx_api::CashStopOrderRequest::new(
@@ -848,6 +849,7 @@ impl TradeService {
                 until,
                 account.to_owned(),
                 intent.intent_id.clone(),
+                1,
                 input,
                 limits,
                 sources,

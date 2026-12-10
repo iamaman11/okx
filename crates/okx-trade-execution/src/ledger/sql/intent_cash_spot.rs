@@ -686,7 +686,8 @@ impl AccountStore {
              WHERE i.installation_id=?1 AND i.account_key=?2 AND p.product='spot'
              AND (EXISTS(SELECT 1 FROM operation_receipts o
                  WHERE o.installation_id=i.installation_id AND o.account_key=i.account_key
-                 AND o.operation_id='cash-stop-post:'||i.intent_id)
+                 AND o.kind='CASH_SPOT_STOP_POST'
+                 AND json_extract(o.result_ref,'$.original_intent_id')=i.intent_id)
                OR EXISTS(SELECT 1 FROM protection_receipts s
                  WHERE s.installation_id=i.installation_id AND s.account_key=i.account_key
                  AND s.intent_id=i.intent_id))",
@@ -744,41 +745,114 @@ impl AccountStore {
     }
 
     /// Read the original immutable claim. No read can confer send authority.
+    /// All immutable attempts of one original purchase, in causal order.
+    /// The current protection row is a projection; these claims are history.
+    pub(super) fn cash_stop_claims_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+    ) -> StoreResult<Vec<crate::finance::CashSpotStopClaim>> {
+        let prefix = format!("cash-stop-post:{id}:");
+        let mut query = db.prepare(
+            "SELECT operation_id,kind,request_hash,result_ref,committed_at
+             FROM operation_receipts WHERE installation_id=?1 AND account_key=?2
+             AND (substr(operation_id,1,length(?3))=?3 OR
+               (kind='CASH_SPOT_STOP_POST' AND json_extract(result_ref,'$.original_intent_id')=?4))
+             LIMIT 1001",
+        )?;
+        let mut rows = query.query(params![scope.0, scope.1, prefix, id])?;
+        let mut claims = Vec::new();
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let hash: String = row.get(2)?;
+            let body: String = row.get(3)?;
+            let committed_at: i64 = row.get(4)?;
+            let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&body)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
+            let Some(TradeIntentReadback::CashSpot(intent)) =
+                Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?
+            else {
+                return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
+            };
+            let client =
+                crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash, claim.attempt)?;
+            if claims.len() >= 1000
+                || key != format!("{prefix}{}", claim.attempt)
+                || kind != "CASH_SPOT_STOP_POST"
+                || hash != intent.plan_hash
+                || claim.original_intent_id != id
+                || claim.original_plan_hash != intent.plan_hash
+                || claim.instrument_id != intent.instrument_id
+                || claim.client_order_id != client
+                || claim.trigger_price != intent.plan.stop_price
+                || claim.quote != crate::finance::cash_spot_sell_quantity(&claim.input)?
+                || claim.input.requested_base_debit != claim.input.owned_base
+                || claim.input.peer_base_debit != Decimal::ZERO
+                || !claim.input.fee_in_base
+                || committed_at != claim.claimed_at_ms
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
+            }
+            verify_cash_reserve_sources(&claim.sources, &claim.sources, claim.claimed_at_ms)?;
+            claim.limits.verify(claim.trigger_price, &claim.quote)?;
+            claims.push(claim);
+        }
+        claims.sort_by_key(|claim| claim.attempt);
+        if claims
+            .iter()
+            .enumerate()
+            .any(|(index, claim)| claim.attempt as usize != index + 1)
+            || claims.windows(2).any(|pair| {
+                pair[0].claimed_at_ms >= pair[1].claimed_at_ms
+                    || pair[1].input.owned_base > pair[0].input.owned_base
+            })
+        {
+            return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_HISTORY_CONFLICT"));
+        }
+        Ok(claims)
+    }
+
     pub(crate) fn cash_spot_stop_claim_sql(
         db: &Connection,
         scope: (&str, &str),
         id: &str,
     ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
-        let Some(prior) = Self::operation_sql(db, Some(scope), &format!("cash-stop-post:{id}"))?
-        else {
-            return Ok(None);
-        };
-        let product = Self::find_product_intent_sql(db, Some(scope), "intent_id", id)?;
-        let Some(TradeIntentReadback::CashSpot(intent)) = product else {
-            return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
-        };
-        let claim: crate::finance::CashSpotStopClaim = serde_json::from_str(&prior.result_ref)
-            .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_CORRUPT"))?;
-        let client_order_id =
-            crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash)?;
-        if prior.kind != "CASH_SPOT_STOP_POST"
-            || prior.request_hash != intent.plan_hash
-            || claim.original_intent_id != id
-            || claim.original_plan_hash != intent.plan_hash
-            || claim.instrument_id != intent.instrument_id
-            || claim.client_order_id != client_order_id
-            || claim.trigger_price != intent.plan.stop_price
-            || claim.quote != crate::finance::cash_spot_sell_quantity(&claim.input)?
-            || claim.input.requested_base_debit != claim.input.owned_base
-            || claim.input.peer_base_debit != Decimal::ZERO
-            || !claim.input.fee_in_base
-            || prior.committed_at != claim.claimed_at_ms
-        {
-            return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
+        Ok(Self::cash_stop_claims_sql(db, scope, id)?.pop())
+    }
+
+    pub(super) fn cash_stop_claim_by_client_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+        client: &str,
+    ) -> StoreResult<crate::finance::CashSpotStopClaim> {
+        Self::cash_stop_claims_sql(db, scope, id)?
+            .into_iter()
+            .find(|claim| claim.client_order_id == client)
+            .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))
+    }
+
+    /// An exchange algo identity cannot be inherited by a later attempt.
+    pub(super) fn verify_cash_stop_algo_owner_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        client: &str,
+        algo: &str,
+    ) -> StoreResult<()> {
+        let conflict: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operation_receipts
+             WHERE installation_id=?1 AND account_key=?2
+             AND kind IN('CASH_SPOT_STOP_TRIGGER','CASH_SPOT_STOP_NO_CHILD')
+             AND json_extract(result_ref,'$.algo_id')=?3
+             AND json_extract(result_ref,'$.stop_client_id')<>?4)",
+            params![scope.0, scope.1, algo, client],
+            |row| row.get(0),
+        )?;
+        if conflict {
+            return Err(StoreError::Invalid("SPOT_STOP_ALGO_ALREADY_OWNED"));
         }
-        verify_cash_reserve_sources(&claim.sources, &claim.sources, claim.claimed_at_ms)?;
-        claim.limits.verify(claim.trigger_price, &claim.quote)?;
-        Ok(Some(claim))
+        Ok(())
     }
 
     /// Resolve a source by the exact ordinary exchange order. The stop
@@ -810,10 +884,14 @@ impl AccountStore {
             let body: String = row.get(2)?;
             let t: crate::finance::CashSpotStopTrigger = serde_json::from_str(&body)
                 .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
-            let claim = Self::cash_spot_stop_claim_sql(db, scope, &t.original_intent_id)?
-                .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
+            let claim = Self::cash_stop_claim_by_client_sql(
+                db,
+                scope,
+                &t.original_intent_id,
+                &t.stop_client_id,
+            )?;
             if rows.next()?.is_some()
-                || key != format!("cash-stop-trigger:{}", t.original_intent_id)
+                || key != format!("cash-stop-trigger:{}", t.stop_client_id)
                 || hash != claim.original_plan_hash
                 || t.original_plan_hash != claim.original_plan_hash
                 || t.instrument_id != instrument
@@ -835,13 +913,15 @@ impl AccountStore {
         let unresolved: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM intents i JOIN operation_receipts c
              ON c.installation_id=i.installation_id AND c.account_key=i.account_key
-             AND c.operation_id='cash-stop-post:'||i.intent_id
+             AND c.kind='CASH_SPOT_STOP_POST'
+             AND json_extract(c.result_ref,'$.original_intent_id')=i.intent_id
              WHERE i.installation_id=?1 AND i.account_key=?2 AND i.instrument_id=?3
-             AND c.kind='CASH_SPOT_STOP_POST' AND c.committed_at<=?4
+             AND c.committed_at<=?4
              AND NOT EXISTS(SELECT 1 FROM operation_receipts t
                WHERE t.installation_id=i.installation_id AND t.account_key=i.account_key
-               AND t.operation_id IN('cash-stop-trigger:'||i.intent_id,
-                                     'cash-stop-no-child:'||i.intent_id)))",
+               AND t.operation_id IN(
+                 'cash-stop-trigger:'||json_extract(c.result_ref,'$.client_order_id'),
+                 'cash-stop-no-child:'||json_extract(c.result_ref,'$.client_order_id'))))",
             params![scope.0, scope.1, instrument, at],
             |r| r.get(0),
         )?;
@@ -860,8 +940,7 @@ impl AccountStore {
         now: i64,
     ) -> StoreResult<crate::finance::CashSpotStopTrigger> {
         let id = &trigger.original_intent_id;
-        let claim = Self::cash_spot_stop_claim_sql(tx, scope, id)?
-            .ok_or(StoreError::Invalid("SPOT_STOP_CLAIM_MISSING"))?;
+        let claim = Self::cash_stop_claim_by_client_sql(tx, scope, id, &trigger.stop_client_id)?;
         let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         if trigger.original_plan_hash != claim.original_plan_hash
             || trigger.instrument_id != claim.instrument_id
@@ -884,15 +963,12 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_BINDING_INVALID"));
         }
-        if let Some(live) = Self::protection_sql(tx, Some(scope), id)? {
-            if live.algo_id != trigger.algo_id {
-                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
-            }
-        }
-        if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{id}"))?.is_some() {
+        let client = &claim.client_order_id;
+        Self::verify_cash_stop_algo_owner_sql(tx, scope, client, &trigger.algo_id)?;
+        if Self::operation_sql(tx, Some(scope), &format!("cash-stop-no-child:{client}"))?.is_some() {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CHILD_CONFLICT"));
         }
-        let key = format!("cash-stop-trigger:{id}");
+        let key = format!("cash-stop-trigger:{client}");
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
             let saved: crate::finance::CashSpotStopTrigger =
                 serde_json::from_str(&prior.result_ref)
@@ -906,6 +982,14 @@ impl AccountStore {
                 return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_CONFLICT"));
             }
             return Ok(saved);
+        }
+        if Self::cash_spot_stop_claim_sql(tx, scope, id)?.as_ref() != Some(&claim) {
+            return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_NOT_CURRENT"));
+        }
+        if let Some(live) = Self::protection_sql(tx, Some(scope), id)? {
+            if live.algo_id != trigger.algo_id {
+                return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_ALGO_CONFLICT"));
+            }
         }
         // The child's exchange order ID cannot already belong to a different
         // normal order or another protective claim within this account.
@@ -962,7 +1046,7 @@ impl AccountStore {
         if Self::operation_sql(
             db,
             Some(scope),
-            &format!("cash-stop-trigger:{}", p.intent_id),
+            &format!("cash-stop-trigger:{}", claim.client_order_id),
         )?
         .is_some()
         {
@@ -971,7 +1055,7 @@ impl AccountStore {
         if Self::operation_sql(
             db,
             Some(scope),
-            &format!("cash-stop-no-child:{}", p.intent_id),
+            &format!("cash-stop-no-child:{}", claim.client_order_id),
         )?
         .is_some()
         {
@@ -998,6 +1082,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("SPOT_STOP_RECEIPT_UNVERIFIED"));
         }
+        Self::verify_cash_stop_algo_owner_sql(db, scope, &claim.client_order_id, &p.algo_id)?;
         if let Some(prior) = Self::protection_sql(db, Some(scope), &p.intent_id)? {
             if prior.algo_id != p.algo_id
                 || prior.quantity != p.quantity
@@ -1016,10 +1101,12 @@ impl AccountStore {
     /// Commit one protective sale claim after the purchase is terminal and
     /// its own fill/bill proof and lots are complete. Until cleanup/trigger
     /// settlement is implemented this marker must never be treated as free.
+    #[expect(clippy::too_many_arguments, reason = "The original scoped SQL claim and exact attempt are explicit.")]
     pub(crate) fn claim_cash_spot_stop_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         id: &str,
+        attempt: u32,
         current: &crate::finance::CashSpotSellInput,
         limits: &crate::finance::CashSpotStopLimits,
         sources: &CashSpotPlanSources,
@@ -1029,9 +1116,20 @@ impl AccountStore {
         let Some(TradeIntentReadback::CashSpot(intent)) = product else {
             return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
         };
-        let key = format!("cash-stop-post:{id}");
-        if Self::cash_spot_stop_claim_sql(tx, scope, id)?.is_some() {
+        let key = format!("cash-stop-post:{id}:{attempt}");
+        let claims = Self::cash_stop_claims_sql(tx, scope, id)?;
+        if claims.iter().any(|claim| claim.attempt == attempt) {
             return Ok(None);
+        }
+        if attempt as usize != claims.len() + 1 || attempt > 1000 {
+            return Err(StoreError::Invalid("SPOT_STOP_ATTEMPT_CONFLICT"));
+        }
+        if let Some(prior) = claims.last() {
+            if now <= prior.claimed_at_ms
+                || !Self::cash_stop_terminal_released_sql(tx, scope, id, sources.funds_received_at_ms)?
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_PREVIOUS_ATTEMPT_UNRECONCILED"));
+            }
         }
         let owned = Self::verify_cash_owned_inventory_sql(
             tx,
@@ -1089,8 +1187,9 @@ impl AccountStore {
         let quote = crate::finance::cash_spot_sell_quantity(current)?;
         limits.verify(intent.plan.stop_price, &quote)?;
         let client_order_id =
-            crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash)?;
+            crate::finance::cash_spot_stop_client_id(scope, id, &intent.plan_hash, attempt)?;
         let claim = crate::finance::CashSpotStopClaim {
+            attempt,
             original_intent_id: id.into(),
             original_plan_hash: intent.plan_hash.clone(),
             instrument_id: intent.instrument_id,
@@ -1104,6 +1203,14 @@ impl AccountStore {
         };
         let body = serde_json::to_string(&claim)
             .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
+        // Only a fully reconciled predecessor permits replacing the
+        // current live projection. Its immutable claim/terminal facts stay.
+        if !claims.is_empty() {
+            tx.execute(
+                "DELETE FROM protection_receipts WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+                params![scope.0, scope.1, id],
+            )?;
+        }
         tx.execute(
             "INSERT INTO operation_receipts
              (installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)

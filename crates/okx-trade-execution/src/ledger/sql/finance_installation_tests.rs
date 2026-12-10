@@ -1615,6 +1615,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 &tx,
                 scope,
                 "cash-intent",
+                1,
                 current,
                 &stop_limits,
                 &observed(51),
@@ -1648,6 +1649,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 &tx,
                 scope,
                 "cash-intent",
+                1,
                 &input,
                 limits,
                 &observed(51),
@@ -1804,6 +1806,41 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap(),
             input.owned_base
         );
+        // A successor is impossible before the previous independent
+        // terminal proof, source coverage and newer balance all agree.
+        let rearm = |attempt, at| {
+            AccountStore::claim_cash_spot_stop_sql(
+                &tx,
+                scope,
+                "cash-intent",
+                attempt,
+                &input,
+                &stop_limits,
+                &observed(at),
+                at,
+            )
+        };
+        assert!(rearm(3, 58).is_err());
+        assert!(rearm(2, 56).is_err());
+        let next = rearm(2, 58).unwrap().unwrap();
+        assert_eq!(next.attempt, 2);
+        assert_ne!(next.client_order_id, claim.client_order_id);
+        assert!(rearm(2, 58).unwrap().is_none());
+        assert_eq!(record(&canceled).unwrap(), canceled);
+        assert!(bind(&trigger).is_err());
+        assert!(!AccountStore::cash_stop_terminal_released_sql(
+            &tx, scope, "cash-intent", 59
+        ).unwrap());
+        assert!(
+            AccountStore::protection_sql(&tx, Some(scope), "cash-intent")
+                .unwrap()
+                .is_none()
+        );
+        let mut next_protection = protection.clone();
+        next_protection.verified_at = 59;
+        assert!(verify_stop(&next_protection).is_err());
+        next_protection.algo_id = "789".into();
+        verify_stop(&next_protection).unwrap();
         tx.execute_batch("ROLLBACK TO stop_no_child; RELEASE stop_no_child")
             .unwrap();
         let mut foreign = trigger.clone();
