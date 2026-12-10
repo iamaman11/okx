@@ -2343,11 +2343,61 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             ..input.clone()
         };
         let full = stop(&full_input).unwrap().unwrap();
+        let full_protection = crate::ProtectionReceipt {
+            quantity: full.quote.order_base,
+            verified_at: 52,
+            ..protection.clone()
+        };
+        verify_stop(&full_protection).unwrap();
+        // Exercise the same joint central accounting operation as the zero
+        // fill case, now with actual consumed entry capital retained.
+        assert_eq!(entry.settlement_revision, partial.settlement_revision + 1);
+        assert_eq!(entry.cumulative_entry_usd, partial.cumulative_entry_usd);
+        assert_ne!(entry.source_digest, partial.source_digest);
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 52, None).is_err());
+        let settled = apply_original_unified_finance_transaction(
+            &tx,
+            scope.0,
+            UnifiedFinanceWrite::SettleBoundEntry {
+                request: crate::account_worker::UnifiedFinanceBoundSettlement {
+                    campaign: "cash-campaign".into(),
+                    reservation_key: entry.reservation_key.clone(),
+                    plan_sha256: entry.plan_hash.clone(),
+                    expected_sequence: sequence(),
+                    cumulative_entry_usd: entry.cumulative_entry_usd.normalize().to_string(),
+                    settlement_revision: entry.settlement_revision,
+                    source_digest: entry.source_digest.clone(),
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            settled,
+            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
+        ));
+        // One continuous lifecycle: central entry debit and the verified
+        // live stop must be retained through the subsequent reducing fill.
+        let (_, active, _) = AccountStore::census_intents_sql(&tx, scope, 16, 52, None).unwrap();
+        let owned = active
+            .iter()
+            .find(|cash| cash.intent.intent_id == "cash-intent")
+            .unwrap()
+            .live_exposure
+            .as_ref()
+            .unwrap();
+        assert_eq!(owned.claim, full);
+        assert_eq!(owned.settlement, entry);
+        assert_eq!(owned.protection.algo_id, full_protection.algo_id);
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 52, Some("cash-intent")).is_err());
         let full_trigger = crate::finance::CashSpotStopTrigger {
             order_base: full.quote.order_base,
             ..trigger.clone()
         };
         bind(&full_trigger).unwrap();
+        // Neither the old live receipt nor the trigger identity alone
+        // authorizes new risk or a premature terminal release.
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 56, None).is_err());
+        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 56, Some("cash-intent")).is_err());
         let mut full_capture = triggered_capture.clone();
         full_capture.rows[0].fill.qty = full.quote.order_base;
         full_capture.rows[0].fill.fee = Decimal::ZERO;
@@ -2398,32 +2448,6 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             AccountStore::cash_spot_flat_close_sql(&tx, scope, "cash-intent", &entry, 63).unwrap(),
             flat
         );
-        // Exercise the same joint central accounting operation as the zero
-        // fill case, now with actual consumed entry capital retained.
-        assert_eq!(entry.settlement_revision, partial.settlement_revision + 1);
-        assert_eq!(entry.cumulative_entry_usd, partial.cumulative_entry_usd);
-        assert_ne!(entry.source_digest, partial.source_digest);
-        assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-intent")).is_err());
-        let settled = apply_original_unified_finance_transaction(
-            &tx,
-            scope.0,
-            UnifiedFinanceWrite::SettleBoundEntry {
-                request: crate::account_worker::UnifiedFinanceBoundSettlement {
-                    campaign: "cash-campaign".into(),
-                    reservation_key: entry.reservation_key.clone(),
-                    plan_sha256: entry.plan_hash.clone(),
-                    expected_sequence: sequence(),
-                    cumulative_entry_usd: entry.cumulative_entry_usd.normalize().to_string(),
-                    settlement_revision: entry.settlement_revision,
-                    source_digest: entry.source_digest.clone(),
-                },
-            },
-        )
-        .unwrap();
-        assert!(matches!(
-            settled,
-            UnifiedFinanceWriteReceipt::BoundEntrySettled(_)
-        ));
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, None).is_err());
         assert!(AccountStore::census_intents_sql(&tx, scope, 16, 62, Some("cash-peer")).is_err());
         let (_, cash, _) =
