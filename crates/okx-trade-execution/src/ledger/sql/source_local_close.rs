@@ -426,10 +426,16 @@ impl AccountStore {
                 |fill| Self::verify_cash_stop_fill_sql(db, scope, t, &claim, fill),
             )?;
             debit = debit.checked_add(sources.base_debit).ok_or_else(invalid)?;
-            credit = credit.checked_add(sources.quote_credit).ok_or_else(invalid)?;
+            credit = credit
+                .checked_add(sources.quote_credit)
+                .ok_or_else(invalid)?;
             proof_rows.push(sources.rows);
         }
-        let remaining = claim.input.owned_base.checked_sub(debit).ok_or_else(invalid)?;
+        let remaining = claim
+            .input
+            .owned_base
+            .checked_sub(debit)
+            .ok_or_else(invalid)?;
         if remaining < Decimal::ZERO || debit > claim.quote.upper_base_debit {
             return Err(invalid());
         }
@@ -460,7 +466,10 @@ impl AccountStore {
             .first()
             .ok_or(StoreError::Invalid("SPOT_STOP_TERMINAL_PROOF_UNPROVEN"))?
             .binding;
-        if terminals.iter().any(|child| now < child.venue_updated_at_ms) {
+        if terminals
+            .iter()
+            .any(|child| now < child.venue_updated_at_ms)
+        {
             return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_TIME_INVALID"));
         }
         let key = format!("cash-stop-terminal:{}", t.stop_client_id);

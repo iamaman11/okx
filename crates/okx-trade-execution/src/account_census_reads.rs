@@ -266,8 +266,31 @@ impl AccountStore {
                         contract_pending.push(id);
                     }
                 }
-                TradeIntentReadback::CashSpotSale(_) => {
-                    return Err(StoreError::Invalid("COHORT_SPOT_SALE_EXPOSURE_UNPROVEN"));
+                TradeIntentReadback::CashSpotSale(sale) => {
+                    // A prepared local reduction without a reservation or
+                    // POST cannot create independent central exposure. Keep
+                    // every unresolved or actually posted sale fail-closed.
+                    let uncommitted: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM intents i
+                         WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+                         AND i.risk_increase=0 AND i.state='PREPARED'
+                         AND i.begin_post_at IS NULL AND i.exchange_order_id IS NULL
+                         AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
+                           AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
+                         AND NOT EXISTS(SELECT 1 FROM risk_receipts r WHERE r.installation_id=i.installation_id
+                           AND r.account_key=i.account_key AND r.intent_id=i.intent_id)
+                         AND NOT EXISTS(SELECT 1 FROM operation_receipts o WHERE o.installation_id=i.installation_id
+                           AND o.account_key=i.account_key AND o.operation_id='risk-reserve:'||i.intent_id)
+                         AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
+                           AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
+                         AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                           AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
+                        params![scope.0, scope.1, id],
+                        |row| row.get(0),
+                    )?;
+                    if unresolved || sale.risk_increase || !uncommitted {
+                        return Err(StoreError::Invalid("COHORT_SPOT_SALE_EXPOSURE_UNPROVEN"));
+                    }
                 }
                 TradeIntentReadback::CashSpot(intent) => {
                     let reservation = Self::reservation_receipt_sql(

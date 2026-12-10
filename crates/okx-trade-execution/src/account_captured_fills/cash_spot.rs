@@ -371,9 +371,17 @@ impl AccountStore {
              FROM fills WHERE installation_id=?1 AND account_key=?2
              AND instrument_id=?3 AND exchange_order_id=?4",
         )?;
-        for child in bindings.iter().filter(|child| child.order_id != trigger.order_id) {
+        for child in bindings
+            .iter()
+            .filter(|child| child.order_id != trigger.order_id)
+        {
             let mut child_quantity = Decimal::ZERO;
-            let mut rows = other.query(params![scope.0, scope.1, child.instrument_id, child.order_id])?;
+            let mut rows = other.query(params![
+                scope.0,
+                scope.1,
+                child.instrument_id,
+                child.order_id
+            ])?;
             while let Some(row) = rows.next()? {
                 let saved = Fill {
                     qty: decimal(row.get::<_, String>(0)?)?,

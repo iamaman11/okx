@@ -1014,9 +1014,8 @@ impl AccountStore {
             let key: String = row.get(0)?;
             let hash: String = row.get(1)?;
             let body: String = row.get(2)?;
-            let bindings: Vec<crate::finance::CashSpotStopTrigger> =
-                serde_json::from_str(&body)
-                    .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
+            let bindings: Vec<crate::finance::CashSpotStopTrigger> = serde_json::from_str(&body)
+                .map_err(|_| StoreError::Invalid("SPOT_STOP_TRIGGER_CORRUPT"))?;
             let mut matching = bindings.iter().filter(|t| {
                 t.order_id == order || (!client.is_empty() && t.order_client_id == client)
             });
@@ -1103,7 +1102,10 @@ impl AccountStore {
                 || !orders.insert(&trigger.order_id)
                 || (!trigger.order_client_id.is_empty()
                     && (trigger.order_client_id.len() > 32
-                        || !trigger.order_client_id.bytes().all(|b| b.is_ascii_alphanumeric())
+                        || !trigger
+                            .order_client_id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric())
                         || !clients.insert(&trigger.order_client_id)))
                 || trigger.order_base <= Decimal::ZERO
                 || trigger.triggered_at_ms < claim.claimed_at_ms
