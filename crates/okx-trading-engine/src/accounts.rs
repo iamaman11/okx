@@ -1714,7 +1714,8 @@ pub(crate) mod recorded_support {
             assert!(
                 matches!(
                     page.path.as_str(),
-                    "/api/v5/account/balance"
+                    "/api/v5/account/config"
+                        | "/api/v5/account/balance"
                         | "/api/v5/account/trade-fee"
                         | "/api/v5/account/leverage-info"
                         | "/api/v5/trade/orders-pending"
@@ -4105,6 +4106,44 @@ pub(crate) mod recorded_support {
                         body,
                     });
                 }
+                // Public SPOT reference/ticker are finite raw GETs, never
+                // an unsigned route into the private account transcript.
+                if request.method() == "GET"
+                    && matches!(
+                        request.url().path(),
+                        "/api/v5/public/instruments" | "/api/v5/market/ticker"
+                    )
+                    && !request.headers().contains_key("OK-ACCESS-KEY")
+                {
+                    let path = request.url().path();
+                    let mut query = request
+                        .url()
+                        .query_pairs()
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect::<Vec<_>>();
+                    query.sort();
+                    let mut reads = self.reads.lock().unwrap();
+                    let index = reads
+                        .iter()
+                        .position(|page| {
+                            let mut expected = page.required_query.clone();
+                            expected.sort();
+                            page.access_key == "public" && page.path == path && expected == query
+                        })
+                        .ok_or_else(|| {
+                            OkxError::Response("TRANSCRIPT_PUBLIC_SOURCE_UNEXPECTED".into())
+                        })?;
+                    let body = reads.remove(index).raw_response;
+                    self.requests.lock().unwrap().push(format!(
+                        "public:{path}?{}",
+                        request.url().query().unwrap_or_default()
+                    ));
+                    return Ok(RawHttpResponse {
+                        status: HttpStatusCode::OK,
+                        headers: Default::default(),
+                        body,
+                    });
+                }
                 let key = request
                     .headers()
                     .get("OK-ACCESS-KEY")
@@ -4142,6 +4181,7 @@ pub(crate) mod recorded_support {
                         return Err(OkxError::Response("TRANSCRIPT_POST_NOT_EXECUTOR".into()));
                     }
                     if path != "/api/v5/trade/order"
+                        && path != "/api/v5/trade/order-algo"
                         && path != "/api/v5/trade/cancel-algos"
                         && path != "/api/v5/trade/cancel-order"
                         && path != "/api/v5/trade/amend-algos"
@@ -4211,6 +4251,23 @@ pub(crate) mod recorded_support {
                     } else {
                         response
                     };
+                    if path == "/api/v5/trade/order-algo" {
+                        // Exact recorded cash stop ACK. No implicit live stop,
+                        // child execution, balance update or additional POST.
+                        let parsed: serde_json::Value = serde_json::from_str(&response)?;
+                        let submitted = observed["algoClOrdId"].as_str();
+                        if submitted.is_none()
+                            || parsed["code"] != "0"
+                            || parsed["data"].as_array().map(Vec::len) != Some(1)
+                            || parsed["data"][0]["algoClOrdId"].as_str() != submitted
+                            || parsed["data"][0]["sCode"] != "0"
+                            || !parsed["data"][0]["algoId"].as_str().is_some_and(|id| {
+                                !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        {
+                            return Err(OkxError::Response("TRANSCRIPT_STOP_ACK_UNBOUND".into()));
+                        }
+                    }
                     if path == "/api/v5/trade/amend-algos" {
                         // Exact recorded POST/ACK only. Never synthesize a changed
                         // live stop: post-ACK protection requires a separate GET.
@@ -6656,6 +6713,57 @@ pub(crate) mod tests {
             3,
             "all possible sends, including rejected/repeated, must be observable"
         );
+    }
+
+    #[tokio::test]
+    async fn recorded_cash_stop_post_requires_exact_body_and_is_consumed_once() {
+        use super::recorded_support::{RecordedAccountHttp, RecordedPost};
+        use okx_api::{CashStopOrderRequest, Credentials, MutationTiming, OkxRestClient, TradeApi};
+        let feed = Arc::new(RecordedAccountHttp::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(okx_api::Region::Global, false),
+            Credentials::new(
+                "fixture-executor-a".into(),
+                "executor-secret".into(),
+                "pass".into(),
+            )
+            .unwrap(),
+            RateBudget::new(),
+            feed.clone(),
+        )
+        .unwrap();
+        let trade = TradeApi::new(client);
+        let request =
+            CashStopOrderRequest::new("BTC-USDT", "cashstop001", Decimal::ONE, Decimal::from(90))
+                .unwrap();
+        feed.expect_post(RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            expected_body: serde_json::json!({
+                "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
+                "sz":"1","tradeQuoteCcy":"USDT","algoClOrdId":"cashstop001",
+                "slTriggerPx":"90","slTriggerPxType":"last","slOrdPx":"-1"
+            }),
+            raw_response: br#"{"code":"0","msg":"","data":[{"algoId":"123","algoClOrdId":"cashstop001","sCode":"0"}]}"#.to_vec(),
+        });
+        let at = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap();
+        let timing = MutationTiming::from_exchange_time_ms(at, 2_000).unwrap();
+        let plan = trade.admit_cash_stop_order(&request).unwrap();
+        let result = trade
+            .place_cash_stop_order_after_admission(&request, &timing, &plan)
+            .await
+            .unwrap();
+        assert_eq!(result.data.len(), 1);
+        assert_eq!(result.data[0].algo_order_id, "123");
+        assert_eq!(result.data[0].client_order_id, "cashstop001");
+        assert_eq!(feed.unconsumed_posts(), 0);
+        let read = trade.algo_order_by_client_id("cashstop001").await;
+        assert!(read.is_err(), "ACK cannot invent an independent live stop GET");
+        let replay = trade
+            .place_cash_stop_order_after_admission(&request, &timing, &plan)
+            .await;
+        assert!(replay.is_err());
+        assert_eq!(feed.outbound_posts.lock().unwrap().len(), 2);
     }
 
     /// A nonempty recorded fill page enters the real OKX history decoder.

@@ -62,6 +62,89 @@ async fn risk_book_contract_native_capture_and_public_execute_require_original_o
 }
 
 #[tokio::test]
+async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
+    let fixture = cash_fixture().await;
+    fixture
+        .owner
+        .plan_definition(
+            Instant::now() + Duration::from_secs(3),
+            fixture.config.account_key.wire(),
+            "manual".into(),
+            true,
+        )
+        .await
+        .unwrap();
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    for (path, query, row) in [
+        (
+            "/api/v5/public/instruments",
+            vec![("instType", "SPOT"), ("instId", "BTC-USDT")],
+            json!({
+                "instType":"SPOT","instId":"BTC-USDT","state":"live","ruleType":"normal",
+                "baseCcy":"BTC","quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.0001",
+                "minSz":"0.0001","maxLmtSz":"100","maxLmtAmt":"100000",
+                "maxMktSz":"100000","maxMktAmt":"100000","maxStopSz":"100000","groupId":"4"
+            }),
+        ),
+        (
+            "/api/v5/market/ticker",
+            vec![("instId", "BTC-USDT")],
+            json!({
+                "instType":"SPOT","instId":"BTC-USDT","last":"1000","lastSz":"1",
+                "askPx":"1000","askSz":"10","bidPx":"999.9","bidSz":"10","ts":at
+            }),
+        ),
+    ] {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "public".into(),
+            path: path.into(),
+            required_query: query
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+            raw_response: envelope(json!([row])),
+        });
+    }
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-observer-a".into(),
+        path: "/api/v5/account/trade-fee".into(),
+        required_query: vec![
+            ("instType".into(), "SPOT".into()),
+            ("instId".into(), "BTC-USDT".into()),
+        ],
+        raw_response: envelope(json!([{
+            "instType":"SPOT","level":"Lv1","ts":at,
+            "feeGroup":[{"groupId":"4","maker":"-0.001","taker":"-0.001"}]
+        }])),
+    });
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"preview","operation":"open","strategy_instance":"manual",
+        "instrument":"BTC-USDT","side":"long","sizing":{"entry_budget_usd":"10"},
+        "order":{"type":"fok","limit_price":"1000","max_slippage_bps":0},
+        "protection":{"stop_price":"900"}
+    }))
+    .unwrap();
+    assert!(request.valid());
+    let preview = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+        .await
+        .expect("recorded cash sources must reach original Preview");
+    assert_eq!(preview["status"], "completed", "{preview}");
+    let data = &preview["data"];
+    assert_eq!(data["admission"], "preview_only");
+    assert_eq!(data["ready_for_post"], false);
+    assert_eq!(data["side_effects"], "none");
+    assert_eq!(data["available_quote"], "100");
+    assert_eq!(data["observed_usd_per_quote"], "1");
+    assert_eq!(data["best_ask"], "1000");
+    assert_eq!(data["native_risk_currency"], "USDT");
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_post() {
     let fixture = fixture().await;
     let mut request = execute();

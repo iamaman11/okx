@@ -431,6 +431,14 @@ pub(crate) async fn fixture() -> NativeFixture {
 /// Connect the entire desired roster before strict policy application. This
 /// exercises the same source/bootstrap path for every account, not SQL seeds.
 pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
+    fixture_for_product(labels, false).await
+}
+
+pub(super) async fn cash_fixture() -> NativeFixture {
+    fixture_for_product(&["a"], true).await
+}
+
+async fn fixture_for_product(labels: &[&str], cash: bool) -> NativeFixture {
     assert_eq!(labels.first(), Some(&"a"));
     assert_eq!(
         labels
@@ -498,6 +506,42 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             .unwrap();
     let registry = Arc::new(registry);
     let feed = Arc::new(RecordedAccountHttp::default());
+    if cash {
+        assert_eq!(labels, ["a"]);
+        for (actor, permission) in [
+            ("fixture-observer-a", "read_only"),
+            ("fixture-executor-a", "read_only,trade"),
+        ] {
+            feed.expect_immutable_signed_phase(
+                "cash-account-config",
+                RecordedGet {
+                    access_key: actor.into(),
+                    path: "/api/v5/account/config".into(),
+                    required_query: vec![],
+                    raw_response: envelope(json!([{
+                        "uid":"account-001","mainUid":"main-account",
+                        "acctLv":"1","posMode":"net_mode","type":"1","perm":permission,
+                        "autoLoan":false,"enableSpotBorrow":false,"feeType":"0","ip":"127.0.0.1"
+                    }])),
+                },
+            );
+        }
+        let at = jiff::Timestamp::now().as_millisecond().to_string();
+        feed.expect_immutable_signed_phase(
+            "cash-opening-balance",
+            RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/account/balance".into(),
+                required_query: vec![],
+                raw_response: envelope(json!([{
+                    "totalEq":"100","adjEq":"100","uTime":at,"details":[{
+                        "ccy":"USDT","eq":"100","eqUsd":"100","cashBal":"100",
+                        "availEq":"100","availBal":"100","frozenBal":"0","liab":"0","uTime":at
+                    }]
+                }])),
+            },
+        );
+    }
     let market_boundary = Arc::new(ExecuteMarketBoundary {
         feed: feed.clone(),
         market: Mutex::new(None),
@@ -525,12 +569,27 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
         .collect::<Vec<_>>();
     let config = prepared[0].0.clone();
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
-    let (market, public_ws) = okx_market_runtime::PublicWsCoordinator::new_with_connector(
-        environment,
-        okx_observation::ReferenceRegistry::from_public("native-admission", vec![]).unwrap(),
-        budget,
-        Arc::new(recorded_support::OfflineSocket),
-    );
+    let reference =
+        okx_observation::ReferenceRegistry::from_public("native-admission", vec![]).unwrap();
+    let (market, public_ws) = if cash {
+        let client =
+            okx_api::OkxPublicClient::with_http_transport(environment, budget.clone(), feed.clone())
+                .unwrap();
+        okx_market_runtime::PublicWsCoordinator::new_with_connector_and_public_client(
+            environment,
+            reference,
+            budget,
+            Arc::new(recorded_support::OfflineSocket),
+            client,
+        )
+    } else {
+        okx_market_runtime::PublicWsCoordinator::new_with_connector(
+            environment,
+            reference,
+            budget,
+            Arc::new(recorded_support::OfflineSocket),
+        )
+    };
     assert!(matches!(
         NativeFinanceRisk::from_owner(owner.clone())
             .resolved()
@@ -568,6 +627,9 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             policy.label = format!("Recorded {label}");
             policy.account_key = config.account_key.wire();
             policy.uid_fingerprint = config.account_key.verified_uid.clone();
+            if cash {
+                policy.limits.allowed_instruments = vec!["BTC-USDT".into()];
+            }
             policy
         })
         .collect();
