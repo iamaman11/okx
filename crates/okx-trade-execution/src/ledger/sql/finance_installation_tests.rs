@@ -1614,13 +1614,10 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap(),
             "RELEASED"
         );
-        let receipt = AccountStore::operation_sql(
-            &tx,
-            Some(scope),
-            "local-terminal-release:cash-sale",
-        )
-        .unwrap()
-        .unwrap();
+        let receipt =
+            AccountStore::operation_sql(&tx, Some(scope), "local-terminal-release:cash-sale")
+                .unwrap()
+                .unwrap();
         assert_eq!(receipt.result_ref, evidence);
         assert_eq!(receipt.request_hash, sale.request_hash);
         assert_eq!(

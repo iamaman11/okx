@@ -2182,7 +2182,10 @@ impl TradeService {
                             state: IntentState::Rejected,
                             exchange_order_id: None,
                             evidence: if cash_sale {
-                                format!("exchange-explicit-rejection:{}", response.data[0].status_code)
+                                format!(
+                                    "exchange-explicit-rejection:{}",
+                                    response.data[0].status_code
+                                )
                             } else {
                                 "exchange-explicit-rejection".into()
                             },

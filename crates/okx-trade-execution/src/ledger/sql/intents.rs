@@ -2231,10 +2231,12 @@ impl AccountStore {
                 let release =
                     Self::operation_sql(tx, scope, &format!("local-terminal-release:{id}"))?;
                 if terminal.is_some_and(|v| {
-                    v.kind == "TERMINAL" && v.request_hash == request_hash
+                    v.kind == "TERMINAL"
+                        && v.request_hash == request_hash
                         && v.result_ref == evidence
                 }) && release.is_some_and(|v| {
-                    v.kind == "LOCAL_TERMINAL_RELEASE" && v.request_hash == request_hash
+                    v.kind == "LOCAL_TERMINAL_RELEASE"
+                        && v.request_hash == request_hash
                         && v.result_ref == evidence
                 }) {
                     return Ok(());
@@ -2331,7 +2333,12 @@ impl AccountStore {
         }
         if cash_sale_rejected {
             Self::acknowledge_local_terminal_proof_sql(
-                tx, scope, id, &request_hash, evidence, now,
+                tx,
+                scope,
+                id,
+                &request_hash,
+                evidence,
+                now,
             )?;
         }
         Ok(())

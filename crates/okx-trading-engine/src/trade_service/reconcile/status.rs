@@ -890,15 +890,16 @@ impl TradeService {
                 }
             } else {
                 let store = &r.execution.store;
-                let operation_id = |key| {
-                    crate::execution_store::OperationId::new(key).map_err(err)
-                };
+                let operation_id = |key| crate::execution_store::OperationId::new(key).map_err(err);
                 let terminal = store
                     .operation(deadline(), operation_id(format!("terminal:{id}"))?)
                     .await
                     .map_err(err)?;
                 let release = store
-                    .operation(deadline(), operation_id(format!("local-terminal-release:{id}"))?)
+                    .operation(
+                        deadline(),
+                        operation_id(format!("local-terminal-release:{id}"))?,
+                    )
                     .await
                     .map_err(err)?;
                 if let (Some(terminal), Some(release)) = (terminal, release)
@@ -907,7 +908,9 @@ impl TradeService {
                     && terminal.request_hash == intent.request_hash
                     && release.request_hash == intent.request_hash
                     && terminal.result_ref == release.result_ref
-                    && let Some(code) = terminal.result_ref.strip_prefix("exchange-explicit-rejection:")
+                    && let Some(code) = terminal
+                        .result_ref
+                        .strip_prefix("exchange-explicit-rejection:")
                     && okx_trade_execution::finance::cash_sale_definitive_rejection(code)
                 {
                     venue_rejection_code = Some(code.to_owned());
