@@ -204,6 +204,61 @@ pub struct CashSpotSellQuote {
     pub modeled_owned_remainder: Decimal,
 }
 
+/// The native SPOT market-stop limits and observed valuations. Never treat
+/// either USDT size limit as BASE, or USD as USDT. The check is valid at
+/// admission; the exchange still controls limits and price at the trigger.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopLimits {
+    pub max_stop_usdt: Decimal,
+    pub max_market_usdt: Decimal,
+    pub max_market_usd: Decimal,
+    pub observed_base_usdt: Decimal,
+    pub observed_base_usd: Decimal,
+    pub tick_size: Decimal,
+}
+
+impl CashSpotStopLimits {
+    pub fn verify(
+        &self,
+        trigger: Decimal,
+        quote: &CashSpotSellQuote,
+    ) -> StoreResult<()> {
+        if [
+            self.max_stop_usdt,
+            self.max_market_usdt,
+            self.max_market_usd,
+            self.observed_base_usdt,
+            self.observed_base_usd,
+            self.tick_size,
+            trigger,
+            quote.order_base,
+        ].into_iter().any(|amount| amount <= Decimal::ZERO) {
+            return Err(StoreError::Invalid("SPOT_STOP_MARKET_LIMIT_SOURCE_INVALID"));
+        }
+        if trigger.checked_rem(self.tick_size) != Some(Decimal::ZERO) {
+            return Err(StoreError::Invalid("SPOT_STOP_TRIGGER_TICK_MISMATCH"));
+        }
+        let range = || StoreError::Invalid("SPOT_STOP_NOTIONAL_RANGE");
+        let value_usdt = exact_decimal::mul(
+            quote.order_base, self.observed_base_usdt.max(trigger),
+        ).ok_or_else(range)?;
+        let value_usd = exact_decimal::mul(
+            quote.order_base, self.observed_base_usd,
+        ).ok_or_else(range)?;
+        if value_usdt > self.max_stop_usdt {
+            return Err(StoreError::Invalid("SPOT_STOP_MAX_STOP_USDT_EXCEEDED"));
+        }
+        if value_usdt > self.max_market_usdt {
+            return Err(StoreError::Invalid("SPOT_STOP_MAX_MARKET_USDT_EXCEEDED"));
+        }
+        if value_usd > self.max_market_usd {
+            return Err(StoreError::Invalid("SPOT_STOP_MAX_MARKET_USD_EXCEEDED"));
+        }
+        Ok(())
+    }
+}
+
 /// Immutable protective-sale claim recorded by the original financial owner.
 /// A readback of this receipt is not a second venue-send grant.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -216,6 +271,7 @@ pub struct CashSpotStopClaim {
     pub trigger_price: Decimal,
     pub quote: CashSpotSellQuote,
     pub input: CashSpotSellInput,
+    pub limits: CashSpotStopLimits,
     pub sources: crate::CashSpotPlanSources,
     pub claimed_at_ms: i64,
 }

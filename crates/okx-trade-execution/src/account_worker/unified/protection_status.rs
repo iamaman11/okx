@@ -11,6 +11,7 @@ impl UnifiedFinanceHandle {
         account: String,
         intent: String,
         input: crate::finance::CashSpotSellInput,
+        limits: crate::finance::CashSpotStopLimits,
         sources: crate::CashSpotPlanSources,
     ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
         let installation = self.installation.clone();
@@ -22,6 +23,7 @@ impl UnifiedFinanceHandle {
                 (&installation, &account),
                 &intent,
                 &input,
+                &limits,
                 &sources,
                 super::opening_ingress::owner_now_ms()?,
             )?;

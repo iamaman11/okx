@@ -433,6 +433,7 @@ pub fn instrument_spec_from_public(
         max_market_size: optional(value.max_market_size),
         max_limit_amount: optional(value.max_limit_amount),
         max_market_amount: optional(value.max_market_amount),
+        max_stop_size: optional(value.max_stop_size),
         contract_type: optional(value.contract_type),
         contract_value: optional(value.contract_value),
         contract_value_currency: optional(value.contract_value_currency),
@@ -577,6 +578,7 @@ mod tests {
             max_market_size: "100000".to_owned(),
             max_limit_amount: String::new(),
             max_market_amount: String::new(),
+            max_stop_size: String::new(),
             contract_type: "linear".to_owned(),
             contract_value: "1000".to_owned(),
             contract_value_currency: "DOGE".to_owned(),
@@ -596,7 +598,7 @@ mod tests {
         let row: PublicInstrument = serde_json::from_str(
             r#"{"instType":"SPOT","instId":"BTC-USDT","state":"live","baseCcy":"BTC",
                 "quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.00001","minSz":"0.0001",
-                "maxLmtSz":"100","maxMktAmt":"100000","groupId":"1"}"#,
+                "maxLmtSz":"100","maxMktSz":"90000","maxMktAmt":"100000","maxStopSz":"80000","groupId":"1"}"#,
         )
         .unwrap();
         let registry = ReferenceRegistry::from_public(
@@ -611,6 +613,8 @@ mod tests {
         assert_eq!(spec.lot_size, "0.00001");
         assert_eq!(spec.min_size, "0.0001");
         assert_eq!(spec.max_market_amount.as_deref(), Some("100000"));
+        assert_eq!(spec.max_market_size.as_deref(), Some("90000"));
+        assert_eq!(spec.max_stop_size.as_deref(), Some("80000"));
         assert_eq!(spec.funding_requirement, FundingRequirement::NotApplicable);
         assert!(spec.contract_value.is_none());
         assert!(spec.settle_currency.is_none());

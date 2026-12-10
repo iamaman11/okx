@@ -468,6 +468,9 @@ pub struct InstrumentSpec {
     pub max_market_size: Option<String>,
     pub max_limit_amount: Option<String>,
     pub max_market_amount: Option<String>,
+    /// Native stop-market maximum: USDT for SPOT, contracts for derivatives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_stop_size: Option<String>,
     pub contract_type: Option<String>,
     pub contract_value: Option<String>,
     pub contract_value_currency: Option<String>,

@@ -956,6 +956,7 @@ mod tests {
             max_market_size: None,
             max_limit_amount: None,
             max_market_amount: None,
+            max_stop_size: None,
             contract_type: Some("linear".into()),
             contract_value: Some("0.01".into()),
             contract_value_currency: Some("BTC".into()),

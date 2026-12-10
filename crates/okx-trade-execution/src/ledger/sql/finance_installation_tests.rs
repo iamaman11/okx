@@ -1505,12 +1505,21 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         // A protective claim and manual local sale share the same writer.
         // No real stop POST is performed by this recorded fixture.
         tx.execute_batch("SAVEPOINT cash_stop_claim").unwrap();
+        let stop_limits = crate::finance::CashSpotStopLimits {
+            max_stop_usdt: Decimal::from(100),
+            max_market_usdt: Decimal::from(100),
+            max_market_usd: Decimal::from(100),
+            observed_base_usdt: Decimal::from(100),
+            observed_base_usd: Decimal::from(101),
+            tick_size: Decimal::new(1, 1),
+        };
         let stop = |current: &crate::finance::CashSpotSellInput| {
             AccountStore::claim_cash_spot_stop_sql(
                 &tx,
                 scope,
                 "cash-intent",
                 current,
+                &stop_limits,
                 &observed(51),
                 51,
             )
@@ -1537,6 +1546,27 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         let mut forged = input.clone();
         forged.owned_base = Decimal::ONE;
         assert!(stop(&forged).is_err());
+        let check_limit = |limits: &crate::finance::CashSpotStopLimits| {
+            AccountStore::claim_cash_spot_stop_sql(
+                &tx, scope, "cash-intent", &input, limits, &observed(51), 51,
+            )
+        };
+        for (limits, expected) in [
+            (crate::finance::CashSpotStopLimits {
+                max_stop_usdt: Decimal::ONE, ..stop_limits.clone()
+            }, "SPOT_STOP_MAX_STOP_USDT_EXCEEDED"),
+            (crate::finance::CashSpotStopLimits {
+                max_market_usdt: Decimal::ONE, ..stop_limits.clone()
+            }, "SPOT_STOP_MAX_MARKET_USDT_EXCEEDED"),
+            (crate::finance::CashSpotStopLimits {
+                max_market_usd: Decimal::ONE, ..stop_limits.clone()
+            }, "SPOT_STOP_MAX_MARKET_USD_EXCEEDED"),
+            (crate::finance::CashSpotStopLimits {
+                max_stop_usdt: Decimal::ZERO, ..stop_limits.clone()
+            }, "SPOT_STOP_MARKET_LIMIT_SOURCE_INVALID"),
+        ] {
+            assert!(matches!(check_limit(&limits), Err(StoreError::Invalid(code)) if code == expected));
+        }
         let claim = stop(&input).unwrap().unwrap();
         assert_eq!(claim.original_intent_id, "cash-intent");
         assert_eq!(claim.client_order_id.len(), 32);

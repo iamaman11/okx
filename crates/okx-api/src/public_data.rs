@@ -92,6 +92,8 @@ pub struct PublicInstrument {
     pub max_limit_amount: String,
     #[serde(rename = "maxMktAmt", default)]
     pub max_market_amount: String,
+    #[serde(rename = "maxStopSz", default)]
+    pub max_stop_size: String,
     #[serde(rename = "ctType", default)]
     pub contract_type: String,
     #[serde(rename = "ctVal", default)]

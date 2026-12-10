@@ -775,6 +775,7 @@ impl AccountStore {
             return Err(StoreError::Invalid("SPOT_STOP_CLAIM_CONFLICT"));
         }
         verify_cash_reserve_sources(&claim.sources, &claim.sources, claim.claimed_at_ms)?;
+        claim.limits.verify(claim.trigger_price, &claim.quote)?;
         Ok(Some(claim))
     }
 
@@ -831,6 +832,7 @@ impl AccountStore {
         scope: (&str, &str),
         id: &str,
         current: &crate::finance::CashSpotSellInput,
+        limits: &crate::finance::CashSpotStopLimits,
         sources: &CashSpotPlanSources,
         now: i64,
     ) -> StoreResult<Option<crate::finance::CashSpotStopClaim>> {
@@ -892,7 +894,11 @@ impl AccountStore {
             "",
             sources.funds_received_at_ms,
         )?;
+        if intent.plan.purchase.quote_currency() != "USDT" {
+            return Err(StoreError::Invalid("SPOT_STOP_USDT_REQUIRED"));
+        }
         let quote = crate::finance::cash_spot_sell_quantity(current)?;
+        limits.verify(intent.plan.stop_price, &quote)?;
         let identity = serde_json::to_vec(&("okx.cash-stop/v1", scope, id, &intent.plan_hash))
             .map_err(|_| StoreError::Invalid("SPOT_STOP_CLAIM_ENCODING"))?;
         let digest = format!("{:x}", Sha256::digest(identity));
@@ -904,6 +910,7 @@ impl AccountStore {
             trigger_price: intent.plan.stop_price,
             quote,
             input: current.clone(),
+            limits: limits.clone(),
             sources: sources.clone(),
             claimed_at_ms: now,
         };
