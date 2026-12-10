@@ -757,6 +757,10 @@ pub(super) enum CashSpotProtectionReadback {
         venue_order: okx_api::TradeOrderDetails,
         reason_code: &'static str,
     },
+    TriggeredSaleSettled {
+        settlement: okx_trade_execution::finance::CashSpotStopSettlement,
+        central_risk_release: &'static str,
+    },
     LiveOrderVerified {
         receipt: okx_trade_execution::ProtectionReceipt,
         upper_base_debit: String,
@@ -879,6 +883,44 @@ impl TradeService {
         .map_err(|_| "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
         verify_cash_stop_ack(&request, &reply)?;
         Ok(claim)
+    }
+
+    /// Called after the existing source capture. A terminal order is not
+    /// itself a financial proof. Do not retry POST or release central risk.
+    pub(super) async fn settle_cash_stop_readback(
+        &self,
+        resource: &AccountResources,
+        result: CashSpotProtectionReadback,
+        until: Instant,
+    ) -> CashSpotProtectionReadback {
+        let CashSpotProtectionReadback::TriggeredOrderVerified { binding, venue_order, .. } = &result
+        else {
+            return result;
+        };
+        let state = match venue_order.state.as_str() {
+            "filled" => IntentState::Filled,
+            "canceled" => IntentState::Cancelled,
+            _ => return result,
+        };
+        let proof: Result<_, String> = async {
+            let terminal = okx_trade_execution::finance::CashSpotStopTerminal {
+                binding: binding.clone(),
+                state,
+                filled_base: dec(&venue_order.accumulated_fill_size)?,
+                venue_updated_at_ms: venue_order.update_time_ms.parse().map_err(|_| "SPOT_STOP_CHILD_TIME_INVALID")?,
+            };
+            let (owner, account) = resource.execution.store.scope();
+            owner.settle_cash_stop(until, account.to_owned(), terminal).await.map_err(err)
+        }.await;
+        match proof {
+            Ok(settlement) => CashSpotProtectionReadback::TriggeredSaleSettled {
+                settlement,
+                central_risk_release: "not_evaluated",
+            },
+            Err(reason) => CashSpotProtectionReadback::Pending {
+                reason_code: crate::diagnostics::safe_code(&reason, "SPOT_STOP_TERMINAL_PROOF_UNPROVEN"),
+            },
+        }
     }
 
     /// Previously claimed stop recovery is read-only at the venue; only a

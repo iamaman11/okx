@@ -681,7 +681,7 @@ impl AccountStore {
             }
         }
         let mut stops = tx.prepare(
-            "SELECT i.instrument_id FROM intents i JOIN intent_plans p
+            "SELECT i.instrument_id,i.intent_id FROM intents i JOIN intent_plans p
              USING(installation_id,account_key,intent_id)
              WHERE i.installation_id=?1 AND i.account_key=?2 AND p.product='spot'
              AND (EXISTS(SELECT 1 FROM operation_receipts o
@@ -691,10 +691,13 @@ impl AccountStore {
                  WHERE s.installation_id=i.installation_id AND s.account_key=i.account_key
                  AND s.intent_id=i.intent_id))",
         )?;
-        for row in stops.query_map(params![scope.0, scope.1], |r| r.get::<_, String>(0))? {
-            let other = row?;
+        for row in stops.query_map(params![scope.0, scope.1], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (other, id) = row?;
             if crate::finance::CashSpotPair::parse(&other)
                 .is_none_or(|other| other.base == pair.base)
+                && !Self::cash_stop_terminal_released_sql(tx, scope, &id, funds_at)?
             {
                 return Err(StoreError::Invalid("SPOT_SALE_PROTECTION_UNRECONCILED"));
             }

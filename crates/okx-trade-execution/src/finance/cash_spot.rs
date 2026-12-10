@@ -337,6 +337,28 @@ pub struct CashSpotStopTrigger {
     pub source_digest: String,
 }
 
+/// Signed terminal child observation, from an independently verified order.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopTerminal {
+    pub binding: CashSpotStopTrigger,
+    pub state: crate::IntentState,
+    pub filled_base: Decimal,
+    pub venue_updated_at_ms: i64,
+}
+
+/// Exact terminal asset movements. Remaining BASE is the amount immediately
+/// after this sale, not a current account balance or a central risk release.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CashSpotStopSettlement {
+    pub terminal: CashSpotStopTerminal,
+    pub base_debit: Decimal,
+    pub net_quote_credit: Decimal,
+    pub remaining_base: Decimal,
+    pub source_digest: String,
+}
+
 /// Bounded sale quantity. No borrowing, short position, automatic dust
 /// top-up, or permission to submit. Recheck sources at actual admission.
 pub fn cash_spot_sell_quantity(input: &CashSpotSellInput) -> StoreResult<CashSpotSellQuote> {

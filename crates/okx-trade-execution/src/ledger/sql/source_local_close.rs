@@ -2,6 +2,13 @@
 use super::super::*;
 use super::source_entry_costs::{entry_read, entry_source_values};
 use sha2::{Digest, Sha256};
+
+struct CashSaleSources {
+    rows: Vec<(Fill, String, i64)>,
+    base_debit: Decimal,
+    quote_credit: Decimal,
+}
+
 impl AccountStore {
     /// Prove the executed portion of a terminal reducing order without
     /// releasing its marker or asserting that the position is flat.
@@ -209,6 +216,45 @@ impl AccountStore {
         if !order_proven {
             return Err(invalid());
         }
+        Self::verify_cash_sale_inventory_sql(db, scope, &intent.instrument_id, &intent.plan)?;
+        let sources = Self::cash_sale_sources_sql(
+            db, scope, &intent.instrument_id, order_id, Some(id),
+            &intent.client_order_id, filled, venue_at,
+            |fill| Self::verify_managed_spot_sale_fill_sql(db, scope, intent, fill),
+        )?;
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(
+                    "okx.cash-sale-terminal/v1",
+                    scope,
+                    id,
+                    &intent.plan_hash,
+                    order_id,
+                    filled,
+                    sources.rows,
+                ))
+                .map_err(|_| invalid())?
+            )
+        ))
+    }
+
+    /// The same native coverage, projected fills and independent fee bills
+    /// prove both manual and protective sales. The caller supplies only the
+    /// product-specific immutable ownership and quantity check.
+    #[expect(clippy::too_many_arguments, reason = "Bind exact native sale source identity.")]
+    fn cash_sale_sources_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        instrument: &str,
+        order_id: &str,
+        id: Option<&String>,
+        client: &str,
+        filled: Decimal,
+        venue_at: i64,
+        verify: impl Fn(&Fill) -> StoreResult<()>,
+    ) -> StoreResult<CashSaleSources> {
+        let invalid = || StoreError::Invalid("SPOT_SALE_TERMINAL_PROOF_UNPROVEN");
         let mut bill_through = 0;
         for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
             let cursor = Self::entry_settlement_cursor_sql(db, Some(scope), source, partition)?
@@ -227,21 +273,24 @@ impl AccountStore {
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
              USING(installation_id,account_key,fill_id)
-             WHERE f.installation_id=?1 AND f.account_key=?2 AND f.intent_id=?3)",
-            params![scope.0, scope.1, id],
+             WHERE f.installation_id=?1 AND f.account_key=?2
+             AND (f.exchange_order_id=?3 OR (?4 IS NOT NULL AND f.intent_id=?4)))",
+            params![scope.0, scope.1, order_id, id],
             |r| r.get(0),
         )?;
         if pending {
             return Err(StoreError::Invalid("SPOT_SALE_PROJECTION_PENDING"));
         }
-        Self::verify_cash_sale_inventory_sql(db, scope, &intent.instrument_id, &intent.plan)?;
         let mut query = db.prepare(
-            "SELECT fill_id,trade_id,exchange_order_id,time,qty,price,fee,currency,side
-             FROM fills WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+            "SELECT fill_id,trade_id,exchange_order_id,time,qty,price,fee,currency,side,intent_id,instrument_id
+             FROM fills WHERE installation_id=?1 AND account_key=?2
+             AND (exchange_order_id=?3 OR (?4 IS NOT NULL AND intent_id=?4))
              ORDER BY fill_id LIMIT 1001",
         )?;
-        let mut rows = query.query(params![scope.0, scope.1, id])?;
+        let mut rows = query.query(params![scope.0, scope.1, order_id, id])?;
         let mut total = Decimal::ZERO;
+        let mut debit = Decimal::ZERO;
+        let mut credit = Decimal::ZERO;
         let mut proof_rows = Vec::new();
         let mut bills = std::collections::BTreeSet::new();
         while let Some(row) = rows.next()? {
@@ -258,29 +307,27 @@ impl AccountStore {
                 fee: decimal(row.get::<_, String>(6)?)?,
                 currency: row.get(7)?,
                 side: row.get(8)?,
-                instrument_id: intent.instrument_id.clone(),
-                intent_id: Some(id.clone()),
+                intent_id: row.get(9)?,
+                instrument_id: row.get(10)?,
             };
-            if fill.time > venue_at || fill.exchange_order_id != order_id {
+            if fill.time > venue_at || fill.exchange_order_id != order_id
+                || fill.instrument_id != instrument || fill.intent_id.as_ref() != id
+            {
                 return Err(invalid());
             }
-            Self::verify_managed_spot_sale_fill_sql(db, scope, intent, &fill)?;
+            verify(&fill)?;
             let source_bill = Self::verified_spot_fill_bill_id_sql(
-                db,
-                Some(scope),
-                &fill,
-                Some(&intent.client_order_id),
-            )?
-            .ok_or_else(invalid)?;
-            // An empty bill address in a signed fill does not prevent later
-            // settlement. The independent, uniquely matching account bill
-            // supplies the address; a supplied address must still match.
+                db, Some(scope), &fill, Some(client),
+            )?.ok_or_else(invalid)?;
             let (bill, bill_at) =
                 Self::cash_sale_fee_bill_sql(db, scope, &fill, &source_bill, bill_through)?;
             if !bills.insert(bill.clone()) {
                 return Err(invalid());
             }
+            let effect = crate::finance::cash_spot_fill_effect(&fill)?;
             total = total.checked_add(fill.qty).ok_or_else(invalid)?;
+            debit = debit.checked_sub(effect.base_delta).ok_or_else(invalid)?;
+            credit = credit.checked_add(effect.quote_delta).ok_or_else(invalid)?;
             proof_rows.push((fill, bill, bill_at));
         }
         if total != filled {
@@ -313,21 +360,120 @@ impl AccountStore {
                 return Err(invalid());
             }
         }
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(
-                    "okx.cash-sale-terminal/v1",
-                    scope,
-                    id,
-                    &intent.plan_hash,
-                    order_id,
-                    filled,
-                    proof_rows,
-                ))
-                .map_err(|_| invalid())?
-            )
-        ))
+        Ok(CashSaleSources {
+            rows: proof_rows,
+            base_debit: debit,
+            quote_credit: credit,
+        })
+    }
+
+    /// Recompute exact terminal stop settlement from retained native facts.
+    /// No new order, risk grant, or central release is performed here.
+    fn cash_stop_terminal_proof_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        terminal: &crate::finance::CashSpotStopTerminal,
+    ) -> StoreResult<crate::finance::CashSpotStopSettlement> {
+        let t = &terminal.binding;
+        let invalid = || StoreError::Invalid("SPOT_STOP_TERMINAL_PROOF_UNPROVEN");
+        let (bound, claim) = Self::cash_stop_source_owner_sql(
+            db, scope, &t.instrument_id, &t.order_client_id, &t.order_id,
+            terminal.venue_updated_at_ms,
+        )?.ok_or_else(invalid)?;
+        if &bound != t
+            || !matches!(terminal.state, IntentState::Filled | IntentState::Cancelled)
+            || terminal.filled_base < Decimal::ZERO
+            || terminal.filled_base > t.order_base
+            || (terminal.state == IntentState::Filled && terminal.filled_base != t.order_base)
+            || terminal.venue_updated_at_ms < t.order_created_at_ms
+        {
+            return Err(invalid());
+        }
+        let sources = Self::cash_sale_sources_sql(
+            db, scope, &t.instrument_id, &t.order_id, None,
+            &t.order_client_id, terminal.filled_base, terminal.venue_updated_at_ms,
+            |fill| Self::verify_cash_stop_fill_sql(db, scope, t, &claim, fill),
+        )?;
+        let remaining = claim.input.owned_base.checked_sub(sources.base_debit)
+            .ok_or_else(invalid)?;
+        if remaining < Decimal::ZERO || sources.base_debit > claim.quote.upper_base_debit {
+            return Err(invalid());
+        }
+        let source_digest = format!("{:x}", Sha256::digest(
+            serde_json::to_vec(&("okx.cash-stop-terminal/v1", scope, terminal, sources.rows))
+                .map_err(|_| invalid())?,
+        ));
+        Ok(crate::finance::CashSpotStopSettlement {
+            terminal: terminal.clone(),
+            base_debit: sources.base_debit,
+            net_quote_credit: sources.quote_credit,
+            remaining_base: remaining,
+            source_digest,
+        })
+    }
+
+    pub(crate) fn settle_cash_stop_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        terminal: &crate::finance::CashSpotStopTerminal,
+        now: i64,
+    ) -> StoreResult<crate::finance::CashSpotStopSettlement> {
+        let t = &terminal.binding;
+        if now < terminal.venue_updated_at_ms {
+            return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_TIME_INVALID"));
+        }
+        let key = format!("cash-stop-terminal:{}", t.original_intent_id);
+        let proof = Self::cash_stop_terminal_proof_sql(tx, scope, terminal)?;
+        let body = serde_json::to_string(&proof)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_ENCODING"))?;
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            if prior.kind != "CASH_SPOT_STOP_TERMINAL"
+                || prior.request_hash != t.original_plan_hash || prior.result_ref != body
+            {
+                return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_CONFLICT"));
+            }
+            return Ok(proof);
+        }
+        // Only the first commit requires the exact immediate residual.
+        // Subsequent independent manual sales must not rewrite this receipt.
+        let owned = Self::verify_cash_owned_inventory_sql(
+            tx, scope, &t.instrument_id, &t.original_intent_id, &t.original_plan_hash,
+        )?;
+        if owned != proof.remaining_base {
+            return Err(StoreError::Invalid("SPOT_STOP_TERMINAL_LOTS_MISMATCH"));
+        }
+        tx.execute(
+            "INSERT INTO operation_receipts
+             (installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
+             VALUES(?1,?2,?3,'CASH_SPOT_STOP_TERMINAL',?4,?5,?6)",
+            params![scope.0, scope.1, key, t.original_plan_hash, body, now],
+        )?;
+        Ok(proof)
+    }
+
+    /// A later sale may reuse only a terminal marker revalidated against
+    /// all retained fills/bills and a strictly newer signed balance.
+    pub(super) fn cash_stop_terminal_released_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+        funds_at: i64,
+    ) -> StoreResult<bool> {
+        let Some(prior) = Self::operation_sql(db, Some(scope), &format!("cash-stop-terminal:{id}"))?
+        else {
+            return Ok(false);
+        };
+        let saved: crate::finance::CashSpotStopSettlement = serde_json::from_str(&prior.result_ref)
+            .map_err(|_| StoreError::Invalid("SPOT_STOP_TERMINAL_CORRUPT"))?;
+        if prior.kind != "CASH_SPOT_STOP_TERMINAL"
+            || prior.request_hash != saved.terminal.binding.original_plan_hash
+            || saved.terminal.binding.original_intent_id != id
+            || prior.committed_at < saved.terminal.venue_updated_at_ms
+            || funds_at <= prior.committed_at
+        {
+            return Ok(false);
+        }
+        Ok(Self::cash_stop_terminal_proof_sql(db, scope, &saved.terminal)? == saved)
     }
 
     /// Match the independent account bill, not a second fee derived from

@@ -78,6 +78,25 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    pub async fn settle_cash_stop(
+        &self,
+        deadline: Instant,
+        account: String,
+        terminal: crate::finance::CashSpotStopTerminal,
+    ) -> StoreResult<crate::finance::CashSpotStopSettlement> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let proof = AccountStore::settle_cash_stop_sql(
+                &tx, (&installation, &account), &terminal,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))?;
+            Ok(proof)
+        }).await
+    }
+
     pub async fn verify_protection(
         &self,
         deadline: Instant,

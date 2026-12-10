@@ -755,6 +755,7 @@ impl TradeService {
         } else {
             previous_protection
         };
+        let protection = self.settle_cash_stop_readback(r, protection, deadline()).await;
         let reason = if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {
@@ -771,6 +772,11 @@ impl TradeService {
             "SPOT_ENTRY_SETTLEMENT_PENDING"
         } else if zero_fill_proven {
             "SPOT_ZERO_FILL_RELEASE_PENDING"
+        } else if matches!(
+            &protection,
+            super::super::cash_spot::CashSpotProtectionReadback::TriggeredSaleSettled { .. }
+        ) {
+            "SPOT_STOP_SALE_SETTLED_CENTRAL_RISK_PENDING"
         } else if matches!(
             &protection,
             super::super::cash_spot::CashSpotProtectionReadback::TriggeredOrderVerified { .. }
