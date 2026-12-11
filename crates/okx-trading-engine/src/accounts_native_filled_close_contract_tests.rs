@@ -242,7 +242,60 @@ async fn filled_close(
         Some((OPEN_ORDER, "native-open-fill", direction.entry(), opened_at)),
         direction,
     );
-    capture(&fixture).await;
+    if direction == LifecycleSide::Short {
+        let before = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::Reference(entry.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        // Contradictory order terms do not make real signed money disappear.
+        // Status must leave the order outcome pending while capturing the
+        // independently signed fill, fee bill and balance queued above.
+        get(
+            &fixture.feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", INSTRUMENT), ("clOrdId", &before.client_order_id)],
+            json!([{
+                "instId":INSTRUMENT,"ordId":OPEN_ORDER,"clOrdId":before.client_order_id,
+                "side":"sell","posSide":"short","tdMode":"cross","ordType":"post_only",
+                "px":"1000.1","sz":"0.1","accFillSz":"0.1","avgPx":"1000",
+                "state":"filled","uTime":opened_at.to_string()
+            }]),
+        );
+        let pending = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: entry.clone(),
+                },
+                None,
+            )
+            .await
+            .expect("public mismatch is a pending reconciliation, not a new Create");
+        assert_eq!(pending["status"], "unknown", "{pending}");
+        assert_eq!(
+            pending["reason_code"], "SHORT_ENTRY_ORDER_TERMS_MISMATCH",
+            "{pending}"
+        );
+        assert_eq!(pending["retryable"], false, "{pending}");
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        let budget = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(budget.reserved_entry_usd, "1.0005");
+    } else {
+        capture(&fixture).await;
+    }
     let lots = fixture
         .owner
         .active_lots(

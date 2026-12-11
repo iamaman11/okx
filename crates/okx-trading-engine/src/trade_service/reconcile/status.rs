@@ -1431,6 +1431,32 @@ impl TradeService {
         let original_id = i.intent_id.clone();
         let (observed_intent, order) = match self.observe_intent_order(r, i).await {
             Ok(observed) => observed,
+            Err(reason) if reason == "SHORT_ENTRY_ORDER_TERMS_MISMATCH" => {
+                // A contradictory order cannot prove a terminal transition,
+                // replacement or release. It also must not suppress the
+                // independent signed fill/bill and position capture: actual
+                // economics belong to the same original financial owner.
+                // Preserve the mismatch even when capture fails; neither
+                // result authorizes a new Create or speculative safety Close.
+                let financial = crate::source_capture::capture_account_sources(
+                    &r.observer,
+                    &r.private_ws,
+                    &r.execution,
+                )
+                .await;
+                tracing::warn!(
+                    intent_id = %original_id,
+                    financial_capture_complete = financial.is_ok(),
+                    reason_code = "SHORT_ENTRY_ORDER_TERMS_MISMATCH",
+                    "short entry reconciliation remains pending"
+                );
+                return Ok((
+                    uncertain(&original_id, &reason),
+                    RecoveryOutcome::Pending {
+                        reason_code: Some(reason),
+                    },
+                ));
+            }
             Err(reason)
                 if matches!(
                     reason.as_str(),
