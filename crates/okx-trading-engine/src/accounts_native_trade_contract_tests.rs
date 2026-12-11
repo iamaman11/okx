@@ -61,7 +61,7 @@ async fn risk_book_contract_native_capture_and_public_execute_require_original_o
     fixture.finish().await;
 }
 
-fn record_cash_quote(feed: &RecordedAccountHttp) {
+fn record_cash_quote(feed: &RecordedAccountHttp, current_ticker: bool) {
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     for (path, query, row) in [
         (
@@ -83,6 +83,10 @@ fn record_cash_quote(feed: &RecordedAccountHttp) {
             }),
         ),
     ] {
+        if current_ticker && path == "/api/v5/market/ticker" {
+            feed.expect_current_spot_ticker("BTC-USDT", "1000", "999.9");
+            continue;
+        }
         feed.expect_get(RecordedGet {
             access_key: "public".into(),
             path: path.into(),
@@ -120,7 +124,7 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
         )
         .await
         .unwrap();
-    record_cash_quote(&fixture.feed);
+    record_cash_quote(&fixture.feed, false);
     let request: TradeRequest = serde_json::from_value(json!({
         "action":"preview","operation":"open","strategy_instance":"manual",
         "instrument":"BTC-USDT","side":"long","sizing":{"entry_budget_usd":"10"},
@@ -231,7 +235,7 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     open_cash_campaign(&fixture).await;
     fixture.feed.expect_current_public_clock();
     for _ in 0..3 {
-        record_cash_quote(&fixture.feed);
+        record_cash_quote(&fixture.feed, true);
     }
     let request: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_cash_recorded_buy_001",
