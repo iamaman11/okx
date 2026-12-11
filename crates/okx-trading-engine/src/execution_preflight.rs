@@ -800,8 +800,14 @@ mod tests {
             !evaluate_executor_preflight(environment(), &observer.account, &executor.account)
                 .accepted
         );
-        for permission in ["read_only", "read_only,trade,withdraw", "read_only,trade,other"] {
-            assert!(verify_account_connection(environment(), &observer, &cash(permission)).is_err());
+        for permission in [
+            "read_only",
+            "read_only,trade,withdraw",
+            "read_only,trade,other",
+        ] {
+            assert!(
+                verify_account_connection(environment(), &observer, &cash(permission)).is_err()
+            );
         }
         let mut wrong = executor.clone();
         wrong.account.uid = "foreign".into();
