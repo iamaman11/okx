@@ -259,8 +259,9 @@ impl EntryCostProof {
 
     /// A narrow source-backed first production lane: authenticated 2-level
     /// OKX linear USDT-settled contract, no auto-borrow/liabilities,
-    /// buy with an exchange-enforced maximum price. It never applies to
-    /// short sells, market-without-price-cap, portfolio margin or other models.
+    /// buy with an exchange-enforced maximum price, or ordinary BTC/ETH
+    /// SWAP short with an immutable maker-only resting price. It never
+    /// applies to immediately executable sells or other unproved models.
     /// We require enough own *available* USDT for the full notional + fee;
     /// this deliberately over-collateralizes compared with leverage, rather
     /// than treating small margin as permission to open large turnover.
@@ -279,11 +280,24 @@ impl EntryCostProof {
         // A priced FOK buy has the same maximum execution price as a
         // limit buy; cancellation cannot increase the entry upper bound.
         // A sell limit is a minimum price, not a maximum executed notional.
-        // Do not turn a favorable execution price into an unreserved cost.
-        if plan.side == "sell" {
+        // Ordinary Post Only is different: OKX cancels a crossing order
+        // instead of matching it as taker; the resting maker sets the price.
+        // The typed PlaceOrderRequest sends post_only, with the documented
+        // default pxAmendType=0 and no automatic repricing or RPI access.
+        // Keep this first lane within ordinary crypto perpetual contracts.
+        let fixed_maker_sell = plan.side == "sell"
+            && plan.position_side == "short"
+            && order_type == "post_only"
+            && rules.instrument.instrument_type == okx_observation::InstrumentType::Swap
+            && matches!(instrument, "BTC-USDT-SWAP" | "ETH-USDT-SWAP")
+            && rules.instrument.rule_type.as_deref() == Some("normal")
+            && rules.instrument.upcoming_rule_changes.is_empty();
+        if plan.side == "sell" && !fixed_maker_sell {
             return Err("ENTRY_SELL_PRICE_UPPER_UNPROVEN".into());
         }
-        if !matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy" {
+        if !fixed_maker_sell
+            && (!matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy")
+        {
             return Err("ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED".into());
         }
         super::plan::verify_entry_rules_match(rules, instrument, plan)?;
@@ -382,8 +396,25 @@ impl EntryCostProof {
             available,
             leverage,
         ))?;
+        // Bind the exceptional sell proof to the exact resting price and
+        // request semantics, not just to the common fee/account sources.
+        let source_digest = if fixed_maker_sell {
+            digest(&(
+                "okx.linear-usdt-swap-fixed-maker-sell/v1",
+                source_digest,
+                order_type,
+                &plan.side,
+                &plan.position_side,
+                plan.quantity,
+                plan.limit_price,
+            ))?
+        } else {
+            source_digest
+        };
         self.extra_immediate_fees = EntryCostEvidence::NotApplicable {
-            basis: if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
+            basis: if fixed_maker_sell {
+                "linear-usdt-swap:fixed-maker-sell-fee-covered-by-quote"
+            } else if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
                 "linear-usdt-futures:maker-taker-fee-covered-by-quote"
             } else {
                 "linear-usdt-swap:maker-taker-fee-covered-by-quote"
@@ -1094,6 +1125,43 @@ mod tests {
                 .attest_linear_usdt_sources(
                     &short,
                     "fok",
+                    "BTC-USDT-SWAP",
+                    &rules,
+                    &live_fees,
+                    &config,
+                    &snap,
+                    dec("2").unwrap(),
+                )
+                .unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        let mut maker_rules = rules.clone();
+        maker_rules.instrument.rule_type = Some("normal".into());
+        let maker_short = applicant
+            .clone()
+            .attest_linear_usdt_sources(
+                &short,
+                "post_only",
+                "BTC-USDT-SWAP",
+                &maker_rules,
+                &live_fees,
+                &config,
+                &snap,
+                dec("2").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            maker_short.proven_upper_usd().unwrap(),
+            Some(known.total_usd)
+        );
+        assert_ne!(maker_short, assessed);
+        // Missing ordinary-contract evidence must not authorize the same sell.
+        assert_eq!(
+            applicant
+                .clone()
+                .attest_linear_usdt_sources(
+                    &short,
+                    "post_only",
                     "BTC-USDT-SWAP",
                     &rules,
                     &live_fees,

@@ -126,6 +126,83 @@ async fn bound_rejection(envelope_code: &str) {
 }
 
 #[tokio::test]
+async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
+    let mut fixture = fixture().await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, task, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    fixture.feed.expect_current_public_clock();
+    record_fee(&fixture.feed, &at);
+    record_leverage(&fixture.feed);
+    record_leverage(&fixture.feed);
+    record_fee(&fixture.feed, &at);
+    record_fee(&fixture.feed, &at);
+    record_leverage(&fixture.feed);
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":"BTC-USDT-SWAP","tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"short",
+            "ordType":"post_only","sz":"0.1","px":"1000",
+            "attachAlgoOrds":[{"attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
+                "tpTriggerPxType":"mark","slTriggerPx":"1100",
+                "slTriggerPxType":"mark","slOrdPx":"-1"}]}),
+        raw_response: envelope(json!([{"ordId":"native-maker-short",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    let short: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_opening_required_001",
+        "operation":"open","strategy_instance":"manual","instrument":"BTC-USDT-SWAP",
+        "side":"short","sizing":{"contracts":"0.1"},
+        "order":{"type":"post_only","limit_price":"1000","max_entry_usd":"10",
+            "max_slippage_bps":0},
+        "protection":{"stop_price":"1100"},"expires_in_ms":10000
+    }))
+    .unwrap();
+    let result = fixture
+        .trade
+        .trade(&fixture.config.alias, &short, Some(&fixture.authority))
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let reply = result.expect("maker short must reach the original single send");
+    assert_eq!(
+        reply["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{reply}"
+    );
+    let saved = original_intent(&fixture).await;
+    assert_eq!(saved.state, okx_trade_execution::IntentState::Unknown);
+    assert_eq!(saved.plan.position_side, "short");
+    assert_eq!(saved.plan.side, "sell");
+    let budget = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(budget.consumed_entry_usd, "0");
+    assert_eq!(budget.reserved_entry_usd, "1.0005");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_short_without_price_upper_is_durably_unsent() {
     let mut fixture = fixture().await;
     let reference = okx_api::OkxPublicClient::with_http_transport(

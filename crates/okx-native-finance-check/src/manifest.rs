@@ -255,6 +255,10 @@ const BOUND_REJECTION: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
 };
+const SHORT_FIXED_MAKER_SEND: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_fixed_maker_short_reserves_and_sends_once",
+};
 const SHORT_NO_PRICE_UPPER: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
@@ -609,6 +613,11 @@ pub const CONTRACTS: &[Contract] = &[
             LOST_ACK,
             ORDER_READBACK,
         ],
+        missing: None,
+    },
+    Contract {
+        id: "RB05.fixed_maker_short_reserves_and_sends_once",
+        witnesses: &[SHORT_FIXED_MAKER_SEND],
         missing: None,
     },
     Contract {
