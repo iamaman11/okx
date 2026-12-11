@@ -210,22 +210,36 @@ fn verify_cash_reserve_sources(
             s.fee_exchange_at_ms,
         ]
     };
-    let valid = |s: &CashSpotPlanSources, checked_at: i64| {
-        s.observed_at_ms > 0
-            && s.observed_at_ms <= checked_at
-            && times(s).into_iter().enumerate().all(|(i, at)| {
-                let max_age = if matches!(i, 1 | 2) { 2_000 } else { 5_000 };
-                at > 0 && at <= s.observed_at_ms && checked_at - at <= max_age
-            })
+    let verify = |s: &CashSpotPlanSources, checked_at: i64| -> StoreResult<()> {
+        if s.observed_at_ms <= 0 || s.observed_at_ms > checked_at {
+            return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
+        }
+        let bounds = [
+            (5_000, "SPOT_RESERVE_REFERENCE_STALE"),
+            (2_000, "SPOT_RESERVE_QUOTE_RECEIPT_STALE"),
+            (2_000, "SPOT_RESERVE_QUOTE_EXCHANGE_STALE"),
+            (5_000, "SPOT_RESERVE_FUNDS_STALE"),
+            (5_000, "SPOT_RESERVE_FEE_RECEIPT_STALE"),
+            (5_000, "SPOT_RESERVE_FEE_EXCHANGE_STALE"),
+        ];
+        for (at, (max_age, reason)) in times(s).into_iter().zip(bounds) {
+            if at <= 0 || at > s.observed_at_ms {
+                return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
+            }
+            if checked_at - at > max_age {
+                return Err(StoreError::Invalid(reason));
+            }
+        }
+        Ok(())
     };
     // PREPARE checks the original observation at the owner clock. Later
     // transitions retain that immutable evidence and must independently
     // validate NEW evidence at the current owner clock, not relabel an
     // old quote as current. Passing the same observation for both inputs
     // (as at PREPARE) still requires freshness at now.
-    if !valid(plan, plan.observed_at_ms) || !valid(current, now) {
-        return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
-    }
+    verify(plan, plan.observed_at_ms)
+        .map_err(|_| StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"))?;
+    verify(current, now)?;
     if current.observed_at_ms < plan.observed_at_ms
         || times(current)
             .into_iter()
@@ -1697,10 +1711,16 @@ mod cash_source_freshness_tests {
         assert!(verify_cash_reserve_sources(&plan, &plan, 7_000).is_err());
         let mut stale = current.clone();
         stale.quote_exchange_at_ms = 4_999;
-        assert!(verify_cash_reserve_sources(&plan, &stale, 7_000).is_err());
+        assert!(matches!(
+            verify_cash_reserve_sources(&plan, &stale, 7_000),
+            Err(StoreError::Invalid("SPOT_RESERVE_QUOTE_EXCHANGE_STALE"))
+        ));
         stale = current.clone();
         stale.funds_received_at_ms = 1_999;
-        assert!(verify_cash_reserve_sources(&plan, &stale, 7_000).is_err());
+        assert!(matches!(
+            verify_cash_reserve_sources(&plan, &stale, 7_000),
+            Err(StoreError::Invalid("SPOT_RESERVE_FUNDS_STALE"))
+        ));
         let mut invalid_plan = plan.clone();
         invalid_plan.observed_at_ms = 3_001;
         assert!(verify_cash_reserve_sources(&invalid_plan, &current, 7_000).is_err());
