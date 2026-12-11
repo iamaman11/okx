@@ -194,11 +194,70 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     assert_eq!(budget.consumed_entry_usd, "0");
     assert_eq!(budget.reserved_entry_usd, "1.0005");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+
+    // Replace may have sent Cancel but not created its new intent. The
+    // public key must already be bound to the exact original payload.
+    let account = fixture._account.clone();
+    let capture_gate = account.recorded_capture_gate.write().await;
+    *fixture.market_boundary.market.lock().unwrap() = None;
+    fixture.feed.expect_current_public_clock();
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/cancel-order".into(),
+        expected_body: json!({"instId":"BTC-USDT-SWAP","clOrdId":saved.client_order_id}),
+        raw_response: vec![0xff],
+    });
+    let replacement: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_short_replace_once",
+        "operation":"replace","strategy_instance":"manual","instrument":"BTC-USDT-SWAP",
+        "side":"short","sizing":{"contracts":"0.1"},
+        "order":{"type":"post_only","limit_price":"1000","reference":saved.intent_id,
+            "max_entry_usd":"10","max_slippage_bps":0},
+        "protection":{"stop_price":"1100"},"expires_in_ms":10000
+    }))
+    .unwrap();
+    assert!(replacement.valid());
+    let pending = fixture
+        .trade
+        .trade(&fixture.config.alias, &replacement, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        pending["reason_code"], "REPLACE_CANCEL_NOT_TERMINAL",
+        "{pending}"
+    );
+    let mut changed = replacement;
+    if let TradeRequest::Execute { order, .. } = &mut changed {
+        order.limit_price = Some("1000.1".into());
+    }
+    assert!(changed.valid());
+    assert_eq!(
+        fixture
+            .trade
+            .trade(&fixture.config.alias, &changed, None)
+            .await
+            .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let unchanged = original_intent(&fixture).await;
+    assert_eq!(unchanged.state, saved.state);
+    assert_eq!(unchanged.revision, saved.revision);
+    assert_eq!(
+        fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap(),
+        budget
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     stop.send(true).unwrap();
     task.await.unwrap();
+    drop(capture_gate);
+    drop(account);
     fixture.finish().await;
 }
 

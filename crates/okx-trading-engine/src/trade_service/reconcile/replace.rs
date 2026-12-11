@@ -64,6 +64,23 @@ impl TradeService {
         {
             return Err("REPLACE_SCOPE_MISMATCH".into());
         }
+        // Bind the public Replace key to the full request and exact target
+        // before any cancel can reach the venue. The existing intent key
+        // alone is insufficient: the replacement intent may not yet exist
+        // when a cancel ACK is lost. Identical retries retain the original
+        // cancel key; changed requests cannot create another cancel claim.
+        let binding = format!("replace-request:{}", digest(idempotency_key)?);
+        r.execution
+            .store
+            .operation_receipt(
+                deadline(),
+                crate::execution_store::OperationId::new(binding).map_err(err)?,
+                hash.clone(),
+                "replace_request".into(),
+                target.intent_id.clone(),
+            )
+            .await
+            .map_err(err)?;
         let cancel_key = format!("replace_cancel_{}", &hash[..40]);
         let cancel = TradeRequest::Cancel {
             idempotency_key: cancel_key.clone(),
