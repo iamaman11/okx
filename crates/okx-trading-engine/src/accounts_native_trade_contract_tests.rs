@@ -389,7 +389,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         }
         assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
         drop(capture_lease);
-        fixture.finish().await;
+        verify_cash_storage_after_reopen(fixture, &reference, None, "0").await;
         return;
     }
     let filled_at = jiff::Timestamp::now().as_millisecond().to_string();
@@ -843,7 +843,86 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);
-    fixture.finish().await;
+    verify_cash_storage_after_reopen(fixture, &reference, Some(&sale_id), "0.0000803").await;
+}
+
+async fn verify_cash_storage_after_reopen(
+    fixture: NativeFixture,
+    purchase_id: &str,
+    sale_id: Option<&str>,
+    expected_owned: &str,
+) {
+    use okx_trade_execution::{IntentState, TradeIntentLookup, TradeIntentReadback};
+    let installation = fixture.owner.installation_id().to_owned();
+    let account = fixture.config.account_key.wire();
+    let campaign = fixture.campaign.clone();
+    let before = fixture.owner.campaign_summary(campaign.clone()).await.unwrap();
+    let root = fixture.shutdown_preserving_storage().await;
+    // The old connection and both filesystem leases are gone. Read the
+    // original database through the same production owner, not a copied
+    // fixture or a replacement set of source rows.
+    let reopened = okx_trade_execution::account_worker::UnifiedFinanceHandle::open_native(
+        root.clone(),
+        installation,
+    )
+    .await
+    .unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(3);
+    let purchase = reopened
+        .lookup_product_intent(
+            account.clone(),
+            TradeIntentLookup::IntentId(purchase_id.into()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let TradeIntentReadback::CashSpot(purchase) = purchase else {
+        panic!("original cash purchase missing after owner reopen");
+    };
+    assert_eq!(
+        purchase.state,
+        if sale_id.is_some() {
+            IntentState::Filled
+        } else {
+            IntentState::Cancelled
+        }
+    );
+    if let Some(sale_id) = sale_id {
+        let sale = reopened
+            .lookup_product_intent(
+                account.clone(),
+                TradeIntentLookup::IntentId(sale_id.into()),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let TradeIntentReadback::CashSpotSale(sale) = sale else {
+            panic!("original linked sale missing after owner reopen");
+        };
+        assert_eq!(sale.state, IntentState::Filled);
+        assert_eq!(sale.plan.original_intent_id, purchase_id);
+    }
+    let lots = reopened
+        .active_lots(account, "BTC-USDT".into(), deadline())
+        .await
+        .unwrap();
+    let owned =
+        okx_trade_execution::finance::cash_spot_owned_base("BTC-USDT", purchase_id, &lots)
+            .unwrap();
+    assert_eq!(owned.normalize().to_string(), expected_owned);
+    let after = reopened.campaign_summary(campaign).await.unwrap();
+    assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
+    assert_eq!(after.reserved_loss_usd, before.reserved_loss_usd);
+    assert_eq!(after.remaining_entry_usd, before.remaining_entry_usd);
+    let mut closed = reopened.termination_signal();
+    drop(reopened);
+    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+        .await
+        .expect("REOPENED_FINANCE_OWNER_TERMINATION_TIMEOUT")
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

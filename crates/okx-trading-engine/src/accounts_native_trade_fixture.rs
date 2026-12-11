@@ -509,14 +509,16 @@ async fn fixture_for_product(
     .await
     .unwrap();
     let mut initial_closed = initial_owner.termination_signal();
+    let shutdown_phase = initial_owner.shutdown_phase();
     let shutdown_started = Instant::now();
     drop(initial_owner);
     tokio::time::timeout(Duration::from_secs(3), initial_closed.wait_for(|v| *v))
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={}",
-                shutdown_started.elapsed().as_millis()
+                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={} phase={:?}",
+                shutdown_started.elapsed().as_millis(),
+                *shutdown_phase.borrow()
             )
         })
         .expect("NATIVE_INITIAL_OWNER_TERMINATION_CHANNEL_CLOSED");
@@ -871,6 +873,11 @@ impl NativeFixture {
     }
 
     pub(crate) async fn finish(self) {
+        let root = self.shutdown_preserving_storage().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    pub(super) async fn shutdown_preserving_storage(self) -> PathBuf {
         assert!(
             !self.root.join("accounts").exists(),
             "one original financial SQLite only"
@@ -878,11 +885,16 @@ impl NativeFixture {
         self.registry.shutdown().await;
         let root = self.root.clone();
         let mut closed = self.owner.termination_signal();
+        let phase = self.owner.shutdown_phase();
         drop(self);
         tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
             .await
             .expect("FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP")
             .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            *phase.borrow(),
+            okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
+        );
+        root
     }
 }
