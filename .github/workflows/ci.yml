@@ -1454,6 +1454,7 @@ jobs:
             'accounts::native_trade_contracts::native_recorded_cash_partial_buy_cancel_protect_and_sell_owned_base',
             'accounts::native_trade_contracts::native_recorded_cash_partial_sale_rearms_remaining_owned_base',
             'accounts::native_trade_contracts::native_recorded_cash_triggered_stop_two_children_settle_flat',
+            'accounts::native_trade_contracts::native_crash::native_recorded_cash_os_kill_preserves_pending_stop_release',
             'trade_service::census::cash_inventory_tests::cash_opening_rejects_external_algo_before_first_local_intent',
             'trade_service::entry_settlement::direct_tests::native_entry_preconditions_reject_before_financial_mutation',
             'trade_service::recovery::tests::restored_flat_clears'

@@ -467,7 +467,7 @@ async fn fixture_for_product(
     getrandom::fill(&mut nonce).unwrap();
     let root = if matches!(
         std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref(),
-        Ok("POST_CREATE_PRE_RESULT" | "AUTO_CLOSE_PRE_RESULT")
+        Ok("POST_CREATE_PRE_RESULT" | "AUTO_CLOSE_PRE_RESULT" | "SPOT_STOP_TERMINAL_PRE_RELEASE")
     ) {
         let root = PathBuf::from(std::env::var_os("OKX_NATIVE_CRASH_ROOT").unwrap());
         assert!(root.is_absolute());

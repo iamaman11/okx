@@ -989,6 +989,19 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             );
             assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
             assert_eq!(fixture.feed.unconsumed_reads(), 0);
+            if turn == 0
+                && std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref()
+                    == Ok("SPOT_STOP_TERMINAL_PRE_RELEASE")
+            {
+                assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+                use std::io::Write as _;
+                println!("OKX_NATIVE_OS_CRASH_SPOT_STOP_TERMINAL_PRE_RELEASE");
+                std::io::stdout().flush().unwrap();
+                // Parent terminates the real process with the original
+                // terminal stop receipt committed and central risk OPEN.
+                std::future::pending::<()>().await;
+                unreachable!();
+            }
         }
         assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
         drop(capture_lease);
