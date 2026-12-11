@@ -34,12 +34,13 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 33] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 34] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
     "accounts::native_trade_contracts::native_changed_source::risk_book_contract_native_changed_post_held_fee_releases_unsent_and_replans",
     "accounts::native_trade_contracts::native_diagnostics::risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_network_or_resend",
     "accounts::native_trade_contracts::native_fee_correction::risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutable_revisions",
