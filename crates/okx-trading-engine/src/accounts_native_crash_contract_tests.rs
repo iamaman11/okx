@@ -351,14 +351,16 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let transcript: Value = tokio::time::timeout(Duration::from_secs(30), async {
         let mut tail = std::collections::VecDeque::with_capacity(16);
         loop {
             let Some(line) = lines.next_line().await.unwrap() else {
                 panic!("SPOT child exited before terminal stop boundary: {tail:?}");
             };
-            if line.contains("OKX_NATIVE_OS_CRASH_SPOT_STOP_TERMINAL_PRE_RELEASE") {
-                break;
+            if let Some((_, raw)) =
+                line.split_once("OKX_NATIVE_OS_CRASH_SPOT_STOP_TERMINAL_PRE_RELEASE=")
+            {
+                break serde_json::from_str(raw).unwrap();
             }
             if tail.len() == 16 {
                 tail.pop_front();
@@ -438,7 +440,11 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].intent_id, purchase.intent_id);
     assert_eq!(candidates[0].deadline, purchase.deadline);
-    let campaign = owner.configured_campaign(deadline()).await.unwrap().unwrap();
+    let campaign = owner
+        .configured_campaign(deadline())
+        .await
+        .unwrap()
+        .unwrap();
     let before = owner.campaign_summary(campaign.clone()).await.unwrap();
 
     // Startup posting recovery cannot synthesize a Create or a release
@@ -463,12 +469,160 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
         .unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].intent_id, purchase.intent_id);
-    assert_eq!(owner.campaign_summary(campaign).await.unwrap(), before);
+    assert_eq!(owner.campaign_summary(campaign.clone()).await.unwrap(), before);
     assert_eq!(fence(&root), retained_fence);
     assert!(!root.join("accounts").exists());
     let mut closed = owner.termination_signal();
     drop(owner);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    // The original owner is gone. Reconnect from the durable catalog,
+    // start a new TradeService with no in-memory recovery schedule and
+    // invoke its existing automatic recovery turn (not a user Status).
+    let rate = RateBudget::new();
+    let (registry, owner) =
+        AccountRuntimeRegistry::open_native_catalog(&root, rate.clone(), &campaign)
+            .await
+            .unwrap();
+    let registry = Arc::new(registry);
+    let feed = Arc::new(RecordedAccountHttp::default());
+    record_cash_config_and_empty_inventory(&feed);
+    feed.expect_immutable_signed_phase(
+        "cash-triggered-flat-after-reconnect",
+        RecordedGet {
+            access_key: "fixture-observer-a".into(),
+            path: "/api/v5/account/balance".into(),
+            required_query: vec![],
+            raw_response: envelope(transcript["balance"].clone()),
+        },
+    );
+    let (config, clients) = prepared_with_socket(
+        "a",
+        feed.clone(),
+        Arc::new(RecordedWsConnector::default()),
+        rate.clone(),
+    );
+    assert_eq!(config, catalog.accounts[0]);
+    registry
+        .reconnect_prepared(config.clone(), clients)
+        .await
+        .unwrap();
+    let resource = registry.resolve(&config.alias).await.unwrap();
+    // Wait for the real signed identity/WS generation owner, not for an
+    // assumed amount of elapsed time. The existing source turn must finish.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !resource.source_identity_ready().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("SPOT_RECONNECT_SOURCE_IDENTITY_TIMEOUT");
+    let lease = tokio::time::timeout(
+        Duration::from_secs(10),
+        resource.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("SPOT_RECONNECT_CAPTURE_BARRIER");
+    let account = config.account_key.wire();
+    let authority: CentralGovernanceSnapshot =
+        serde_json::from_value(transcript["authority"].clone()).unwrap();
+    assert_eq!(transcript["buy"]["clOrdId"], purchase.client_order_id);
+    assert_eq!(transcript["parent"]["algoClOrdId"], claim.client_order_id);
+    let environment = OkxEnvironment::new(okx_api::Region::Global, false);
+    let client = okx_api::OkxPublicClient::with_http_transport(
+        environment,
+        rate.clone(),
+        feed.clone(),
+    )
+    .unwrap();
+    let (_market, public) =
+        okx_market_runtime::PublicWsCoordinator::new_with_connector_and_public_client(
+            environment,
+            okx_observation::ReferenceRegistry::from_public("native-cash-reconnect", vec![])
+                .unwrap(),
+            rate,
+            Arc::new(crate::accounts::recorded_support::OfflineSocket),
+            client,
+        );
+    let mut service = TradeService::new(
+        registry.clone(),
+        public,
+        NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
+    );
+    service.enable_recorded_cash_submission();
+    service.update_governance(&authority).await.unwrap();
+    feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![
+            ("instId".into(), "BTC-USDT".into()),
+            ("clOrdId".into(), purchase.client_order_id.clone()),
+        ],
+        raw_response: envelope(json!([transcript["buy"]])),
+    });
+    feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order-algo".into(),
+        required_query: vec![("algoClOrdId".into(), claim.client_order_id.clone())],
+        raw_response: envelope(json!([transcript["parent"]])),
+    });
+    for row in transcript["children"].as_array().unwrap() {
+        feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![
+                ("instId".into(), "BTC-USDT".into()),
+                ("ordId".into(), row["ordId"].as_str().unwrap().into()),
+            ],
+            raw_response: envelope(json!([row])),
+        });
+    }
+    // The original fills and bills are already durable. A genuinely
+    // independent empty history page advances the current source frontier.
+    filled_fixture::history(&feed, None);
+    service.recorded_recovery_turn().await;
+    assert_eq!(
+        fence(&root).3,
+        "RELEASED",
+        "automatic recovery must release the original reservation"
+    );
+    assert!(
+        owner
+            .recovery_candidates(account.clone(), 16, 0, deadline())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let settled = owner.campaign_summary(campaign.clone()).await.unwrap();
+    let final_receipt = owner
+        .operation(
+            deadline(),
+            account.clone(),
+            format!("cash-stop-terminal:{}", claim.client_order_id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_receipt.result_ref, receipt.result_ref);
+    assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    assert_eq!(feed.unconsumed_reads(), 0);
+    assert_eq!(feed.unconsumed_posts(), 0);
+    assert!(feed.denied_routes.lock().unwrap().is_empty());
+
+    // No pending original intent remains to be sent or reconciled again.
+    service.recorded_recovery_turn().await;
+    assert_eq!(owner.campaign_summary(campaign).await.unwrap(), settled);
+    assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    drop(lease);
+    drop(resource);
+    registry.shutdown().await;
+    let mut closed = owner.termination_signal();
+    drop(service);
+    drop(registry);
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
         .await
         .unwrap()
         .unwrap();

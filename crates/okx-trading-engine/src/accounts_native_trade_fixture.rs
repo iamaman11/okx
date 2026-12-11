@@ -450,6 +450,52 @@ pub(crate) async fn cash_fixture_with_external_algo() -> NativeFixture {
     .await
 }
 
+// The same signed cash-mode account and complete empty algo census
+// are used on new installation and reconnect. Balances are independent
+// event-scoped recorded inputs supplied by each scenario.
+pub(super) fn record_cash_config_and_empty_inventory(feed: &RecordedAccountHttp) {
+    let inventory = [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ]
+    .into_iter()
+    .map(|kind| RecordedGet {
+        access_key: "fixture-observer-a".into(),
+        path: "/api/v5/trade/orders-algo-pending".into(),
+        required_query: vec![
+            ("ordType".into(), kind.into()),
+            ("limit".into(), "100".into()),
+        ],
+        raw_response: envelope(json!([])),
+    })
+    .collect();
+    feed.expect_cash_account_algo_inventory(inventory);
+    for (actor, permission) in [
+        ("fixture-observer-a", "read_only"),
+        ("fixture-executor-a", "read_only,trade"),
+    ] {
+        feed.expect_immutable_signed_phase(
+            "cash-account-config",
+            RecordedGet {
+                access_key: actor.into(),
+                path: "/api/v5/account/config".into(),
+                required_query: vec![],
+                raw_response: envelope(json!([{
+                    "uid":"account-001","mainUid":"main-account",
+                    "acctLv":"1","posMode":"net_mode","type":"1","perm":permission,
+                    "autoLoan":false,"enableSpotBorrow":false,"feeType":"0","ip":"127.0.0.1"
+                }])),
+            },
+        );
+    }
+}
+
 async fn fixture_for_product(
     labels: &[&str],
     cash: bool,
@@ -532,46 +578,7 @@ async fn fixture_for_product(
     let feed = Arc::new(RecordedAccountHttp::default());
     if cash {
         assert_eq!(labels, ["a"]);
-        let inventory = [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ]
-        .into_iter()
-        .map(|kind| RecordedGet {
-            access_key: "fixture-observer-a".into(),
-            path: "/api/v5/trade/orders-algo-pending".into(),
-            required_query: vec![
-                ("ordType".into(), kind.into()),
-                ("limit".into(), "100".into()),
-            ],
-            raw_response: envelope(json!([])),
-        })
-        .collect();
-        feed.expect_cash_account_algo_inventory(inventory);
-        for (actor, permission) in [
-            ("fixture-observer-a", "read_only"),
-            ("fixture-executor-a", "read_only,trade"),
-        ] {
-            feed.expect_immutable_signed_phase(
-                "cash-account-config",
-                RecordedGet {
-                    access_key: actor.into(),
-                    path: "/api/v5/account/config".into(),
-                    required_query: vec![],
-                    raw_response: envelope(json!([{
-                        "uid":"account-001","mainUid":"main-account",
-                        "acctLv":"1","posMode":"net_mode","type":"1","perm":permission,
-                        "autoLoan":false,"enableSpotBorrow":false,"feeType":"0","ip":"127.0.0.1"
-                    }])),
-                },
-            );
-        }
+        record_cash_config_and_empty_inventory(&feed);
         let at = jiff::Timestamp::now().as_millisecond().to_string();
         feed.expect_immutable_signed_phase(
             "cash-opening-balance",

@@ -820,6 +820,15 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         parent["uTime"] = json!(triggered_at);
         parent["actualSz"] = json!("0.008991");
         fixture.feed.publish_cash_algo_triggered(&parent);
+        let flat_balance = json!([{
+            "totalEq":"99.0829","adjEq":"99.0829","uTime":triggered_at,
+            "details":[
+                {"ccy":"USDT","eq":"99.0829","eqUsd":"99.0829","cashBal":"99.0829",
+                 "availEq":"99.0829","availBal":"99.0829","frozenBal":"0","liab":"0","uTime":triggered_at},
+                {"ccy":"BTC","eq":"0","eqUsd":"0","cashBal":"0",
+                 "availEq":"0","availBal":"0","frozenBal":"0","liab":"0","uTime":triggered_at}
+            ]
+        }]);
         assert!(
             fixture.feed.advance_immutable_signed_phase(
                 "cash-buy-filled-balance",
@@ -828,15 +837,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                     access_key: "fixture-observer-a".into(),
                     path: "/api/v5/account/balance".into(),
                     required_query: vec![],
-                    raw_response: envelope(json!([{
-                        "totalEq":"99.0829","adjEq":"99.0829","uTime":triggered_at,
-                        "details":[
-                            {"ccy":"USDT","eq":"99.0829","eqUsd":"99.0829","cashBal":"99.0829",
-                             "availEq":"99.0829","availBal":"99.0829","frozenBal":"0","liab":"0","uTime":triggered_at},
-                            {"ccy":"BTC","eq":"0","eqUsd":"0","cashBal":"0",
-                             "availEq":"0","availBal":"0","frozenBal":"0","liab":"0","uTime":triggered_at}
-                        ]
-                    }])),
+                    raw_response: envelope(flat_balance.clone()),
                 },
             ) > 0
         );
@@ -860,6 +861,15 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 "cash-child-bill-002",
             ),
         ];
+        let child_order = |id: &str, client: &str, size: &str| {
+            json!({
+                "instId":"BTC-USDT","ordId":id,"clOrdId":client,
+                "algoId":"123456789","algoClOrdId":stop_client,
+                "side":"sell","tdMode":"cash","posSide":"net","ordType":"market",
+                "sz":size,"accFillSz":size,"avgPx":"900","state":"filled",
+                "cTime":triggered_at,"uTime":triggered_at
+            })
+        };
         let record_trigger = || {
             record_filled_buy();
             record_stop(parent.clone());
@@ -873,13 +883,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                         ("instId".into(), "BTC-USDT".into()),
                         ("ordId".into(), id.into()),
                     ],
-                    raw_response: envelope(json!([{
-                        "instId":"BTC-USDT","ordId":id,"clOrdId":client,
-                        "algoId":"123456789","algoClOrdId":stop_client,
-                        "side":"sell","tdMode":"cash","posSide":"net","ordType":"market",
-                        "sz":size,"accFillSz":size,"avgPx":"900","state":"filled",
-                        "cTime":triggered_at,"uTime":triggered_at
-                    }])),
+                    raw_response: envelope(json!([child_order(id, client, size)])),
                 });
                 fills.push(json!({
                     "instType":"SPOT","instId":"BTC-USDT","ordId":id,"clOrdId":client,
@@ -995,7 +999,22 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             {
                 assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
                 use std::io::Write as _;
-                println!("OKX_NATIVE_OS_CRASH_SPOT_STOP_TERMINAL_PRE_RELEASE");
+                let children = children
+                    .iter()
+                    .map(|(id, client, size, ..)| child_order(id, client, size))
+                    .collect::<Vec<_>>();
+                // Preserve the actual finite raw venue event across OS death.
+                // No new account, order identity, or exchange time is invented.
+                println!(
+                    "OKX_NATIVE_OS_CRASH_SPOT_STOP_TERMINAL_PRE_RELEASE={}",
+                    json!({
+                        "authority":fixture.authority,
+                        "buy":terminal["data"]["venue_order"],
+                        "parent":parent,
+                        "children":children,
+                        "balance":flat_balance
+                    })
+                );
                 std::io::stdout().flush().unwrap();
                 // Parent terminates the real process with the original
                 // terminal stop receipt committed and central risk OPEN.
