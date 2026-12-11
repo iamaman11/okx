@@ -557,10 +557,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         data["protection"]["receipt"]["algo_id"], "123456789",
         "{settled}"
     );
-    assert_eq!(
-        data["protection"]["upper_base_debit"], debit,
-        "{settled}"
-    );
+    assert_eq!(data["protection"]["upper_base_debit"], debit, "{settled}");
     assert_eq!(
         data["protection"]["modeled_owned_remainder"], residual,
         "{settled}"
@@ -760,6 +757,17 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         "feeCcy":"BTC","ts":sold_at,"fillTime":sold_at
     }]);
     let record_sale_history = |fills: Value, bills: Value| {
+        // At exact zero BTC the signed balance has no conversion ratio.
+        // Each independently arriving fee source must acquire its own
+        // finite current native BTC-USD observation, including replay.
+        if flat {
+            if fills.as_array().is_some_and(|rows| !rows.is_empty()) {
+                fixture.feed.expect_current_usd_index("BTC-USD", "1000");
+            }
+            if bills.as_array().is_some_and(|rows| !rows.is_empty()) {
+                fixture.feed.expect_current_usd_index("BTC-USD", "1000");
+            }
+        }
         for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
             fixture.feed.expect_get(RecordedGet {
                 access_key: "fixture-executor-a".into(),
@@ -875,7 +883,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             "SPOT_FULL_CLOSE_TERMINAL"
         );
     } else {
-        assert_eq!(remaining["data"]["financial_complete"], false, "{remaining}");
+        assert_eq!(
+            remaining["data"]["financial_complete"], false,
+            "{remaining}"
+        );
         assert_eq!(remaining["data"]["central_release"]["state"], "blocked");
         assert_eq!(
             remaining["data"]["reason_code"], "SPOT_STOP_OWNED_BELOW_MINIMUM",

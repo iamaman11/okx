@@ -479,6 +479,7 @@ pub(crate) struct RecordedAccountHttp {
     // Explicit finite synthetic venue observations, not refreshed raw
     // recordings. Every sample is consumed once by an exact public GET.
     current_spot_tickers: Mutex<Vec<(String, String, String)>>,
+    current_usd_index_tickers: Mutex<Vec<(String, String)>>,
     strict_read_routes: Mutex<std::collections::BTreeSet<(String, String)>>,
     causal_algos: Mutex<Option<CausalAlgoScenario>>,
     causal_cancel_ack_changed: tokio::sync::Notify,
@@ -1665,7 +1666,9 @@ impl RecordedAccountHttp {
     }
 
     pub(crate) fn unconsumed_reads(&self) -> usize {
-        self.reads.lock().unwrap().len() + self.current_spot_tickers.lock().unwrap().len()
+        self.reads.lock().unwrap().len()
+            + self.current_spot_tickers.lock().unwrap().len()
+            + self.current_usd_index_tickers.lock().unwrap().len()
     }
 
     pub(crate) fn expect_current_spot_ticker(&self, instrument: &str, ask: &str, bid: &str) {
@@ -1673,6 +1676,13 @@ impl RecordedAccountHttp {
             .lock()
             .unwrap()
             .push((instrument.into(), ask.into(), bid.into()));
+    }
+
+    pub(crate) fn expect_current_usd_index(&self, instrument: &str, price: &str) {
+        self.current_usd_index_tickers
+            .lock()
+            .unwrap()
+            .push((instrument.into(), price.into()));
     }
 
     pub(crate) fn expect_post(&self, post: RecordedPost) {
@@ -3204,12 +3214,14 @@ impl HttpTransport for RecordedAccountHttp {
                     body,
                 });
             }
-            // Public SPOT reference/ticker are finite raw GETs, never
+            // Public SPOT reference/ticker and USD index are finite GETs, never
             // an unsigned route into the private account transcript.
             if request.method() == "GET"
                 && matches!(
                     request.url().path(),
-                    "/api/v5/public/instruments" | "/api/v5/market/ticker"
+                    "/api/v5/public/instruments"
+                        | "/api/v5/market/ticker"
+                        | "/api/v5/market/index-tickers"
                 )
                 && !request.headers().contains_key("OK-ACCESS-KEY")
             {
@@ -3243,6 +3255,23 @@ impl HttpTransport for RecordedAccountHttp {
                         "code":"0","msg":"","data":[{
                             "instType":"SPOT","instId":instrument,"last":ask,"lastSz":"1",
                             "askPx":ask,"askSz":"10","bidPx":bid,"bidSz":"10",
+                            "ts":jiff::Timestamp::now().as_millisecond().to_string()
+                        }]
+                    }))?
+                } else if path == "/api/v5/market/index-tickers" {
+                    let mut samples = self.current_usd_index_tickers.lock().unwrap();
+                    let index = samples
+                        .iter()
+                        .position(|(instrument, _)| {
+                            query == [("instId".to_owned(), instrument.clone())]
+                        })
+                        .ok_or_else(|| {
+                            OkxError::Response("TRANSCRIPT_PUBLIC_SOURCE_UNEXPECTED".into())
+                        })?;
+                    let (instrument, price) = samples.remove(index);
+                    serde_json::to_vec(&serde_json::json!({
+                        "code":"0","msg":"","data":[{
+                            "instId":instrument,"idxPx":price,
                             "ts":jiff::Timestamp::now().as_millisecond().to_string()
                         }]
                     }))?

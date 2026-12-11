@@ -5,7 +5,7 @@ use crate::{
     execution_runtime::ExecutionRuntime,
 };
 use jiff::{Span, Timestamp, tz::TimeZone};
-use okx_api::{AccountBill, FillHistory};
+use okx_api::{AccountBill, FillHistory, MarketDataApi, PublicIndexTicker};
 use okx_market_runtime::PrivateWsHandle;
 use okx_trade_execution::{
     AccountNavSnapshot, Fill, IngestPage, SourceCursor, StoreError, StoreResult,
@@ -14,6 +14,7 @@ use okx_trade_execution::{
 use rust_decimal::Decimal;
 use sha2::Digest;
 use std::{
+    collections::BTreeSet,
     str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
@@ -530,6 +531,97 @@ pub(crate) async fn capture_account_sources_traced(
         },
     })
 }
+// The account balance cannot value a fee in a currency that was entirely
+// spent. Obtain an independent, current native USD index, not an old balance
+// or an assumed peg. Only negative fees from the authenticated SPOT history
+// request this additional evidence. The existing SQL normalizer remains the
+// authority for deciding if a new economic event has sufficient evidence.
+fn verified_usd_index(
+    instrument: &str,
+    row: &PublicIndexTicker,
+    received_at: i64,
+) -> Option<(Decimal, i64)> {
+    let source_at = ts(&row.ts).ok()?;
+    let rate = d(&row.index_price).ok()?;
+    if row.instrument_id != instrument
+        || rate <= Decimal::ZERO
+        || !crate::config::evidence_fresh(
+            source_at,
+            received_at,
+            crate::config::QUOTE_MAX_AGE_MS as i64,
+        )
+    {
+        return None;
+    }
+    Some((rate, source_at))
+}
+
+async fn capture_spot_fee_usd(
+    execution: &ExecutionRuntime,
+    until: Instant,
+    original: UsdConversionEvidence,
+    currencies: BTreeSet<String>,
+) -> AgentResult<UsdConversionEvidence> {
+    if original.source_digest.is_empty() || original.observed_at <= 0 {
+        return Ok(original);
+    }
+    let mut fx = original.clone();
+    let mut earliest_index_at = i64::MAX;
+    let market = MarketDataApi::new(execution.clock.public_client());
+    for currency in currencies {
+        if fx.usd_per_currency.contains_key(&currency)
+            || currency.is_empty()
+            || !currency.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        {
+            continue;
+        }
+        let instrument = format!("{currency}-USD");
+        // No retry, waiting for rate budget, or new deadline. If no valid
+        // source exists, leave the currency absent: SQL refuses any new loss
+        // requiring it, while an already normalized replay stays idempotent.
+        let Ok(Ok(row)) =
+            tokio::time::timeout_at(until.into(), market.index_ticker(&instrument)).await
+        else {
+            continue;
+        };
+        let received_at = Timestamp::now().as_millisecond();
+        let Some((rate, source_at)) = verified_usd_index(&instrument, &row, received_at) else {
+            continue;
+        };
+        // Bind the new observation to the original snapshot digest and time.
+        // Its timestamp is not substituted for the old balance timestamp.
+        fx.source_digest = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&(
+                "okx.spot-fee-usd-index/v1",
+                &fx.source_digest,
+                original.observed_at,
+                &row,
+                received_at,
+            ))?)
+        );
+        fx.usd_per_currency.insert(currency, rate);
+        earliest_index_at = earliest_index_at.min(source_at);
+    }
+    if earliest_index_at == i64::MAX {
+        return Ok(original);
+    }
+    let observed_at = Timestamp::now().as_millisecond();
+    if !crate::config::evidence_fresh(
+        original.observed_at,
+        observed_at,
+        crate::config::ACCOUNT_MAX_AGE_MS,
+    ) || !crate::config::evidence_fresh(
+        earliest_index_at,
+        observed_at,
+        crate::config::QUOTE_MAX_AGE_MS as i64,
+    ) {
+        return Ok(original);
+    }
+    fx.observed_at = observed_at;
+    Ok(fx)
+}
+
 async fn capture_fills(
     execution: &ExecutionRuntime,
     ws: &PrivateWsHandle,
@@ -629,6 +721,19 @@ async fn capture_fills(
             },
         });
     }
+    let currencies = if partition == "SPOT" {
+        parsed
+            .iter()
+            .filter(|row| row.fill.fee < Decimal::ZERO)
+            .map(|row| row.fill.currency.clone())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let fx = capture_spot_fee_usd(execution, until, fx, currencies).await?;
+    if ws.status().await.connection_generation != generation as u64 {
+        return Err(invalid("SOURCE_GENERATION_CHANGED"));
+    }
     execution
         .store
         .ingest_captured_fills(
@@ -704,10 +809,15 @@ async fn capture_bills(
         complete,
     )?;
     let mut parsed = Vec::with_capacity(rows.len());
+    let mut currencies = BTreeSet::new();
     for row in rows {
         let time = ts(&row.timestamp_ms)?;
         if time < t0 {
             continue;
+        }
+        let fee = source_optional_decimal(&row.fee)?;
+        if row.instrument_type == "SPOT" && fee.is_some_and(|value| value < Decimal::ZERO) {
+            currencies.insert(row.ccy.clone());
         }
         // Retain every original FUTURES bill, even when its economic
         // classification is not yet supported by the history replay.
@@ -734,11 +844,15 @@ async fn capture_bills(
             bill_sub_type: row.bill_sub_type,
             currency: row.ccy,
             time,
-            fee: source_optional_decimal(&row.fee)?,
+            fee,
             pnl: source_optional_decimal(&row.pnl)?,
             balance_change: source_optional_decimal(&row.balance_change)?,
             futures_source,
         });
+    }
+    let fx = capture_spot_fee_usd(execution, until, fx, currencies).await?;
+    if ws.status().await.connection_generation != generation as u64 {
+        return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
     execution
         .store
@@ -757,6 +871,29 @@ async fn capture_bills(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cash_fee_usd_index_requires_exact_current_positive_source() {
+        let mut row: PublicIndexTicker = serde_json::from_value(serde_json::json!({
+            "instId": "BTC-USD",
+            "idxPx": "1000",
+            "ts": "9000"
+        }))
+        .unwrap();
+        assert_eq!(
+            verified_usd_index("BTC-USD", &row, 10_000),
+            Some((Decimal::new(1000, 0), 9000))
+        );
+        assert_eq!(verified_usd_index("ETH-USD", &row, 10_000), None);
+        assert_eq!(verified_usd_index("BTC-USD", &row, 11_001), None);
+        assert_eq!(verified_usd_index("BTC-USD", &row, 8999), None);
+        row.index_price = "0".into();
+        assert_eq!(verified_usd_index("BTC-USD", &row, 10_000), None);
+        row.index_price = "-1".into();
+        assert_eq!(verified_usd_index("BTC-USD", &row, 10_000), None);
+        row.index_price = "not-a-price".into();
+        assert_eq!(verified_usd_index("BTC-USD", &row, 10_000), None);
+    }
 
     #[test]
     fn lifecycle_bill_product_and_margin_mode_cannot_be_inferred_from_subtype() {
