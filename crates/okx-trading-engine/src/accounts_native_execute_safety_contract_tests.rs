@@ -264,7 +264,10 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
             &fixture.feed,
             "fixture-executor-a",
             "/api/v5/trade/order",
-            vec![("instId", "BTC-USDT-SWAP"), ("clOrdId", &saved.client_order_id)],
+            vec![
+                ("instId", "BTC-USDT-SWAP"),
+                ("clOrdId", &saved.client_order_id),
+            ],
             json!([{
                 "instId":"BTC-USDT-SWAP","ordId":"native-maker-short",
                 "clOrdId":saved.client_order_id,"side":"sell","posSide":"short",
@@ -289,8 +292,14 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         )
         .await
         .expect("independent terminal zero-fill reconciliation");
-    assert_eq!(canceled["data"]["intent"]["state"], "CANCELLED", "{canceled}");
-    assert_eq!(canceled["data"]["central_release"]["state"], "verified", "{canceled}");
+    assert_eq!(
+        canceled["data"]["intent"]["state"], "CANCELLED",
+        "{canceled}"
+    );
+    assert_eq!(
+        canceled["data"]["central_release"]["state"], "verified",
+        "{canceled}"
+    );
     let released_at = jiff::Timestamp::now().as_millisecond();
     let released = fixture
         .owner
@@ -312,10 +321,8 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         .saturating_sub(jiff::Timestamp::now().as_millisecond())
         .max(0) as u64;
     if remaining_ms > 0 {
-        tokio::time::sleep_until(
-            tokio::time::Instant::now() + Duration::from_millis(remaining_ms),
-        )
-        .await;
+        tokio::time::sleep_until(tokio::time::Instant::now() + Duration::from_millis(remaining_ms))
+            .await;
     }
     snapshot(&fixture.feed, "100", "0");
     history(&fixture.feed, None);
@@ -365,7 +372,11 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     fixture.feed.arm_lost_next_create_ack();
     let replaced = fixture
         .trade
-        .trade(&fixture.config.alias, &replacement, Some(&fixture.authority))
+        .trade(
+            &fixture.config.alias,
+            &replacement,
+            Some(&fixture.authority),
+        )
         .await;
     fixture
         .market_boundary
@@ -421,7 +432,10 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         .await
         .unwrap();
     assert_eq!(replayed["intent_id"], new_id, "{replayed}");
-    assert_eq!(replayed["reason_code"], "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT");
+    assert_eq!(
+        replayed["reason_code"],
+        "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT"
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
     assert_eq!(
         fixture
