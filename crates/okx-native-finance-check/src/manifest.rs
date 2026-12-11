@@ -295,6 +295,10 @@ const REDUCE_STOP: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readback_and_sends_once",
 };
+const SHORT_REDUCE_STOP: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback",
+};
 const MULTI_CLOSE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal",
@@ -654,7 +658,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB06.reduced_stop_needs_independent_readback",
-        witnesses: &[REDUCE_STOP],
+        witnesses: &[REDUCE_STOP, SHORT_REDUCE_STOP],
         missing: None,
     },
     Contract {
