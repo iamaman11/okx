@@ -348,7 +348,14 @@ async fn partial_reduce(direction: LifecycleSide) {
         direction,
     );
     capture(&fixture).await;
-    order_for_side(&fixture.feed, INSTRUMENT, OPEN_ORDER, direction.entry(), opened_at, direction);
+    order_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        OPEN_ORDER,
+        direction.entry(),
+        opened_at,
+        direction,
+    );
     live_stop_for_side(&fixture.feed, &stop_client, "0.1", "live", direction);
     status_finance_for_side(&fixture.feed, "99.9995", "0.1", direction);
     let opened = status(&fixture, &entry).await;

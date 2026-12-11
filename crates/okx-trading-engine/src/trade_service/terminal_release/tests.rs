@@ -2,8 +2,8 @@
 use super::*;
 use crate::accounts::native_trade_contracts::{
     filled_fixture::{
-        INSTRUMENT, OPEN_ORDER, capture, keep_captured_readiness_current, opened_market,
-        stop_captured_readiness,
+        INSTRUMENT, OPEN_ORDER, keep_captured_readiness_current, opened_market,
+        refresh_flat_entry_evidence, stop_captured_readiness,
     },
     fixture::{envelope, execute, fixture, record_fee, record_leverage},
 };
@@ -114,11 +114,6 @@ async fn stale_bill_coverage_blocks_settlement_after_inspect() {
 async fn stale_terminal_coverage_blocks_release(stale_bills: bool) {
     let mut f = fixture().await;
     let (market_stop, market_task, _socket, _public) = opened_market(&mut f).await;
-    // Campaign readiness and the signed account NAV have independent clocks.
-    // Re-capture the original sources before queuing the first Execute's
-    // recorded observations; the terminal frontiers are made stale only
-    // after that Execute, as before.
-    capture(&f).await;
     // Setup under contended Windows CI must not age out the independently
     // captured campaign opening before the test's FIRST order. Keep the
     // existing production refresh running only until that order is admitted;
@@ -145,30 +140,12 @@ async fn stale_terminal_coverage_blocks_release(stale_bills: bool) {
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     f.feed.arm_lost_next_create_ack();
-    // Establish a verified fresh opening immediately before the first order;
-    // starting the maintenance task alone is not an acknowledgement. The
-    // independent source frontier may briefly lag its moving cutoff.
-    let ready_until = Instant::now() + Duration::from_secs(8);
-    loop {
-        match f
-            .trade
-            .install_captured_empty_campaign_opening(&f.authority, ready_until)
-            .await
-        {
-            Ok(()) => break,
-            Err(reason)
-                if matches!(
-                    reason.as_str(),
-                    "ENTRY_BASELINE_CAPTURE_PENDING"
-                        | "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE"
-                        | "COMPLETE_ACCOUNT_CENSUS_UNPROVEN"
-                ) && Instant::now() < ready_until =>
-            {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(reason) => panic!("fresh captured campaign opening unavailable: {reason}"),
-        }
-    }
+    // Reuse the same signed capture, campaign opening and parsed market
+    // reference/quote refresh as the other first-entry acceptance fixtures.
+    // This must happen immediately before Execute, not before a readiness
+    // loop that can age the market. No stale terminal source is refreshed:
+    // the two deliberate stale frontiers are constructed only after Create.
+    refresh_flat_entry_evidence(&f).await;
     let mut request = execute();
     if let okx_ipc_contracts::trading::TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         *expires_in_ms = 10_000;
