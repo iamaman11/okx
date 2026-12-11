@@ -703,8 +703,9 @@ mod tests {
             let output = format!("{heading}production captured-source opening failed: {unknown}\n");
             assert!(opening_failure_reason(&output, test).is_none());
         }
-        let incomplete =
-            format!("{heading}production captured-source opening failed: COHORT_FINANCIAL_SOURCE_INCOMPLETE\n");
+        let incomplete = format!(
+            "{heading}production captured-source opening failed: COHORT_FINANCIAL_SOURCE_INCOMPLETE\n"
+        );
         assert_eq!(
             opening_failure_reason(&incomplete, test),
             Some("COHORT_FINANCIAL_SOURCE_INCOMPLETE")

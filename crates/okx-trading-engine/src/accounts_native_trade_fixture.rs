@@ -431,14 +431,30 @@ pub(crate) async fn fixture() -> NativeFixture {
 /// Connect the entire desired roster before strict policy application. This
 /// exercises the same source/bootstrap path for every account, not SQL seeds.
 pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
-    fixture_for_product(labels, false).await
+    fixture_for_product(labels, false, None).await
 }
 
 pub(super) async fn cash_fixture() -> NativeFixture {
-    fixture_for_product(&["a"], true).await
+    fixture_for_product(&["a"], true, None).await
 }
 
-async fn fixture_for_product(labels: &[&str], cash: bool) -> NativeFixture {
+pub(crate) async fn cash_fixture_with_external_algo() -> NativeFixture {
+    fixture_for_product(
+        &["a"],
+        true,
+        Some(json!({
+            "instType":"SPOT","instId":"BTC-USDT","algoId":"foreign-cash-stop",
+            "algoClOrdId":"external001","ordType":"conditional","state":"live"
+        })),
+    )
+    .await
+}
+
+async fn fixture_for_product(
+    labels: &[&str],
+    cash: bool,
+    external_cash_algo: Option<Value>,
+) -> NativeFixture {
     assert_eq!(labels.first(), Some(&"a"));
     assert_eq!(
         labels
@@ -526,7 +542,13 @@ async fn fixture_for_product(labels: &[&str], cash: bool) -> NativeFixture {
                 ("ordType".into(), kind.into()),
                 ("limit".into(), "100".into()),
             ],
-            raw_response: envelope(json!([])),
+            raw_response: envelope(if kind == "conditional" {
+                external_cash_algo
+                    .clone()
+                    .map_or_else(|| json!([]), |row| json!([row]))
+            } else {
+                json!([])
+            }),
         })
         .collect();
         feed.expect_cash_account_algo_inventory(inventory);

@@ -2409,7 +2409,11 @@ pub(crate) mod recorded_support {
                 "TRANSCRIPT_STATIC_ALGO_ACCOUNT"
             );
             let scope_count = if account_wide { 8 } else { 16 };
-            assert_eq!(pages.len(), scope_count, "TRANSCRIPT_STATIC_ALGO_SCOPE_COUNT");
+            assert_eq!(
+                pages.len(),
+                scope_count,
+                "TRANSCRIPT_STATIC_ALGO_SCOPE_COUNT"
+            );
             let mut seen = std::collections::BTreeSet::new();
             let mut scopes = Vec::with_capacity(scope_count);
             for page in pages {
@@ -2444,7 +2448,10 @@ pub(crate) mod recorded_support {
                     .expect("TRANSCRIPT_STATIC_ALGO_RAW_SOURCE");
                 assert_eq!(source["code"], "0", "TRANSCRIPT_STATIC_ALGO_SOURCE_CODE");
                 if account_wide {
-                    assert!(source["data"].is_array(), "TRANSCRIPT_STATIC_ALGO_SOURCE_ROWS");
+                    assert!(
+                        source["data"].is_array(),
+                        "TRANSCRIPT_STATIC_ALGO_SOURCE_ROWS"
+                    );
                 } else {
                     assert_eq!(
                         source["data"].as_array().map(Vec::len),

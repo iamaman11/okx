@@ -810,6 +810,20 @@ fn verify_cash_pending_stop(
 mod cash_inventory_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cash_opening_rejects_external_algo_before_first_local_intent() {
+        let fixture =
+            crate::accounts::native_trade_contracts::fixture::cash_fixture_with_external_algo()
+                .await;
+        let result = fixture.trade.census(&fixture.authority).await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("UNATTRIBUTED_CONDITIONAL_ORDER")
+        );
+        assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+        fixture.finish().await;
+    }
+
     #[test]
     fn protected_cash_inventory_requires_exact_live_identity() {
         let sample = okx_api::PendingProtectiveAlgoSample {
