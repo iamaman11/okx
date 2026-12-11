@@ -61,19 +61,7 @@ async fn risk_book_contract_native_capture_and_public_execute_require_original_o
     fixture.finish().await;
 }
 
-#[tokio::test]
-async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
-    let fixture = cash_fixture().await;
-    fixture
-        .owner
-        .plan_definition(
-            Instant::now() + Duration::from_secs(3),
-            fixture.config.account_key.wire(),
-            "manual".into(),
-            true,
-        )
-        .await
-        .unwrap();
+fn record_cash_quote(feed: &RecordedAccountHttp) {
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     for (path, query, row) in [
         (
@@ -95,7 +83,7 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
             }),
         ),
     ] {
-        fixture.feed.expect_get(RecordedGet {
+        feed.expect_get(RecordedGet {
             access_key: "public".into(),
             path: path.into(),
             required_query: query
@@ -105,7 +93,7 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
             raw_response: envelope(json!([row])),
         });
     }
-    fixture.feed.expect_get(RecordedGet {
+    feed.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/account/trade-fee".into(),
         required_query: vec![
@@ -117,6 +105,22 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
             "feeGroup":[{"groupId":"4","maker":"-0.001","taker":"-0.001"}]
         }])),
     });
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
+    let fixture = cash_fixture().await;
+    fixture
+        .owner
+        .plan_definition(
+            Instant::now() + Duration::from_secs(3),
+            fixture.config.account_key.wire(),
+            "manual".into(),
+            true,
+        )
+        .await
+        .unwrap();
+    record_cash_quote(&fixture.feed);
     let request: TradeRequest = serde_json::from_value(json!({
         "action":"preview","operation":"open","strategy_instance":"manual",
         "instrument":"BTC-USDT","side":"long","sizing":{"entry_budget_usd":"10"},
@@ -144,9 +148,7 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
     fixture.finish().await;
 }
 
-#[tokio::test]
-async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_post() {
-    let fixture = cash_fixture().await;
+async fn open_cash_campaign(fixture: &NativeFixture) {
     // The cash account must establish its own original campaign opening,
     // not borrow readiness from a derivative account or a seeded SQL fact.
     let (shutdown, stopped) = watch::channel(false);
@@ -175,6 +177,12 @@ async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_pos
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_post() {
+    let fixture = cash_fixture().await;
+    open_cash_campaign(&fixture).await;
 
     let key = "native_cash_acceptance_fence_001";
     let request: TradeRequest = serde_json::from_value(json!({
@@ -209,6 +217,110 @@ async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_pos
         .unwrap();
     assert!(retained.is_none());
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
+    // All clients are finite recorded transports, not actual OKX credentials.
+    // The per-instance test-only switch leaves every financial check intact.
+    let mut fixture = cash_fixture().await;
+    Arc::get_mut(&mut fixture.trade)
+        .expect("unique recorded trade service")
+        .enable_recorded_cash_buy();
+    open_cash_campaign(&fixture).await;
+    fixture.feed.expect_current_public_clock();
+    for _ in 0..3 {
+        record_cash_quote(&fixture.feed);
+    }
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_cash_recorded_buy_001",
+        "operation":"open","strategy_instance":"manual","instrument":"BTC-USDT",
+        "side":"long","sizing":{"entry_budget_usd":"10"},
+        "order":{"type":"limit","limit_price":"1000","max_slippage_bps":0},
+        "protection":{"stop_price":"900"},"expires_in_ms":10000
+    }))
+    .unwrap();
+    assert!(request.valid());
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({
+            "instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"limit",
+            "sz":"0.0099","px":"1000","tradeQuoteCcy":"USDT","pxAmendType":"0",
+            "clOrdId":"__REQUEST_CL_ORD_ID__"
+        }),
+        raw_response: envelope(json!([{
+            "ordId":"native-cash-buy-001","clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"
+        }])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    let first = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+        .await
+        .expect("recorded cash Execute must reach original send");
+    fixture
+        .expect_trade_reason(&first, "EXCHANGE_POST_OUTCOME_UNKNOWN")
+        .await;
+    assert!(fixture.feed.lost_create_ack_was_consumed());
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    let reference = first["intent_id"].as_str().unwrap().to_owned();
+    let saved = fixture
+        ._account
+        .execution
+        .store
+        .lookup_product_intent(
+            Instant::now() + Duration::from_secs(3),
+            crate::execution_store::IntentLookup::new(
+                okx_trade_execution::TradeIntentLookup::IntentId(reference.clone()),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved else {
+        panic!("original SQL owner must retain the cash purchase");
+    };
+    assert_eq!(saved.state, okx_trade_execution::IntentState::Unknown);
+    assert_eq!(saved.intent_id, reference);
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    for _ in 0..2 {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![("instId".into(), "BTC-USDT".into())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","ordId":"native-cash-buy-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
+                "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+                "accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at
+            }])),
+        });
+    }
+    let replay = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+        .await
+        .unwrap();
+    assert_eq!(replay["data"]["intent"]["intent_id"], reference);
+    let status = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: reference.clone(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status["data"]["intent"]["intent_id"], reference);
+    assert_eq!(status["data"]["send_state"], "VENUE_ORDER_VERIFIED");
+    assert_eq!(status["data"]["financial_complete"], false);
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     fixture.finish().await;
 }
 
