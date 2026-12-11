@@ -914,7 +914,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 raw_response: envelope(json!(bills)),
             });
         };
-        for _ in 0..2 {
+        // A stop settlement receipt is written after the first financial
+        // capture. RELEASE must consume an independent later source
+        // frontier, not the snapshot that preceded that receipt.
+        for turn in 0..3 {
             record_trigger();
             let terminal = fixture
                 .trade
@@ -928,13 +931,48 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 .await
                 .unwrap();
             assert_eq!(terminal["data"]["local_owned_base"], "0", "{terminal}");
-            assert_eq!(terminal["data"]["financial_complete"], true, "{terminal}");
+            if turn == 0 {
+                assert_eq!(
+                    terminal["data"]["financial_complete"], false,
+                    "{terminal}"
+                );
+                assert_eq!(
+                    terminal["data"]["central_release"]["reason_code"],
+                    "SPOT_STOP_TERMINAL_CENSUS_PRECEDES_RECEIPT",
+                    "{terminal}"
+                );
+                let receipt = fixture
+                    ._account
+                    .execution
+                    .store
+                    .central_receipt(
+                        Instant::now() + Duration::from_secs(3),
+                        reference.clone(),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let retained = fixture
+                    .owner
+                    .stopped_inspect_reservation(
+                        fixture.campaign.clone(),
+                        receipt.reservation_key,
+                        receipt.plan_hash,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(retained.state, "OPEN");
+            } else {
+                assert_eq!(terminal["data"]["financial_complete"], true, "{terminal}");
+                assert_eq!(
+                    terminal["data"]["central_release"]["proof"],
+                    "SPOT_FULL_CLOSE_TERMINAL"
+                );
+            }
             assert_eq!(
-                terminal["data"]["central_release"]["proof"],
-                "SPOT_FULL_CLOSE_TERMINAL"
-            );
-            assert_eq!(
-                terminal["data"]["protection"]["state"], "triggered_sale_settled"
+                terminal["data"]["protection"]["state"],
+                "triggered_sale_settled"
             );
             assert_eq!(
                 terminal["data"]["protection"]["settlement"]["base_debit"],

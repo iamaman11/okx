@@ -850,6 +850,21 @@ impl AccountStore {
             return Err(denied());
         }
         for claim in &claims {
+            // Distinguish a valid stop receipt awaiting a later census from
+            // missing or inconsistent ownership. Do not waive the strict
+            // post-commit source frontier used by the release verifier.
+            if let Some(terminal) = Self::operation_sql(
+                tx,
+                Some(scope),
+                &format!("cash-stop-terminal:{}", claim.client_order_id),
+            )? && terminal.kind == "CASH_SPOT_STOP_TERMINAL"
+                && terminal.request_hash == claim.original_plan_hash
+                && read_floor <= terminal.committed_at
+            {
+                return Err(StoreError::Invalid(
+                    "SPOT_STOP_TERMINAL_CENSUS_PRECEDES_RECEIPT",
+                ));
+            }
             let (debit, digest) =
                 Self::cash_stop_attempt_release_sql(tx, scope, claim, read_floor)?
                     .ok_or_else(denied)?;

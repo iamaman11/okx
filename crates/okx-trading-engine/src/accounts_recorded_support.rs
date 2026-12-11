@@ -132,8 +132,14 @@ fn recorded_cash_child_page_matches(
         && page.access_key == access_key
         && page.path == "/api/v5/trade/order"
         && page.required_query.len() == 2
-        && page.required_query.iter().any(|(k, v)| k == "instId" && v == instrument)
-        && page.required_query.iter().any(|(k, v)| k == "ordId" && v == order_id)
+        && page
+            .required_query
+            .iter()
+            .any(|(k, v)| k == "instId" && v == instrument)
+        && page
+            .required_query
+            .iter()
+            .any(|(k, v)| k == "ordId" && v == order_id)
         && !order_id.is_empty()
         && order_id.bytes().all(|b| b.is_ascii_digit())
         && serde_json::from_slice::<serde_json::Value>(&page.raw_response).is_ok_and(|v| {
@@ -148,7 +154,9 @@ fn recorded_cash_child_page_matches(
                         && rows[0]["algoId"].as_str().is_some_and(|id| {
                             !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
                         })
-                        && rows[0]["clOrdId"].as_str().is_some_and(|id| !id.contains("__"))
+                        && rows[0]["clOrdId"]
+                            .as_str()
+                            .is_some_and(|id| !id.contains("__"))
                 })
         })
 }
@@ -1489,7 +1497,11 @@ impl RecordedAccountHttp {
                 .count(),
             1
         );
-        assert!(parent["ordIdList"].as_array().is_some_and(|ids| !ids.is_empty()));
+        assert!(
+            parent["ordIdList"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        );
         self.retire_cash_algo_inventory(algo_id, client_id);
     }
 
@@ -3628,9 +3640,8 @@ impl HttpTransport for RecordedAccountHttp {
                         })
                         .flatten();
                     let Some(index) = index else {
-                        let reason = format!(
-                            "TRANSCRIPT_CHILD_SOURCE_UNEXPECTED_OR_EXHAUSTED:{key}:{path}"
-                        );
+                        let reason =
+                            format!("TRANSCRIPT_CHILD_SOURCE_UNEXPECTED_OR_EXHAUSTED:{key}:{path}");
                         self.denied_routes.lock().unwrap().push(reason.clone());
                         return Err(OkxError::Response(reason));
                     };
