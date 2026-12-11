@@ -359,6 +359,10 @@ const LIFECYCLE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
 };
+const SWAP_FUNDING_PROJECTION: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_store::tests::funding_projection_contracts::risk_book_contract_unified_funding_projection_coverage_and_event_time",
+};
 const SHORT_LIFECYCLE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
@@ -667,6 +671,11 @@ pub const CONTRACTS: &[Contract] = &[
             TERMINAL_CONFIG_FRONTIER,
             STOP_POSITION_RECOVERY,
         ],
+        missing: None,
+    },
+    Contract {
+        id: "RB06.swap_funding_attribution_event_time_scope_and_reopen",
+        witnesses: &[SWAP_FUNDING_PROJECTION],
         missing: None,
     },
     Contract {
