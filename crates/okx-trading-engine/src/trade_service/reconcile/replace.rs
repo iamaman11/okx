@@ -91,6 +91,11 @@ impl TradeService {
             }
         };
         verify_empty_canceled_order_for_replace(&after, &old_order)?;
+        verify_real_short_order_terms(
+            r.configuration.account_key.environment,
+            &after,
+            &old_order,
+        )?;
         let remaining = expires_in_ms.saturating_sub(begun.elapsed().as_millis() as u64);
         if remaining == 0 {
             return Err("COMMAND_EXPIRED".into());

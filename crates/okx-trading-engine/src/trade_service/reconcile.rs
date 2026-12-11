@@ -418,6 +418,33 @@ pub(super) fn verified_order_readback(
     Ok(filled)
 }
 
+/// The current real derivative sell admission proves a fixed maker price
+/// only for an opening Short. Keep this evidence distinct from the ordinary
+/// identity/quantity check used by protective reductions: a changed order
+/// must not establish normal completion or permit a replacement, but actual
+/// captured fills and risk-reducing remediation must not be discarded.
+fn verify_real_short_order_terms(
+    environment: okx_ipc_contracts::accounts::Environment,
+    intent: &StoredIntent,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(), String> {
+    if environment != okx_ipc_contracts::accounts::Environment::Real
+        || !intent.risk_increase
+        || intent.plan.side != "sell"
+    {
+        return Ok(());
+    }
+    if intent.plan.position_side != "short"
+        || order.order_type != "post_only"
+        || order.trade_mode != "cross"
+        || !matches!(order.position_side.as_str(), "short" | "net")
+        || dec(&order.price).ok() != Some(intent.plan.limit_price)
+    {
+        return Err("SHORT_ENTRY_ORDER_TERMS_MISMATCH".into());
+    }
+    Ok(())
+}
+
 /// Replace is a NEW entry, not a retry of the canceled entry. Even after
 /// a successful cancel ACK, an unavailable venue readback or ANY executed
 /// quantity must never be treated as an empty old order.

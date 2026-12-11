@@ -468,6 +468,7 @@ impl TradeService {
                 _ => return Err("EXCHANGE_ORDER_STATE_UNKNOWN".into()),
             };
             let filled = verified_order_readback(&i, o)?;
+            verify_real_short_order_terms(r.configuration.account_key.environment, &i, o)?;
             let id = i.intent_id.clone();
             let order_id = o.order_id.clone();
             if !i.state.terminal() {

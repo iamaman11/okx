@@ -160,6 +160,78 @@ async fn filled_close(
     // do not publish prices. Close receives its own explicit external event.
     *fixture.market_boundary.market.lock().unwrap() = None;
 
+    if direction == LifecycleSide::Short {
+        let before = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::Reference(entry.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.state, okx_trade_execution::IntentState::Unknown);
+        let budget = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        let correct = json!({
+            "instId":INSTRUMENT,"ordId":OPEN_ORDER,"clOrdId":before.client_order_id,
+            "side":"sell","posSide":"short","tdMode":"cross","ordType":"post_only",
+            "px":"1000","sz":"0.1","accFillSz":"0","state":"canceled",
+            "uTime":jiff::Timestamp::now().as_millisecond().to_string()
+        });
+        // An independent readback with the right IDs but changed terms
+        // cannot turn the UNKNOWN Create into terminal or releasable risk.
+        for (field, value) in [
+            ("ordType", "limit"),
+            ("px", "1000.1"),
+            ("posSide", "long"),
+            ("tdMode", "isolated"),
+        ] {
+            let mut changed = correct.clone();
+            changed[field] = json!(value);
+            get(
+                &fixture.feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order",
+                vec![("instId", INSTRUMENT), ("clOrdId", &before.client_order_id)],
+                json!([changed]),
+            );
+            assert_eq!(
+                fixture
+                    .trade
+                    .observe_intent_order(&account, before.clone())
+                    .await
+                    .unwrap_err(),
+                "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
+            );
+        }
+        let unchanged = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::Reference(entry.clone()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged.state, before.state);
+        assert_eq!(unchanged.revision, before.revision);
+        assert_eq!(
+            fixture
+                .owner
+                .campaign_summary(fixture.campaign.clone())
+                .await
+                .unwrap(),
+            budget
+        );
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    }
+
     // Independent cashflow: 0.1 contracts * 0.01 BTC * 1000 = 1 USDT
     // notional; 0.0005 fee. Margin is not an equity debit.
     let opened_at = jiff::Timestamp::now().as_millisecond();
