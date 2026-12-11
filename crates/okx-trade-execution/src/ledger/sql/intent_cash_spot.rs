@@ -210,15 +210,20 @@ fn verify_cash_reserve_sources(
             s.fee_exchange_at_ms,
         ]
     };
-    let valid = |s: &CashSpotPlanSources| {
+    let valid = |s: &CashSpotPlanSources, checked_at: i64| {
         s.observed_at_ms > 0
-            && s.observed_at_ms <= now
+            && s.observed_at_ms <= checked_at
             && times(s).into_iter().enumerate().all(|(i, at)| {
                 let max_age = if matches!(i, 1 | 2) { 2_000 } else { 5_000 };
-                at > 0 && at <= s.observed_at_ms && now - at <= max_age
+                at > 0 && at <= s.observed_at_ms && checked_at - at <= max_age
             })
     };
-    if !valid(plan) || !valid(current) {
+    // PREPARE checks the original observation at the owner clock. Later
+    // transitions retain that immutable evidence and must independently
+    // validate NEW evidence at the current owner clock, not relabel an
+    // old quote as current. Passing the same observation for both inputs
+    // (as at PREPARE) still requires freshness at now.
+    if !valid(plan, plan.observed_at_ms) || !valid(current, now) {
         return Err(StoreError::Invalid("SPOT_RESERVE_PLAN_SOURCE_STALE"));
     }
     if current.observed_at_ms < plan.observed_at_ms
@@ -1662,5 +1667,54 @@ impl AccountStore {
         let plan = Self::cash_spot_plan_sql(db, scope, &header)?
             .ok_or(StoreError::Invalid("SPOT_PREPARED_PRODUCT_CONFLICT"))?;
         Ok(Some(header.with_plan(plan)))
+    }
+}
+
+#[cfg(test)]
+mod cash_source_freshness_tests {
+    use super::*;
+
+    fn sources(at: i64) -> CashSpotPlanSources {
+        CashSpotPlanSources {
+            reference_generation: "reference".into(),
+            fee_generation: "fee".into(),
+            reference_received_at_ms: at,
+            quote_received_at_ms: at,
+            quote_exchange_at_ms: at,
+            funds_received_at_ms: at,
+            fee_received_at_ms: at,
+            fee_exchange_at_ms: at,
+            observed_at_ms: at,
+        }
+    }
+
+    #[test]
+    fn immutable_plan_and_current_observation_have_distinct_freshness_boundaries() {
+        let plan = sources(1_000);
+        let current = sources(7_000);
+        assert!(verify_cash_reserve_sources(&plan, &current, 7_000).is_ok());
+        // No reuse of an old observation in place of a new source.
+        assert!(verify_cash_reserve_sources(&plan, &plan, 7_000).is_err());
+        let mut stale = current.clone();
+        stale.quote_exchange_at_ms = 4_999;
+        assert!(verify_cash_reserve_sources(&plan, &stale, 7_000).is_err());
+        stale = current.clone();
+        stale.funds_received_at_ms = 1_999;
+        assert!(verify_cash_reserve_sources(&plan, &stale, 7_000).is_err());
+        let mut invalid_plan = plan.clone();
+        invalid_plan.observed_at_ms = 3_001;
+        assert!(verify_cash_reserve_sources(&invalid_plan, &current, 7_000).is_err());
+        let mut future = current.clone();
+        future.observed_at_ms = 7_001;
+        assert!(verify_cash_reserve_sources(&plan, &future, 7_000).is_err());
+        let mut changed = current.clone();
+        changed.fee_generation = "other-fee".into();
+        assert!(verify_cash_reserve_sources(&plan, &changed, 7_000).is_err());
+        let mut regressed = sources(2_000);
+        regressed.quote_exchange_at_ms = 999;
+        assert!(matches!(
+            verify_cash_reserve_sources(&plan, &regressed, 2_000),
+            Err(StoreError::Invalid("SPOT_RESERVE_SOURCE_TIME_REGRESSION"))
+        ));
     }
 }

@@ -270,8 +270,11 @@ impl AccountStore {
                     IntentState::Reserved => held,
                     _ => false,
                 };
-                if !(if proven_not_reserved { denied } else { admissible })
-                    || intent.exchange_order_id.is_some()
+                if !(if proven_not_reserved {
+                    denied
+                } else {
+                    admissible
+                }) || intent.exchange_order_id.is_some()
                 {
                     return Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"));
                 }

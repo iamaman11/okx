@@ -383,8 +383,22 @@ impl TradeService {
         {
             return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
         }
-        let current =
-            observed.buy_input(plan.effective_entry_cap_usd, plan.purchase.limit_price())?;
+        // A fresh quote is also a fresh executable-price check. Preserve
+        // the immutable price, user slippage and size; never amend an intent
+        // to fit changed market conditions.
+        let limit = plan.purchase.limit_price();
+        let executable = quantize_executable_price(
+            dec(&observed.best_ask)?,
+            Some(limit),
+            plan.max_slippage_bps,
+            observed.tick,
+            true,
+            plan.purchase.order_type().as_str(),
+        )?;
+        if executable != limit {
+            return Err("SPOT_RESERVE_INSTRUMENT_RULES_CHANGED".into());
+        }
+        let current = observed.buy_input(plan.effective_entry_cap_usd, limit)?;
         SourceAges::check(&observed.sources, now())?;
         Ok((current, observed.sources))
     }
