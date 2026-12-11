@@ -402,7 +402,10 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     // A filled buy owns net base only. Its independent stop is sized
     // conservatively for a possible base fee and the venue lot increment.
     let stop_client = okx_trade_execution::finance::cash_spot_stop_client_id(
-        (fixture.owner.installation_id(), &fixture.config.account_key.wire()),
+        (
+            fixture.owner.installation_id(),
+            &fixture.config.account_key.wire(),
+        ),
         &saved.intent_id,
         &saved.plan_hash,
         1,
@@ -453,11 +456,145 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     // Gross 0.0099 BTC minus the independently billed 0.0000099 BTC.
     assert_eq!(data["local_owned_base"], "0.0098901", "{settled}");
     assert_eq!(data["financial_complete"], false, "{settled}");
-    assert_eq!(data["protection"]["state"], "live_order_verified", "{settled}");
-    assert_eq!(data["protection"]["receipt"]["algo_id"], "123456789", "{settled}");
-    assert_eq!(data["protection"]["upper_base_debit"], "0.0098098", "{settled}");
-    assert_eq!(data["protection"]["modeled_owned_remainder"], "0.0000803", "{settled}");
+    assert_eq!(
+        data["protection"]["state"], "live_order_verified",
+        "{settled}"
+    );
+    assert_eq!(
+        data["protection"]["receipt"]["algo_id"], "123456789",
+        "{settled}"
+    );
+    assert_eq!(
+        data["protection"]["upper_base_debit"], "0.0098098",
+        "{settled}"
+    );
+    assert_eq!(
+        data["protection"]["modeled_owned_remainder"], "0.0000803",
+        "{settled}"
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+
+    // The independently observed live stop now appears in account inventory.
+    let live_stop = json!({
+        "instType":"SPOT","instId":"BTC-USDT","algoId":"123456789",
+        "algoClOrdId":stop_client,"state":"live","sz":"0.0098","side":"sell",
+        "posSide":"net","tdMode":"cash","ordType":"conditional",
+        "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+    });
+    fixture.feed.publish_external_cash_algo(live_stop.clone());
+    let record_stop = |row: Value| {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            required_query: vec![("algoClOrdId".into(), stop_client.clone())],
+            raw_response: envelope(json!([row])),
+        });
+    };
+    let record_filled_buy = || {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![("instId".into(), "BTC-USDT".into())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","ordId":"native-cash-buy-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
+                "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+                "accFillSz":"0.0099","avgPx":"1000","state":"filled",
+                "cTime":at,"uTime":filled_at
+            }])),
+        });
+    };
+    record_filled_buy();
+    record_stop(live_stop.clone());
+    filled_fixture::history(&fixture.feed, None);
+    let repeated = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: reference.clone(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeated["data"]["local_owned_base"], "0.0098901");
+    assert_eq!(
+        repeated["data"]["protection"]["state"],
+        "live_order_verified"
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+
+    // The signed cancel ACK is deliberately followed by a still-live
+    // readback. Close must not sell or repeat the cancellation on this proof.
+    let close = TradeRequest::Close {
+        idempotency_key: "native_cash_recorded_close_001".into(),
+        reference: reference.clone(),
+        expires_in_ms: 10000,
+    };
+    fixture.feed.expect_current_public_clock();
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/cancel-algos".into(),
+        expected_body: json!([{"instId":"BTC-USDT","algoId":"123456789"}]),
+        raw_response: envelope(json!([{"algoId":"123456789","sCode":"0"}])),
+    });
+    record_stop(live_stop.clone());
+    record_stop(live_stop.clone());
+    let blocked = fixture
+        .trade
+        .trade(&fixture.config.alias, &close, Some(&fixture.authority))
+        .await;
+    assert_eq!(
+        blocked.unwrap_err(),
+        "SPOT_STOP_CANCEL_READBACK_PENDING_NO_RESUBMIT"
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+
+    // A separate terminal venue event, not the cancel ACK, now clears
+    // inventory. The same Close key keeps its original expiry.
+    let canceled_at = jiff::Timestamp::now().as_millisecond().to_string();
+    let mut canceled_stop = live_stop;
+    canceled_stop["state"] = json!("canceled");
+    canceled_stop["actualSz"] = json!("0");
+    canceled_stop["uTime"] = json!(canceled_at);
+    fixture
+        .feed
+        .publish_cash_algo_terminal("123456789", &stop_client);
+    record_stop(canceled_stop);
+    filled_fixture::history(&fixture.feed, None);
+    for _ in 0..3 {
+        record_cash_quote(&fixture.feed, true);
+    }
+    fixture.feed.expect_current_public_clock();
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({
+            "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"ioc",
+            "sz":"0.0098","px":"999","tradeQuoteCcy":"USDT","pxAmendType":"0",
+            "clOrdId":"__REQUEST_CL_ORD_ID__"
+        }),
+        raw_response: envelope(json!([{
+            "ordId":"native-cash-sale-001","clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"
+        }])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    let sale = fixture
+        .trade
+        .trade(&fixture.config.alias, &close, Some(&fixture.authority))
+        .await
+        .expect("recorded Close must reach the shared sale sender");
+    fixture
+        .expect_trade_reason(&sale, "EXCHANGE_POST_OUTCOME_UNKNOWN")
+        .await;
+    assert!(fixture.feed.lost_create_ack_was_consumed());
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());

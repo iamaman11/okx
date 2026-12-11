@@ -1417,6 +1417,45 @@ impl RecordedAccountHttp {
             .push("event=EXTERNAL_CASH_ALGO_PUBLISHED".into());
     }
 
+    /// Publish an independent terminal venue event after the exact
+    /// cancellation was consumed. The ACK alone does not change inventory.
+    pub(crate) fn publish_cash_algo_terminal(&self, algo_id: &str, client_id: &str) {
+        let posts = self.outbound_posts.lock().unwrap();
+        assert_eq!(
+            posts.iter().filter(|(actor, path, body)| {
+                actor == "fixture-executor-a"
+                    && path == "/api/v5/trade/cancel-algos"
+                    && body == &serde_json::json!([{"instId":"BTC-USDT","algoId":algo_id}])
+            }).count(),
+            1
+        );
+        drop(posts);
+        let mut installed = self.static_algos.lock().unwrap();
+        let inventory = installed.as_mut().expect("cash inventory installed");
+        assert_eq!(inventory.account, "fixture-observer-a");
+        assert_eq!(inventory.scopes.len(), 8);
+        let scope = inventory
+            .scopes
+            .iter_mut()
+            .find(|scope| {
+                scope
+                    .query
+                    .iter()
+                    .any(|(key, value)| key == "ordType" && value == "conditional")
+            })
+            .expect("cash conditional scope");
+        let before: serde_json::Value = serde_json::from_slice(&scope.response).unwrap();
+        let rows = before["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["algoId"], algo_id);
+        assert_eq!(rows[0]["algoClOrdId"], client_id);
+        scope.response = recorded_envelope(serde_json::json!([]));
+        self.causal_algo_trace
+            .lock()
+            .unwrap()
+            .push("event=CASH_ALGO_TERMINAL_PUBLISHED".into());
+    }
+
     fn install_static_algo_inventory(
         &self,
         account: &str,
