@@ -7,17 +7,35 @@ use super::filled_fixture::*;
 
 #[tokio::test]
 async fn risk_book_contract_native_filled_close_settlement_release_and_cold_reopen() {
-    filled_close(false, false, Some(ClockFixture::FilledCloseReopen), LifecycleSide::Long).await;
+    filled_close(
+        false,
+        false,
+        Some(ClockFixture::FilledCloseReopen),
+        LifecycleSide::Long,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_stop_after_fill_blocks_open_but_closes_and_releases() {
-    filled_close(true, false, Some(ClockFixture::StoppedClose), LifecycleSide::Long).await;
+    filled_close(
+        true,
+        false,
+        Some(ClockFixture::StoppedClose),
+        LifecycleSide::Long,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation() {
-    filled_close(false, true, Some(ClockFixture::EmergencyClose), LifecycleSide::Long).await;
+    filled_close(
+        false,
+        true,
+        Some(ClockFixture::EmergencyClose),
+        LifecycleSide::Long,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -177,7 +195,14 @@ async fn filled_close(
         .unwrap()
         .unwrap();
     let stop_client = format!("s{}", &original.client_order_id[..31]);
-    order_for_side(&fixture.feed, INSTRUMENT, OPEN_ORDER, direction.entry(), opened_at, direction);
+    order_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        OPEN_ORDER,
+        direction.entry(),
+        opened_at,
+        direction,
+    );
     protection_for_side(&fixture.feed, INSTRUMENT, &stop_client, direction);
     // Named public Status: protection observation, then monetary capture.
     snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction);
@@ -195,7 +220,11 @@ async fn filled_close(
         .await
         .expect("Native filled Status and source-backed live protection");
     assert_eq!(filled["data"]["intent"]["state"], "FILLED", "{filled}");
-    assert_eq!(filled["data"]["protection"]["side"], direction.exit(), "{filled}");
+    assert_eq!(
+        filled["data"]["protection"]["side"],
+        direction.exit(),
+        "{filled}"
+    );
     assert_eq!(filled["data"]["protection"]["quantity"], "0.1", "{filled}");
     assert_eq!(
         filled["data"]["entry_fill_evidence"]["state"], "verified_native_fill_and_bill_fee_sources",
@@ -284,7 +313,14 @@ async fn filled_close(
     .await;
     fixture.feed.expect_current_public_clock();
     if emergency {
-        order_for_side(&fixture.feed, INSTRUMENT, OPEN_ORDER, direction.entry(), opened_at, direction);
+        order_for_side(
+            &fixture.feed,
+            INSTRUMENT,
+            OPEN_ORDER,
+            direction.entry(),
+            opened_at,
+            direction,
+        );
         get(
             &fixture.feed,
             "fixture-executor-a",
@@ -295,7 +331,14 @@ async fn filled_close(
                 "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]),
         );
         snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction); // original failed-stop Status
-        order_for_side(&fixture.feed, INSTRUMENT, OPEN_ORDER, direction.entry(), opened_at, direction); // independent emergency readback
+        order_for_side(
+            &fixture.feed,
+            INSTRUMENT,
+            OPEN_ORDER,
+            direction.entry(),
+            opened_at,
+            direction,
+        ); // independent emergency readback
     }
     snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction); // plan
     snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction); // final mode/position
@@ -368,7 +411,12 @@ async fn filled_close(
     history_for_side(
         &fixture.feed,
         INSTRUMENT,
-        Some((CLOSE_ORDER, "native-close-fill", direction.exit(), closed_at)),
+        Some((
+            CLOSE_ORDER,
+            "native-close-fill",
+            direction.exit(),
+            closed_at,
+        )),
         direction,
     );
     if emergency {
@@ -396,7 +444,14 @@ async fn filled_close(
     } else {
         capture(&fixture).await;
     }
-    order_for_side(&fixture.feed, INSTRUMENT, CLOSE_ORDER, direction.exit(), closed_at, direction);
+    order_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        CLOSE_ORDER,
+        direction.exit(),
+        closed_at,
+        direction,
+    );
     snapshot(&fixture.feed, "99.999", "0");
     snapshot(&fixture.feed, "99.999", "0");
     history(&fixture.feed, None);
@@ -422,7 +477,14 @@ async fn filled_close(
     // The original entry owns its protective stop. Its signed cancel ACK is
     // the only event switching all 16 inventory scopes to empty.
     cleanup_for_side(&fixture.feed, &stop_client, INSTRUMENT, direction);
-    order_for_side(&fixture.feed, INSTRUMENT, OPEN_ORDER, direction.entry(), opened_at, direction);
+    order_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        OPEN_ORDER,
+        direction.entry(),
+        opened_at,
+        direction,
+    );
     snapshot(&fixture.feed, "99.999", "0"); // initial status
     snapshot(&fixture.feed, "99.999", "0"); // cleanup before BEGIN
     snapshot(&fixture.feed, "99.999", "0"); // cleanup after signed ACK
@@ -547,7 +609,8 @@ async fn filled_close(
 
     // Extend this same verified public release, rather than constructing a
     // synthetic RELEASED reservation or repeating the full lifecycle elsewhere.
-    let correction_receipts = if !stop_after_fill && !emergency && direction == LifecycleSide::Long {
+    let correction_receipts = if !stop_after_fill && !emergency && direction == LifecycleSide::Long
+    {
         super::native_post_release_correction::verify_post_release_correction(
             &fixture, &account, &entry, opened_at,
         )
