@@ -193,17 +193,26 @@ impl TradeService {
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
                 // a potentially rate-admitted sequence of algo GETs.
-                // The selected positive cash close uses the entire account's
-                // algo inventory instead of the derivative-only inventory.
-                let cash_algos = if release_scope.is_some_and(|s| s.cash_base.is_some()) {
+                // The last signed account mode is a routing hint only.
+                // A fresh cash-mode snapshot below requires account-wide
+                // inventory even if that hint was missing or had changed.
+                let terminal_cash = release_scope.is_some_and(|s| s.cash_base.is_some());
+                let cash_hint = r
+                    .latest_snapshot
+                    .read()
+                    .await
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.account_level == "1");
+                let cash_algos = if terminal_cash || cash_hint {
                     let inventory = r
                         .observer
-                        .pending_account_algo_risk_until(deadline())
+                        .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
                         .await
                         .map_err(err)?;
-                    if !inventory.complete_within_bound
-                        || inventory.rows != 0
-                        || !inventory.samples.is_empty()
+                    if terminal_cash
+                        && (!inventory.complete_within_bound
+                            || inventory.rows != 0
+                            || !inventory.samples.is_empty())
                     {
                         return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
                     }
@@ -328,23 +337,27 @@ impl TradeService {
                     })
                     .collect::<Vec<_>>();
                 let mut cash_reads = Vec::new();
-                if cash_algos.is_some() && !cash_protections.is_empty() {
+                if terminal_cash && !cash_protections.is_empty() {
                     return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
                 }
-                // A prepared/reserved first cash purchase also needs the
-                // entire account's algo inventory. The absence of existing
-                // owned lots cannot prove the absence of an external SPOT algo.
-                let active_cash_algos = if native_census.cash_intents.is_empty()
-                    || cash_algos.is_some()
+                // Even before the first local cash intent, a cash account
+                // may have external SPOT algos. The fresh signed mode and
+                // retained SQL cash intents independently require full scope.
+                let active_cash_algos = if cash_algos.is_none()
+                    && (snapshot.account_level == "1" || !native_census.cash_intents.is_empty())
                 {
-                    None
+                    Some(
+                        r.observer
+                            .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
+                            .await
+                            .map_err(err)?,
+                    )
                 } else {
+                    None
+                };
+                let whole_account_algos = cash_algos.as_ref().or(active_cash_algos.as_ref());
+                if let Some(inventory) = whole_account_algos.filter(|_| !terminal_cash) {
                     let read_deadline = until.unwrap_or_else(deadline);
-                    let inventory = r
-                        .observer
-                        .pending_account_algo_risk_until(read_deadline)
-                        .await
-                        .map_err(err)?;
                     if !inventory.complete_within_bound || inventory.rows != inventory.samples.len()
                     {
                         return Err("COHORT_SPOT_ALGO_INVENTORY_INCOMPLETE".into());
@@ -392,11 +405,9 @@ impl TradeService {
                         return Err("COHORT_SPOT_EVIDENCE_CHANGED".into());
                     }
                     cash_reads.push(digest(&cash_balances)?);
-                    Some(inventory)
-                };
-                let algo_samples = active_cash_algos
-                    .as_ref()
-                    .map_or(algo_samples, |inventory| &inventory.samples);
+                }
+                let algo_samples =
+                    whole_account_algos.map_or(algo_samples, |inventory| &inventory.samples);
                 // Identifiers here are populated ONLY after the independently
                 // observed venue position, SQL lots, central reserve and
                 // verified protective algo have been matched.
@@ -619,8 +630,10 @@ impl TradeService {
                     &financial.1,
                 ))?;
                 let data = match (&cash_algos, &active_cash_algos) {
-                    (Some(inventory), None) => digest(&(&data, inventory))?,
-                    (None, Some(inventory)) => digest(&(&data, inventory, &cash_reads))?,
+                    (Some(inventory), None) if terminal_cash => digest(&(&data, inventory))?,
+                    (Some(inventory), None) | (None, Some(inventory)) => {
+                        digest(&(&data, inventory, &cash_reads))?
+                    }
                     (None, None) => data,
                     _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };

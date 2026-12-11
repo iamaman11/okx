@@ -2390,20 +2390,52 @@ pub(crate) mod recorded_support {
         /// A separate verified UID must supply its own exact, finite, raw
         /// signed empty census. No fallback to A and no page-count phase.
         pub(crate) fn expect_static_algo_inventory(&self, account: &str, pages: Vec<RecordedGet>) {
+            self.install_static_algo_inventory(account, pages, false);
+        }
+
+        pub(crate) fn expect_cash_account_algo_inventory(&self, pages: Vec<RecordedGet>) {
+            self.install_static_algo_inventory("fixture-observer-a", pages, true);
+        }
+
+        fn install_static_algo_inventory(
+            &self,
+            account: &str,
+            pages: Vec<RecordedGet>,
+            account_wide: bool,
+        ) {
             const PATH: &str = "/api/v5/trade/orders-algo-pending";
             assert!(
                 matches!(account, "fixture-observer-a" | "fixture-observer-b"),
                 "TRANSCRIPT_STATIC_ALGO_ACCOUNT"
             );
-            assert_eq!(pages.len(), 16, "TRANSCRIPT_STATIC_ALGO_SCOPE_COUNT");
+            let scope_count = if account_wide { 8 } else { 16 };
+            assert_eq!(pages.len(), scope_count, "TRANSCRIPT_STATIC_ALGO_SCOPE_COUNT");
             let mut seen = std::collections::BTreeSet::new();
-            let mut scopes = Vec::with_capacity(16);
+            let mut scopes = Vec::with_capacity(scope_count);
             for page in pages {
                 assert_eq!(page.access_key, account, "TRANSCRIPT_STATIC_ALGO_ACTOR");
                 assert_eq!(page.path, PATH, "TRANSCRIPT_STATIC_ALGO_ROUTE");
                 let mut query = page.required_query;
                 query.sort();
-                assert_eq!(query.len(), 3, "TRANSCRIPT_STATIC_ALGO_QUERY_SHAPE");
+                let query_len = if account_wide { 2 } else { 3 };
+                assert_eq!(query.len(), query_len, "TRANSCRIPT_STATIC_ALGO_QUERY_SHAPE");
+                if account_wide {
+                    assert!(query.iter().any(|(key, value)| key == "limit" && value == "100"));
+                    assert!(query.iter().any(|(key, value)| {
+                        key == "ordType"
+                            && [
+                                "conditional",
+                                "oco",
+                                "trigger",
+                                "move_order_stop",
+                                "chase",
+                                "iceberg",
+                                "twap",
+                                "smart_iceberg",
+                            ]
+                            .contains(&value.as_str())
+                    }));
+                }
                 assert!(
                     seen.insert(query.clone()),
                     "TRANSCRIPT_STATIC_ALGO_DUP_SCOPE"
@@ -2411,11 +2443,15 @@ pub(crate) mod recorded_support {
                 let source: serde_json::Value = serde_json::from_slice(&page.raw_response)
                     .expect("TRANSCRIPT_STATIC_ALGO_RAW_SOURCE");
                 assert_eq!(source["code"], "0", "TRANSCRIPT_STATIC_ALGO_SOURCE_CODE");
-                assert_eq!(
-                    source["data"].as_array().map(Vec::len),
-                    Some(0),
-                    "TRANSCRIPT_STATIC_ALGO_B_NOT_FLAT"
-                );
+                if account_wide {
+                    assert!(source["data"].is_array(), "TRANSCRIPT_STATIC_ALGO_SOURCE_ROWS");
+                } else {
+                    assert_eq!(
+                        source["data"].as_array().map(Vec::len),
+                        Some(0),
+                        "TRANSCRIPT_STATIC_ALGO_B_NOT_FLAT"
+                    );
+                }
                 scopes.push(StaticAlgoScope {
                     query,
                     response: page.raw_response,
@@ -2449,7 +2485,7 @@ pub(crate) mod recorded_support {
             drop(installed);
             let uid = verified_fixture_uid(account).expect("verified static algo UID");
             self.causal_algo_trace.lock().unwrap().push(format!(
-                "event=IMMUTABLE_ALGO_INVENTORY_ARMED uid={uid} actor={account} scopes=16"
+                "event=IMMUTABLE_ALGO_INVENTORY_ARMED uid={uid} actor={account} scopes={scope_count}"
             ));
         }
 

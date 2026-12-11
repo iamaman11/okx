@@ -508,6 +508,28 @@ async fn fixture_for_product(labels: &[&str], cash: bool) -> NativeFixture {
     let feed = Arc::new(RecordedAccountHttp::default());
     if cash {
         assert_eq!(labels, ["a"]);
+        let inventory = [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ]
+        .into_iter()
+        .map(|kind| RecordedGet {
+            access_key: "fixture-observer-a".into(),
+            path: "/api/v5/trade/orders-algo-pending".into(),
+            required_query: vec![
+                ("ordType".into(), kind.into()),
+                ("limit".into(), "100".into()),
+            ],
+            raw_response: envelope(json!([])),
+        })
+        .collect();
+        feed.expect_cash_account_algo_inventory(inventory);
         for (actor, permission) in [
             ("fixture-observer-a", "read_only"),
             ("fixture-executor-a", "read_only,trade"),
