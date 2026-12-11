@@ -389,11 +389,16 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         }])),
     });
     fixture.feed.arm_lost_next_create_ack();
-    let first = fixture
+    // Keep the original captured opening current through the one Execute,
+    // just as for derivative admission. Stop before publishing the first
+    // fill or changing the immutable account balance phase.
+    let (readiness_stop, readiness_task) = filled_fixture::keep_captured_readiness_current(&fixture);
+    let first_result = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
-        .await
-        .expect("recorded cash Execute must reach original send");
+        .await;
+    filled_fixture::stop_captured_readiness(readiness_stop, readiness_task).await;
+    let first = first_result.expect("recorded cash Execute must reach original send");
     fixture
         .expect_trade_reason(&first, "EXCHANGE_POST_OUTCOME_UNKNOWN")
         .await;
