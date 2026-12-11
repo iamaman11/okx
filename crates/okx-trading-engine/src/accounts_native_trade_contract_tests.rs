@@ -932,10 +932,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 .unwrap();
             assert_eq!(terminal["data"]["local_owned_base"], "0", "{terminal}");
             if turn == 0 {
-                assert_eq!(
-                    terminal["data"]["financial_complete"], false,
-                    "{terminal}"
-                );
+                assert_eq!(terminal["data"]["financial_complete"], false, "{terminal}");
                 assert_eq!(
                     terminal["data"]["central_release"]["reason_code"],
                     "SPOT_STOP_TERMINAL_CENSUS_PRECEDES_RECEIPT",
@@ -945,10 +942,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                     ._account
                     .execution
                     .store
-                    .central_receipt(
-                        Instant::now() + Duration::from_secs(3),
-                        reference.clone(),
-                    )
+                    .central_receipt(Instant::now() + Duration::from_secs(3), reference.clone())
                     .await
                     .unwrap()
                     .unwrap();
@@ -963,6 +957,14 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                     .unwrap()
                     .unwrap();
                 assert_eq!(retained.state, "OPEN");
+                let pending = fixture
+                    ._account
+                    .execution
+                    .store
+                    .recovery_candidates(Instant::now() + Duration::from_secs(3), 16, 0)
+                    .await
+                    .unwrap();
+                assert!(pending.iter().any(|entry| entry.intent_id == reference));
             } else {
                 assert_eq!(terminal["data"]["financial_complete"], true, "{terminal}");
                 assert_eq!(
@@ -1397,6 +1399,23 @@ async fn verify_cash_storage_after_reopen(
         "OPEN"
     };
     assert_eq!(before_reservation.state, expected_state);
+    let before_candidates = fixture
+        ._account
+        .execution
+        .store
+        .recovery_candidates(Instant::now() + Duration::from_secs(3), 16, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.intent_id, entry.deadline))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        before_candidates.iter().any(|(id, _)| id == purchase_id),
+        expected_owned != "0"
+    );
+    if let Some(sale_id) = sale_id {
+        assert!(!before_candidates.iter().any(|(id, _)| id == sale_id));
+    }
     let before_stop = fixture
         .owner
         .cash_spot_stop_claim(
@@ -1491,6 +1510,14 @@ async fn verify_cash_storage_after_reopen(
         );
         assert_eq!(sale.plan.original_intent_id, purchase_id);
     }
+    let after_candidates = reopened
+        .recovery_candidates(account.clone(), 16, 0, deadline())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.intent_id, entry.deadline))
+        .collect::<Vec<_>>();
+    assert_eq!(after_candidates, before_candidates);
     let after_stop = reopened
         .cash_spot_stop_claim(deadline(), account.clone(), purchase_id.to_owned())
         .await
