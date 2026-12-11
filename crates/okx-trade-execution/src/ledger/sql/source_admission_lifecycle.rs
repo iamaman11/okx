@@ -195,6 +195,35 @@ impl AccountStore {
                     scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
                 // An absent reserve or the exact original joint HELD reserve
                 // can be rejected without a POST. An ambiguous attempt cannot.
+                // The native owner may confirm an explicit reserve denial
+                // only with the original attempt marker and absence of BOTH
+                // financial records. An ambiguous timeout never qualifies.
+                let denied = if proven_not_reserved {
+                    let marker = Self::operation_sql(tx, scope, &format!("risk-reserve:{id}"))?;
+                    let no_reservation: bool = tx.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM risk_receipts
+                         WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                         AND NOT EXISTS(SELECT 1 FROM risk_entries
+                         WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)",
+                        params![installation, account, id],
+                        |r| r.get(0),
+                    )?;
+                    let marker_matches = marker.is_some_and(|receipt| {
+                        receipt.request_hash == intent.request_hash
+                            && !receipt.result_ref.is_empty()
+                            && match intent.state {
+                                IntentState::Prepared => receipt.kind == "RISK_RESERVE_ATTEMPT",
+                                IntentState::Rejected => receipt.kind == "RISK_RESERVE_DENIED",
+                                _ => false,
+                            }
+                    });
+                    no_reservation
+                        && marker_matches
+                        && (intent.state != IntentState::Rejected
+                            || intent.incident.as_deref() == Some(reason))
+                } else {
+                    false
+                };
                 let reserve_evidence: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM risk_receipts
                      WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
@@ -241,7 +270,9 @@ impl AccountStore {
                     IntentState::Reserved => held,
                     _ => false,
                 };
-                if !admissible || proven_not_reserved || intent.exchange_order_id.is_some() {
+                if !(if proven_not_reserved { denied } else { admissible })
+                    || intent.exchange_order_id.is_some()
+                {
                     return Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"));
                 }
                 (intent.state, intent.request_hash)

@@ -698,9 +698,8 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         // The original reserve-attempt writer must bind a typed cash buy,
         // without converting its immutable plan into a derivative contract.
         tx.execute_batch("SAVEPOINT cash_attempt").unwrap();
-        let marker = |key| {
-            AccountStore::mark_reserve_attempt_sql(&tx, Some(scope), "cash-intent", key, 30)
-        };
+        let marker =
+            |key| AccountStore::mark_reserve_attempt_sql(&tx, Some(scope), "cash-intent", key, 30);
         marker("cash-reservation").unwrap();
         marker("cash-reservation").unwrap();
         assert!(matches!(
@@ -717,6 +716,48 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))
                 .unwrap(),
             0
+        );
+        assert!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "BUDGET_BOUND_BREACH",
+                31,
+                true,
+            )
+            .unwrap()
+        );
+        assert!(
+            !AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "BUDGET_BOUND_BREACH",
+                32,
+                true,
+            )
+            .unwrap()
+        );
+        assert!(matches!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "DIFFERENT_REASON",
+                32,
+                true,
+            ),
+            Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"))
+        ));
+        let receipt = AccountStore::operation_sql(&tx, Some(scope), "risk-reserve:cash-intent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.kind, "RISK_RESERVE_DENIED");
+        assert!(
+            AccountStore::unsent_release_receipt_sql(&tx, Some(scope.0), scope.1, "cash-intent")
+                .unwrap()
+                .is_none()
         );
         tx.execute_batch("ROLLBACK TO cash_attempt; RELEASE cash_attempt")
             .unwrap();

@@ -561,7 +561,14 @@ impl TradeService {
                 .unsent_before_reserve(deadline(), intent.intent_id.clone())
                 .await
                 .map_err(err)?;
+        let declined_reserve = intent.state == IntentState::Rejected
+            && r.execution
+                .store
+                .declined_reserve(deadline(), intent.intent_id.clone())
+                .await
+                .map_err(err)?;
         let reserved_no_send = !before_reserve
+            && !declined_reserve
             && intent.state == IntentState::Rejected
             && r.execution
                 .store
@@ -569,7 +576,11 @@ impl TradeService {
                 .await
                 .map_err(err)?
                 .is_some();
-        let central_release = if before_reserve {
+        let central_release = if declined_reserve {
+            CentralRelease::NotRequired {
+                proof: "RESERVE_DENIED",
+            }
+        } else if before_reserve {
             CentralRelease::NotRequired {
                 proof: "PRE_RESERVE_SQL",
             }
@@ -596,7 +607,7 @@ impl TradeService {
         } else {
             CentralRelease::NotEvaluated
         };
-        let no_send = before_reserve || reserved_no_send;
+        let no_send = before_reserve || declined_reserve || reserved_no_send;
         let financial_complete = no_send && central_release.is_settled();
         let (venue_order, venue_readback_reason) = if !no_send
             && matches!(
@@ -821,7 +832,9 @@ impl TradeService {
         };
         let financial_complete =
             financial_complete || (flat_candidate && central_release.is_settled());
-        let reason = if before_reserve {
+        let reason = if declined_reserve {
+            "SPOT_RESERVE_DENIED"
+        } else if before_reserve {
             "SPOT_NO_SEND_BEFORE_RESERVE"
         } else if no_send && financial_complete {
             "SPOT_NO_SEND_RESERVE_RELEASED"
@@ -876,7 +889,7 @@ impl TradeService {
                 }),
             }
         };
-        let financial_quality = if before_reserve {
+        let financial_quality = if before_reserve || declined_reserve {
             "not_applicable"
         } else if financial_complete {
             "verified"
