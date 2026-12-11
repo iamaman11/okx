@@ -1187,6 +1187,10 @@ mod tests {
         let mut store = restored();
         let local = store.recovery_snapshot(now()).unwrap();
         assert!(local.required);
+        assert!(
+            local.coverage_complete,
+            "restored flat fixture lacks fresh source coverage before reconciliation"
+        );
         commit_recovery(
             &mut store,
             &local,
@@ -1195,7 +1199,7 @@ mod tests {
             "fresh-exchange",
             "addressed-central",
         )
-        .unwrap();
+        .expect("restored flat fixture must reconcile without changing the source TTL");
         assert!(!store.storage_recovery_required().unwrap());
     }
     #[test]

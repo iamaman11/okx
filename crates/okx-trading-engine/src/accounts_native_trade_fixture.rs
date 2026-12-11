@@ -509,11 +509,17 @@ async fn fixture_for_product(
     .await
     .unwrap();
     let mut initial_closed = initial_owner.termination_signal();
+    let shutdown_started = Instant::now();
     drop(initial_owner);
     tokio::time::timeout(Duration::from_secs(3), initial_closed.wait_for(|v| *v))
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={}",
+                shutdown_started.elapsed().as_millis()
+            )
+        })
+        .expect("NATIVE_INITIAL_OWNER_TERMINATION_CHANNEL_CLOSED");
 
     let budget = RateBudget::new();
     let (registry, owner) =
