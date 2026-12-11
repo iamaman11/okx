@@ -695,6 +695,32 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .unwrap(),
             0
         );
+        // The original reserve-attempt writer must bind a typed cash buy,
+        // without converting its immutable plan into a derivative contract.
+        tx.execute_batch("SAVEPOINT cash_attempt").unwrap();
+        let marker = |key| {
+            AccountStore::mark_reserve_attempt_sql(&tx, Some(scope), "cash-intent", key, 30)
+        };
+        marker("cash-reservation").unwrap();
+        marker("cash-reservation").unwrap();
+        assert!(matches!(
+            marker("different-reservation"),
+            Err(StoreError::Invalid("RESERVE_ATTEMPT_IDEMPOTENCY_CONFLICT"))
+        ));
+        let receipt = AccountStore::operation_sql(&tx, Some(scope), "risk-reserve:cash-intent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.kind, "RISK_RESERVE_ATTEMPT");
+        assert_eq!(receipt.request_hash, intent.request_hash);
+        assert_eq!(receipt.result_ref, "cash-reservation");
+        assert_eq!(
+            tx.query_row::<i64, _, _>("SELECT COUNT(*) FROM risk_receipts", [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
+        tx.execute_batch("ROLLBACK TO cash_attempt; RELEASE cash_attempt")
+            .unwrap();
+
         // Test the actual SQL read of local peers, not an injected debit.
         let peer_read = |tx: &rusqlite::Transaction<'_>, currency, exclude| {
             AccountStore::cash_spot_peer_debits_sql(tx, scope, currency, 14, 30, exclude)
