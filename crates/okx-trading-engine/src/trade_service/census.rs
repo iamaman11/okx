@@ -815,6 +815,16 @@ mod cash_inventory_tests {
         let fixture =
             crate::accounts::native_trade_contracts::fixture::cash_fixture_with_external_algo()
                 .await;
+        // Both existing owners must see the same external SPOT obligation:
+        // initial account observation counts it; trading census refuses it.
+        let opening = crate::account_opening::capture_opening(
+            &fixture._account.observer,
+            &fixture.config.account_key.verified_uid,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+        .expect("cash opening must observe the external conditional order");
+        assert_eq!(opening.conditional_orders, 1);
         let result = fixture.trade.census(&fixture.authority).await;
         assert_eq!(
             result.err().as_deref(),
