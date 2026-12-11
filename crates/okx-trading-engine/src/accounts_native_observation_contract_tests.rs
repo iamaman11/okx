@@ -8,6 +8,10 @@ async fn native_order_observation_requires_exact_plan_and_replays_terminal_once(
     let mut fixture = fixture().await;
     let (market_stop, market_task, _socket, _public) = opened_market(&mut fixture).await;
     let account = fixture._account.clone();
+    // Readiness and market evidence are independently captured. Keep both
+    // existing producers alive through the original single admission only.
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &at);
@@ -27,12 +31,20 @@ async fn native_order_observation_requires_exact_plan_and_replays_terminal_once(
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut command {
         *expires_in_ms = 10_000;
     }
-    let first = fixture
+    let first_result = fixture
         .trade
         .trade(&fixture.config.alias, &command, Some(&fixture.authority))
-        .await
-        .unwrap();
-    assert_eq!(first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN");
+        .await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    let first = first_result.expect("original order-observation Execute");
+    assert_eq!(
+        first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{first}"
+    );
     let entry = first["intent_id"].as_str().unwrap().to_owned();
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;

@@ -392,7 +392,8 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     // Keep the original captured opening current through the one Execute,
     // just as for derivative admission. Stop before publishing the first
     // fill or changing the immutable account balance phase.
-    let (readiness_stop, readiness_task) = filled_fixture::keep_captured_readiness_current(&fixture);
+    let (readiness_stop, readiness_task) =
+        filled_fixture::keep_captured_readiness_current(&fixture);
     let first_result = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
