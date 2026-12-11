@@ -572,9 +572,12 @@ async fn fixture_for_product(labels: &[&str], cash: bool) -> NativeFixture {
     let reference =
         okx_observation::ReferenceRegistry::from_public("native-admission", vec![]).unwrap();
     let (market, public_ws) = if cash {
-        let client =
-            okx_api::OkxPublicClient::with_http_transport(environment, budget.clone(), feed.clone())
-                .unwrap();
+        let client = okx_api::OkxPublicClient::with_http_transport(
+            environment,
+            budget.clone(),
+            feed.clone(),
+        )
+        .unwrap();
         okx_market_runtime::PublicWsCoordinator::new_with_connector_and_public_client(
             environment,
             reference,

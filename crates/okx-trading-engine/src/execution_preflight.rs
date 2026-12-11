@@ -1,3 +1,4 @@
+use okx_api::account::SpotCashAccountConfig;
 use okx_api::{
     AccountConfig, AccountRateLimitEvidence, AccountRateLimitSource, ClockEvidenceSnapshot,
     DEFAULT_SUBACCOUNT_ORDER_LIMIT_PER_2S, OkxEnvironment, RateBudgetSnapshot,
@@ -188,6 +189,7 @@ pub fn evaluate_executor_preflight_against_snapshot(
         executor,
         false,
     )
+    .0
 }
 
 pub fn evaluate_demo_executor_preflight_against_snapshot(
@@ -210,6 +212,7 @@ pub fn evaluate_demo_executor_preflight_against_snapshot(
         executor,
         true,
     )
+    .0
 }
 
 pub fn evaluate_executor_preflight(
@@ -233,6 +236,7 @@ pub fn evaluate_executor_preflight(
         executor,
         false,
     )
+    .0
 }
 
 pub fn evaluate_demo_executor_preflight(
@@ -256,6 +260,44 @@ pub fn evaluate_demo_executor_preflight(
         executor,
         true,
     )
+    .0
+}
+
+/// Connection is an identity proof for either supported account mode.
+/// It does not confer the derivative executor's trading permission or
+/// remove the separate cash execution acceptance fence.
+pub(crate) fn verify_account_connection(
+    environment: OkxEnvironment,
+    observer: &SpotCashAccountConfig,
+    executor: &SpotCashAccountConfig,
+) -> Result<String, &'static str> {
+    let (derivative, identity_accepted) = evaluate_common(
+        environment,
+        permissions(&observer.account.perm) == ["read_only"],
+        true,
+        &account_uid_fingerprint(&observer.account.uid),
+        &observer.account.account_level,
+        &observer.account.position_mode,
+        &permissions(&executor.account.perm),
+        &executor.account,
+        environment.demo,
+    );
+    if !identity_accepted || observer.account.uid.is_empty() {
+        return Err("ACCOUNT_CREDENTIAL_IDENTITY_OR_PERMISSIONS_INVALID");
+    }
+    if derivative.accepted {
+        return Ok(derivative.account_uid_fingerprint);
+    }
+    let cash_mode = |config: &SpotCashAccountConfig| {
+        config.account.account_level == "1"
+            && config.account.position_mode == "net_mode"
+            && config.enable_spot_borrow == Some(false)
+            && config.account.auto_loan != Some(true)
+    };
+    if cash_mode(observer) && cash_mode(executor) {
+        return Ok(derivative.account_uid_fingerprint);
+    }
+    Err("ACCOUNT_PRODUCT_MODE_UNSUPPORTED")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -269,7 +311,7 @@ fn evaluate_common(
     executor_permissions: &[String],
     executor: &AccountConfig,
     require_demo_environment: bool,
-) -> ExecutorCredentialPreflight {
+) -> (ExecutorCredentialPreflight, bool) {
     let executor_read_permission = executor_permissions
         .iter()
         .any(|value| value == "read_only");
@@ -293,19 +335,17 @@ fn evaluate_common(
     let production_environment = !environment.demo;
     let environment_matches_authority = environment.demo == require_demo_environment;
 
-    let accepted = observer_read_only
+    let identity_accepted = observer_read_only
         && observer_private_ws_converged
         && executor_permissions_exact
         && !executor_withdraw_permission
         && account_identity_match
-        && futures_mode
-        && long_short_mode
         && subaccount
         && environment_matches_authority;
 
-    ExecutorCredentialPreflight {
+    let preflight = ExecutorCredentialPreflight {
         schema: EXECUTOR_CREDENTIAL_PREFLIGHT_SCHEMA_V1,
-        accepted,
+        accepted: identity_accepted && futures_mode && long_short_mode,
         observer_read_only,
         observer_private_ws_converged,
         executor_read_permission,
@@ -318,7 +358,8 @@ fn evaluate_common(
         long_short_mode,
         subaccount,
         production_environment,
-    }
+    };
+    (preflight, identity_accepted)
 }
 
 fn permissions(value: &str) -> Vec<String> {
@@ -736,6 +777,52 @@ mod tests {
         executor.account_level = "2".to_owned();
         executor.position_mode = "net_mode".to_owned();
         assert!(!evaluate_executor_preflight(environment(), &observer, &executor).accepted);
+    }
+
+    #[test]
+    fn cash_connection_does_not_authorize_derivative_execution() {
+        let cash = |perm: &str| {
+            let mut account = config("sub-uid", "main-uid", perm, "127.0.0.1");
+            account.account_level = "1".into();
+            account.position_mode = "net_mode".into();
+            SpotCashAccountConfig {
+                account,
+                enable_spot_borrow: Some(false),
+            }
+        };
+        let observer = cash("read_only");
+        let executor = cash("read_only,trade");
+        assert_eq!(
+            verify_account_connection(environment(), &observer, &executor).unwrap(),
+            account_uid_fingerprint("sub-uid")
+        );
+        assert!(
+            !evaluate_executor_preflight(environment(), &observer.account, &executor.account)
+                .accepted
+        );
+        for permission in ["read_only", "read_only,trade,withdraw", "read_only,trade,other"] {
+            assert!(verify_account_connection(environment(), &observer, &cash(permission)).is_err());
+        }
+        let mut wrong = executor.clone();
+        wrong.account.uid = "foreign".into();
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        let mut wrong = executor.clone();
+        wrong.account.main_uid = wrong.account.uid.clone();
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        let mut wrong = executor.clone();
+        wrong.account.account_level = "2".into();
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        let mut wrong = executor.clone();
+        wrong.enable_spot_borrow = None;
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        wrong.enable_spot_borrow = Some(true);
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        wrong.enable_spot_borrow = Some(false);
+        wrong.account.auto_loan = Some(true);
+        assert!(verify_account_connection(environment(), &observer, &wrong).is_err());
+        let mut wrong = observer.clone();
+        wrong.enable_spot_borrow = Some(true);
+        assert!(verify_account_connection(environment(), &wrong, &executor).is_err());
     }
 
     #[test]

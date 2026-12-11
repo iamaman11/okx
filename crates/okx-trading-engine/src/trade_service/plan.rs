@@ -314,6 +314,9 @@ impl TradeService {
         {
             return Err("ACCOUNT_EVIDENCE_STALE_OR_MISMATCHED".into());
         }
+        if snap.account_level == "1" {
+            return Err("DERIVATIVE_ACCOUNT_MODE_REQUIRED".into());
+        }
         let side_name = if side == PositionSide::Long {
             "long"
         } else {

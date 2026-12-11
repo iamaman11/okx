@@ -489,6 +489,19 @@ impl AccountApi {
             .ok_or_else(|| OkxError::Config("OKX returned no account configuration".to_owned()))
     }
 
+    /// Same signed configuration endpoint, retaining the cash borrowing
+    /// field for the account connection proof. No additional venue request.
+    pub async fn config_with_cash(&self) -> Result<SpotCashAccountConfig, OkxError> {
+        let rows = self
+            .client
+            .private_get::<SpotCashAccountConfig>("/api/v5/account/config", &[])
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Err(OkxError::Response("ACCOUNT_CONFIG_CARDINALITY".into()));
+        };
+        Ok(row.clone())
+    }
+
     pub async fn spot_cash_config_wait(
         &self,
         max_wait: Duration,

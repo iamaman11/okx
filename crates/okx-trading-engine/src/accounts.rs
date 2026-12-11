@@ -696,22 +696,10 @@ async fn verify_client_pair(
 ) -> AgentResult<String> {
     let observer = AccountApi::new(observer.clone());
     let executor = AccountApi::new(executor.clone());
-    let (observer, executor) = tokio::try_join!(observer.config(), executor.config())?;
-    let result = if environment.demo {
-        crate::execution_preflight::evaluate_demo_executor_preflight(
-            environment,
-            &observer,
-            &executor,
-        )
-    } else {
-        crate::execution_preflight::evaluate_executor_preflight(environment, &observer, &executor)
-    };
-    if !result.accepted {
-        return Err(AgentError::FinancialCaptureTask(
-            "ACCOUNT_CREDENTIAL_IDENTITY_OR_PERMISSIONS_INVALID".into(),
-        ));
-    }
-    Ok(result.account_uid_fingerprint)
+    let (observer, executor) =
+        tokio::try_join!(observer.config_with_cash(), executor.config_with_cash())?;
+    crate::execution_preflight::verify_account_connection(environment, &observer, &executor)
+        .map_err(|reason| AgentError::FinancialCaptureTask(reason.into()))
 }
 
 pub(crate) fn acquire_identity_lease(root: &Path, key: &AccountKey) -> AgentResult<File> {
@@ -6758,7 +6746,10 @@ pub(crate) mod tests {
         assert_eq!(result.data[0].client_order_id, "cashstop001");
         assert_eq!(feed.unconsumed_posts(), 0);
         let read = trade.algo_order_by_client_id("cashstop001").await;
-        assert!(read.is_err(), "ACK cannot invent an independent live stop GET");
+        assert!(
+            read.is_err(),
+            "ACK cannot invent an independent live stop GET"
+        );
         let replay = trade
             .place_cash_stop_order_after_admission(&request, &timing, &plan)
             .await;
