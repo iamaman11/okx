@@ -134,7 +134,7 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
     )
     .unwrap();
-    let (stop, task, _socket, _public) =
+    let (stop, task, socket, public) =
         opened_market_with_public_client(&mut fixture, Some(reference)).await;
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
@@ -210,7 +210,7 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     let replacement: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_short_replace_once",
         "operation":"replace","strategy_instance":"manual","instrument":"BTC-USDT-SWAP",
-        "side":"short","sizing":{"contracts":"0.1"},
+        "side":"short","sizing":{"contracts":"0.2"},
         "order":{"type":"post_only","limit_price":"1000","reference":saved.intent_id,
             "max_entry_usd":"10","max_slippage_bps":0},
         "protection":{"stop_price":"1100"},"expires_in_ms":10000
@@ -226,7 +226,7 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         pending["reason_code"], "REPLACE_CANCEL_NOT_TERMINAL",
         "{pending}"
     );
-    let mut changed = replacement;
+    let mut changed = replacement.clone();
     if let TradeRequest::Execute { order, .. } = &mut changed {
         order.limit_price = Some("1000.1".into());
     }
@@ -251,6 +251,186 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         budget
     );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+
+    use super::filled_fixture::{capture, get, history, snapshot};
+    // The lost cancel response is resolved by the original signed Status.
+    // The old maker never filled; the attached stop never became live.
+    let canceled_at = jiff::Timestamp::now().as_millisecond();
+    let canceled_order = || {
+        get(
+            &fixture.feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", "BTC-USDT-SWAP"), ("clOrdId", &saved.client_order_id)],
+            json!([{
+                "instId":"BTC-USDT-SWAP","ordId":"native-maker-short",
+                "clOrdId":saved.client_order_id,"side":"sell","posSide":"short",
+                "tdMode":"cross","ordType":"post_only","px":"1000","sz":"0.1",
+                "accFillSz":"0","state":"canceled","uTime":canceled_at.to_string()
+            }]),
+        );
+    };
+    canceled_order();
+    snapshot(&fixture.feed, "100", "0"); // signed position
+    snapshot(&fixture.feed, "100", "0"); // monetary capture
+    snapshot(&fixture.feed, "100", "0"); // terminal risk census
+    history(&fixture.feed, None);
+    let canceled = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: saved.intent_id.clone(),
+            },
+            None,
+        )
+        .await
+        .expect("independent terminal zero-fill reconciliation");
+    assert_eq!(canceled["data"]["intent"]["state"], "CANCELLED", "{canceled}");
+    assert_eq!(canceled["data"]["central_release"]["state"], "verified", "{canceled}");
+    let released_at = jiff::Timestamp::now().as_millisecond();
+    let released = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(released.consumed_entry_usd, "0");
+    assert_eq!(released.reserved_entry_usd, "0");
+    assert_eq!(released.reserved_loss_usd, "0");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+
+    // Advance the actual closed history frontier past the release epoch.
+    // The production maintenance verifier uses now - 2s; this is its
+    // real event boundary, not a retry delay or synthetic readiness.
+    let remaining_ms = released_at
+        .checked_add(2_000)
+        .unwrap()
+        .saturating_sub(jiff::Timestamp::now().as_millisecond())
+        .max(0) as u64;
+    if remaining_ms > 0 {
+        tokio::time::sleep_until(
+            tokio::time::Instant::now() + Duration::from_millis(remaining_ms),
+        )
+        .await;
+    }
+    snapshot(&fixture.feed, "100", "0");
+    history(&fixture.feed, None);
+    capture(&fixture).await;
+    fixture
+        .trade
+        .install_captured_empty_campaign_opening(
+            &fixture.authority,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await
+        .expect("original readiness refreshed over the closed release epoch");
+
+    // Same Replace request resumes its original Cancel claim. It observes
+    // the terminal order twice (Cancel replay, then independent Replace
+    // readback) but creates only the new 0.2-contract Short.
+    canceled_order();
+    canceled_order();
+    snapshot(&fixture.feed, "100", "0"); // Cancel replay position
+    snapshot(&fixture.feed, "100", "0"); // Cancel replay finance
+    history(&fixture.feed, None);
+    *fixture.market_boundary.market.lock().unwrap() = Some((socket, public));
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    fixture.feed.expect_current_public_clock();
+    record_fee(&fixture.feed, &at);
+    record_leverage(&fixture.feed);
+    record_leverage(&fixture.feed);
+    record_fee(&fixture.feed, &at);
+    record_fee(&fixture.feed, &at);
+    record_leverage(&fixture.feed);
+    for _ in 0..5 {
+        snapshot(&fixture.feed, "100", "0");
+    }
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":"BTC-USDT-SWAP","tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"short",
+            "ordType":"post_only","sz":"0.2","px":"1000",
+            "attachAlgoOrds":[{"attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
+                "tpTriggerPxType":"mark","slTriggerPx":"1100",
+                "slTriggerPxType":"mark","slOrdPx":"-1"}]}),
+        raw_response: envelope(json!([{"ordId":"native-maker-short-replaced",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    let replaced = fixture
+        .trade
+        .trade(&fixture.config.alias, &replacement, Some(&fixture.authority))
+        .await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let replaced = replaced.expect("original replacement resumes through Execute");
+    assert_eq!(
+        replaced["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{replaced}"
+    );
+    let new_id = replaced["intent_id"].as_str().unwrap();
+    assert_ne!(new_id, saved.intent_id);
+    let new_intent = fixture
+        .owner
+        .lookup_intent(
+            fixture.config.account_key.wire(),
+            okx_trade_execution::TradeIntentLookup::IdempotencyKey(
+                "native_short_replace_once".into(),
+            ),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_intent.intent_id, new_id);
+    assert_eq!(new_intent.plan.quantity, rust_decimal::Decimal::new(2, 1));
+    assert_eq!(new_intent.state, okx_trade_execution::IntentState::Unknown);
+    let after_replace = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(after_replace.consumed_entry_usd, "0");
+    assert_eq!(after_replace.reserved_entry_usd, "2.001");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
+
+    // Lost replacement Create ACK: an identical replay may only inspect
+    // the new client ID, not repeat the old Cancel or the new Create.
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![
+            ("instId".into(), "BTC-USDT-SWAP".into()),
+            ("clOrdId".into(), new_intent.client_order_id.clone()),
+        ],
+        raw_response: serde_json::to_vec(&json!({"code":"51603","msg":"","data":[]})).unwrap(),
+    });
+    let replayed = fixture
+        .trade
+        .trade(&fixture.config.alias, &replacement, None)
+        .await
+        .unwrap();
+    assert_eq!(replayed["intent_id"], new_id, "{replayed}");
+    assert_eq!(replayed["reason_code"], "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+    assert_eq!(
+        fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap(),
+        after_replace
+    );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
