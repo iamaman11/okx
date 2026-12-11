@@ -382,6 +382,30 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
     );
     let reduction = sent["intent_id"].as_str().unwrap();
     let reducing = intent(&fixture, reduction).await;
+    // The reduction has an uncertain original create ACK. A Replace must
+    // refuse this non-entry target before canceling or submitting anything.
+    assert!(!reducing.risk_increase);
+    let replace_reduction: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_replace_reduce_refused",
+        "operation":"replace","strategy_instance":"manual","instrument":INSTRUMENT,
+        "side":"long","sizing":{"contracts":"0.04"},
+        "order":{"type":"limit","limit_price":"1000","reference":reduction,
+            "max_slippage_bps":10},
+        "protection":{"stop_price":"900"},"expires_in_ms":10000
+    }))
+    .unwrap();
+    assert!(replace_reduction.valid());
+    assert_eq!(
+        fixture
+            .trade
+            .trade(&fixture.config.alias, &replace_reduction, None)
+            .await,
+        Err("REPLACE_REQUIRES_ENTRY_INTENT".into())
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    let unchanged = intent(&fixture, reduction).await;
+    assert_eq!(unchanged.state, reducing.state);
+    assert_eq!(unchanged.revision, reducing.revision);
     let reduced_at = jiff::Timestamp::now().as_millisecond();
     snapshot(&fixture.feed, "99.9993", "0.06");
     history_amount(

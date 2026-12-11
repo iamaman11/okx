@@ -48,6 +48,11 @@ impl TradeService {
             .as_ref()
             .ok_or("REPLACE_REFERENCE_REQUIRED")?;
         let target = self.find_intent(r, reference).await?;
+        // Replace creates a new entry after cancellation. A reduction/close
+        // is not an entry and must never be canceled or converted into new risk.
+        if !target.risk_increase {
+            return Err("REPLACE_REQUIRES_ENTRY_INTENT".into());
+        }
         if target.instrument_id != *instrument
             || target.plan.strategy_instance != *strategy_instance
             || target.plan.position_side
