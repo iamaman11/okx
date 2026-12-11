@@ -45,7 +45,8 @@ pub(super) fn record_failures(
             {
                 row["opening_reason"] = json!(reason);
             }
-            if file == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+            if file
+                == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                 && let Some(reason) = lifecycle_failure_reason(text, test)
             {
                 row["lifecycle_reason"] = json!(reason);
@@ -346,7 +347,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                 {
                     let _ = write!(diagnostic, " opening_reason={reason}");
                 }
-                if file == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+                if file
+                    == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                     && let Some(reason) = failed["lifecycle_reason"]
                         .as_str()
                         .and_then(known_lifecycle_reason)
@@ -756,9 +758,7 @@ mod tests {
             output.as_bytes(),
             &BTreeSet::from([test.to_owned()]),
         );
-        assert!(
-            diagnostic_lines(&report)[0].ends_with("lifecycle_reason=TERMINAL_CENSUS_EXPIRED")
-        );
+        assert!(diagnostic_lines(&report)[0].ends_with("lifecycle_reason=TERMINAL_CENSUS_EXPIRED"));
         assert!(!report.to_string().contains("SECRET_ACCOUNT"));
         report["failed_witnesses"][0]["lifecycle_reason"] = json!("SECRET_PASSWORD");
         assert!(!diagnostic_lines(&report)[0].contains("lifecycle_reason="));
