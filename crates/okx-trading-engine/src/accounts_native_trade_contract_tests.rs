@@ -598,6 +598,142 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+
+    // Recover the original sale, never send a new one. The native lot
+    // remains attributed to its original purchase after the sale.
+    let sale_id = sale["intent_id"].as_str().unwrap().to_owned();
+    let retained = fixture
+        ._account
+        .execution
+        .store
+        .lookup_product_intent(
+            Instant::now() + Duration::from_secs(3),
+            crate::execution_store::IntentLookup::new(
+                okx_trade_execution::TradeIntentLookup::IntentId(sale_id.clone()),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let Some(okx_trade_execution::TradeIntentReadback::CashSpotSale(retained)) = retained else {
+        panic!("original owner must retain the linked cash sale");
+    };
+    assert_eq!(retained.plan.original_intent_id, reference);
+    assert_eq!(retained.state, okx_trade_execution::IntentState::Unknown);
+
+    // Independent venue execution event. The conservative base fee is
+    // actually charged in this scenario; the sub-lot remainder is real.
+    let sold_at = jiff::Timestamp::now().as_millisecond().to_string();
+    assert!(
+        fixture.feed.advance_immutable_signed_phase(
+            "cash-buy-filled-balance",
+            "cash-sale-filled-balance",
+            RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/account/balance".into(),
+                required_query: vec![],
+                raw_response: envelope(json!([{
+                    "totalEq":"99.9803","adjEq":"99.9803","uTime":sold_at,
+                    "details":[
+                        {"ccy":"USDT","eq":"99.9","eqUsd":"99.9","cashBal":"99.9",
+                         "availEq":"99.9","availBal":"99.9","frozenBal":"0","liab":"0","uTime":sold_at},
+                        {"ccy":"BTC","eq":"0.0000803","eqUsd":"0.0803","cashBal":"0.0000803",
+                         "availEq":"0.0000803","availBal":"0.0000803","frozenBal":"0","liab":"0",
+                         "uTime":sold_at}
+                    ]
+                }])),
+            },
+        ) > 0
+    );
+    let record_sale_order = || {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![("instId".into(), "BTC-USDT".into())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","ordId":"native-cash-sale-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"net",
+                "tdMode":"cash","ordType":"ioc","px":"999","sz":"0.0098",
+                "accFillSz":"0.0098","avgPx":"1000","state":"filled",
+                "cTime":sold_at,"uTime":sold_at
+            }])),
+        });
+    };
+    let sale_fill = json!([{
+        "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-sale-001",
+        "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-sale-trade-001",
+        "billId":"cash-sale-bill-001","subType":"2","side":"sell","posSide":"net",
+        "fillPx":"1000","fillSz":"0.0098","fillPnl":"0","fee":"-0.0000098",
+        "feeCcy":"BTC","ts":sold_at,"fillTime":sold_at
+    }]);
+    let record_sale_history = |fills: Value, bills: Value| {
+        for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
+            fixture.feed.expect_get(RecordedGet {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/fills-history".into(),
+                required_query: vec![("instType".into(), partition.into())],
+                raw_response: envelope(if partition == "SPOT" {
+                    fills.clone()
+                } else {
+                    json!([])
+                }),
+            });
+        }
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/account/bills-archive".into(),
+            required_query: vec![],
+            raw_response: envelope(bills),
+        });
+    };
+    let sale_status = TradeRequest::Status {
+        reference: sale_id.clone(),
+    };
+    record_sale_order();
+    record_sale_history(sale_fill.clone(), json!([]));
+    let unbilled = fixture
+        .trade
+        .trade(&fixture.config.alias, &sale_status, Some(&fixture.authority))
+        .await
+        .unwrap();
+    assert_eq!(unbilled["data"]["send_state"], "VENUE_ORDER_VERIFIED");
+    assert_eq!(unbilled["data"]["financial_complete"], false, "{unbilled}");
+    assert_eq!(unbilled["data"]["local_reserve_released"], false, "{unbilled}");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
+
+    // The independently signed fee bill is a distinct source event.
+    let billed_at = jiff::Timestamp::now().as_millisecond().to_string();
+    let sale_bill = json!([{
+        "billId":"cash-sale-bill-001","instType":"SPOT","instId":"BTC-USDT",
+        "ordId":"native-cash-sale-001","tradeId":"cash-sale-trade-001",
+        "clOrdId":"__REQUEST_CL_ORD_ID__","ccy":"BTC","type":"2","subType":"2",
+        "balChg":"-0.0098098","fee":"-0.0000098","pnl":"","ts":billed_at
+    }]);
+    record_sale_order();
+    record_sale_history(json!([]), sale_bill.clone());
+    let settled_sale = fixture
+        .trade
+        .trade(&fixture.config.alias, &close, Some(&fixture.authority))
+        .await
+        .unwrap();
+    assert_eq!(settled_sale["data"]["intent"]["intent_id"], sale_id);
+    assert_eq!(settled_sale["data"]["financial_complete"], true, "{settled_sale}");
+    assert_eq!(settled_sale["data"]["local_reserve_released"], true);
+    assert_eq!(settled_sale["data"]["local_owned_base"], "0.0000803");
+
+    // Replayed signed history must not debit the remaining lot again.
+    record_sale_order();
+    record_sale_history(sale_fill, sale_bill);
+    let replayed_sale = fixture
+        .trade
+        .trade(&fixture.config.alias, &sale_status, Some(&fixture.authority))
+        .await
+        .unwrap();
+    assert_eq!(replayed_sale["data"]["financial_complete"], true, "{replayed_sale}");
+    assert_eq!(replayed_sale["data"]["local_owned_base"], "0.0000803");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);
     fixture.finish().await;
 }
