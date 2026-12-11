@@ -383,8 +383,22 @@ impl TradeService {
         {
             return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
         }
-        let current =
-            observed.buy_input(plan.effective_entry_cap_usd, plan.purchase.limit_price())?;
+        // A fresh quote is also a fresh executable-price check. Preserve
+        // the immutable price, user slippage and size; never amend an intent
+        // to fit changed market conditions.
+        let limit = plan.purchase.limit_price();
+        let executable = quantize_executable_price(
+            dec(&observed.best_ask)?,
+            Some(limit),
+            plan.max_slippage_bps,
+            observed.tick,
+            true,
+            plan.purchase.order_type().as_str(),
+        )?;
+        if executable != limit {
+            return Err("SPOT_RESERVE_INSTRUMENT_RULES_CHANGED".into());
+        }
+        let current = observed.buy_input(plan.effective_entry_cap_usd, limit)?;
         SourceAges::check(&observed.sources, now())?;
         Ok((current, observed.sources))
     }
@@ -858,6 +872,12 @@ impl TradeService {
             .await
             .map_err(err)?;
         let (observed, owned) = self.observe_cash_reduction(resource, intent, until).await?;
+        // Distinguish a known sub-minimum owned balance from a temporary
+        // shortage of available funds or a failed source. No claim or POST
+        // is possible for this residual, and it is not a flat position.
+        if owned > Decimal::ZERO && owned < observed.min_base {
+            return Err("SPOT_STOP_OWNED_BELOW_MINIMUM".into());
+        }
         // Market-stop maximum is not the ordinary limit-order BASE maximum.
         let input = observed.sell_input(owned, owned, owned);
         let limits = observed.stop_limits(intent.plan.stop_price)?;
@@ -1163,7 +1183,7 @@ impl TradeService {
         until: Instant,
         readback: CashSpotProtectionReadback,
     ) -> CashSpotProtectionReadback {
-        if !CASH_EXECUTION_ACCEPTED {
+        if !self.cash_submission_accepted() {
             return readback;
         }
         let predecessor = match &readback {

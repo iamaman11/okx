@@ -1041,7 +1041,7 @@ impl TradeService {
         // New cash exposure stays fenced until execution, settlement and
         // protection are all supported. Existing requests still use Status.
         let cash = super::cash_spot::cash_pair_address(instrument);
-        if cash && !super::cash_spot::CASH_EXECUTION_ACCEPTED {
+        if cash && !self.cash_submission_accepted() {
             return Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into());
         }
         // If this key is NEW, an unavailable semaphore remains a strict
@@ -1524,8 +1524,12 @@ impl TradeService {
             .map_err(err)?;
         let generation = r.private_ws.status().await.connection_generation;
         let before_reserve = async {
-            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
+            // The account-wide inventory can require multiple rate-admitted
+            // reads. Observe the shorter-lived quote after the census, not
+            // in parallel with its longest phase. Both retain their original
+            // timestamps and must pass the same owner-side freshness gates.
             let census = self.census_until(state, until).await?;
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
             if generation == 0 || r.private_ws.status().await.connection_generation != generation {
                 return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
             }
@@ -1541,6 +1545,7 @@ impl TradeService {
             Err(reason) => return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await,
         };
         let key = self.risk_reservation_key(r, &prepared);
+        let reserve_fx = exact(current.usd_per_quote);
         let reserve = NativeCashReserveRequest {
             uid: r.configuration.account_key.verified_uid.clone(),
             run_id: AdmissionRunId::new("continuous_engine".into()).map_err(err)?,
@@ -1600,17 +1605,23 @@ impl TradeService {
             return Ok(uncertain(&id, "SPOT_RESERVATION_RECEIPT_MISMATCH"));
         }
         let post = async {
-            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
+            // Both observations start only after HELD. Finish the slower
+            // cohort inventory before obtaining the short-lived cash quote.
+            // The original census proof, FX check and SQL CAS are unchanged.
             let (census, causal_proof) = self
                 .census_after_held(
                     state,
                     held_received,
                     until,
                     &key,
-                    (account, &exact(current.usd_per_quote)),
+                    (account, &reserve_fx),
                     None,
                 )
                 .await?;
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
+            if exact(current.usd_per_quote) != reserve_fx {
+                return Err("SPOT_RESERVE_VALUATION_CHANGED".into());
+            }
             if r.private_ws.status().await.connection_generation != generation
                 || !r.source_identity_ready().await
             {
@@ -1802,11 +1813,6 @@ impl TradeService {
         order: &OrderConstraints,
         until: Instant,
     ) -> Result<Option<(Decimal, String)>, String> {
-        let rules = self
-            .public_ws
-            .instrument_rules(instrument)
-            .await
-            .ok_or("ENTRY_INSTRUMENT_RULES_UNAVAILABLE")?;
         // Native SQL PREPARED already exists. Transient LOCAL/NO-SEND
         // private-GET admission must wait inside this ORIGINAL Execute,
         // not escape as Err to a caller which might replay the mutation
@@ -1834,11 +1840,19 @@ impl TradeService {
             )
             .await
             .map_err(err)?)?;
-        // Read the independently signed fee LAST: the private snapshot,
-        // account config and leverage can be locally rate-admitted for
-        // seconds. Their wait must not age the fee before assessment.
-        // The original caller deadline and exchange timestamp gate still
-        // apply; a truly stale venue tariff continues to fail closed.
+        // PREPARE and the private reads may consume the reference's TTL.
+        // Reobserve actual instrument rules through the existing owner
+        // after those reads, and reject any incompatible immutable plan.
+        // A refresh is an independent GET, never a new intent or timestamp
+        // assigned to cached evidence.
+        let rules = self
+            .public_ws
+            .ensure_fresh_instrument_rules(instrument, until)
+            .await
+            .map_err(err)?;
+        plan::verify_entry_rules_match(&rules, instrument, plan)?;
+        // Read the independently signed fee LAST, bound to those rules.
+        // The original deadline and all source age gates still apply.
         let fees = r
             .observer
             .fee_schedule_until(&rules, until)

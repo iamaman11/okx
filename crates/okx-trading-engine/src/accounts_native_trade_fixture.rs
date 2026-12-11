@@ -431,6 +431,76 @@ pub(crate) async fn fixture() -> NativeFixture {
 /// Connect the entire desired roster before strict policy application. This
 /// exercises the same source/bootstrap path for every account, not SQL seeds.
 pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
+    fixture_for_product(labels, false, None).await
+}
+
+pub(super) async fn cash_fixture() -> NativeFixture {
+    fixture_for_product(&["a"], true, None).await
+}
+
+pub(crate) async fn cash_fixture_with_external_algo() -> NativeFixture {
+    fixture_for_product(
+        &["a"],
+        true,
+        Some(json!({
+            "instType":"SPOT","instId":"BTC-USDT","algoId":"foreign-cash-stop",
+            "algoClOrdId":"external001","ordType":"conditional","state":"live"
+        })),
+    )
+    .await
+}
+
+// The same signed cash-mode account and complete empty algo census
+// are used on new installation and reconnect. Balances are independent
+// event-scoped recorded inputs supplied by each scenario.
+pub(super) fn record_cash_config_and_empty_inventory(feed: &RecordedAccountHttp) {
+    let inventory = [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ]
+    .into_iter()
+    .map(|kind| RecordedGet {
+        access_key: "fixture-observer-a".into(),
+        path: "/api/v5/trade/orders-algo-pending".into(),
+        required_query: vec![
+            ("ordType".into(), kind.into()),
+            ("limit".into(), "100".into()),
+        ],
+        raw_response: envelope(json!([])),
+    })
+    .collect();
+    feed.expect_cash_account_algo_inventory(inventory);
+    for (actor, permission) in [
+        ("fixture-observer-a", "read_only"),
+        ("fixture-executor-a", "read_only,trade"),
+    ] {
+        feed.expect_immutable_signed_phase(
+            "cash-account-config",
+            RecordedGet {
+                access_key: actor.into(),
+                path: "/api/v5/account/config".into(),
+                required_query: vec![],
+                raw_response: envelope(json!([{
+                    "uid":"account-001","mainUid":"main-account",
+                    "acctLv":"1","posMode":"net_mode","type":"1","perm":permission,
+                    "autoLoan":false,"enableSpotBorrow":false,"feeType":"0","ip":"127.0.0.1"
+                }])),
+            },
+        );
+    }
+}
+
+async fn fixture_for_product(
+    labels: &[&str],
+    cash: bool,
+    external_cash_algo: Option<Value>,
+) -> NativeFixture {
     assert_eq!(labels.first(), Some(&"a"));
     assert_eq!(
         labels
@@ -443,7 +513,7 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
     getrandom::fill(&mut nonce).unwrap();
     let root = if matches!(
         std::env::var("OKX_NATIVE_CRASH_CHILD").as_deref(),
-        Ok("POST_CREATE_PRE_RESULT" | "AUTO_CLOSE_PRE_RESULT")
+        Ok("POST_CREATE_PRE_RESULT" | "AUTO_CLOSE_PRE_RESULT" | "SPOT_STOP_TERMINAL_PRE_RELEASE")
     ) {
         let root = PathBuf::from(std::env::var_os("OKX_NATIVE_CRASH_ROOT").unwrap());
         assert!(root.is_absolute());
@@ -485,11 +555,19 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
     .await
     .unwrap();
     let mut initial_closed = initial_owner.termination_signal();
+    let shutdown_phase = initial_owner.shutdown_phase();
+    let shutdown_started = Instant::now();
     drop(initial_owner);
     tokio::time::timeout(Duration::from_secs(3), initial_closed.wait_for(|v| *v))
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={} phase={:?}",
+                shutdown_started.elapsed().as_millis(),
+                *shutdown_phase.borrow()
+            )
+        })
+        .expect("NATIVE_INITIAL_OWNER_TERMINATION_CHANNEL_CLOSED");
 
     let budget = RateBudget::new();
     let (registry, owner) =
@@ -498,6 +576,25 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             .unwrap();
     let registry = Arc::new(registry);
     let feed = Arc::new(RecordedAccountHttp::default());
+    if cash {
+        assert_eq!(labels, ["a"]);
+        record_cash_config_and_empty_inventory(&feed);
+        let at = jiff::Timestamp::now().as_millisecond().to_string();
+        feed.expect_immutable_signed_phase(
+            "cash-opening-balance",
+            RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/account/balance".into(),
+                required_query: vec![],
+                raw_response: envelope(json!([{
+                    "totalEq":"100","adjEq":"100","uTime":at,"details":[{
+                        "ccy":"USDT","eq":"100","eqUsd":"100","cashBal":"100",
+                        "availEq":"100","availBal":"100","frozenBal":"0","liab":"0","uTime":at
+                    }]
+                }])),
+            },
+        );
+    }
     let market_boundary = Arc::new(ExecuteMarketBoundary {
         feed: feed.clone(),
         market: Mutex::new(None),
@@ -525,12 +622,30 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
         .collect::<Vec<_>>();
     let config = prepared[0].0.clone();
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
-    let (market, public_ws) = okx_market_runtime::PublicWsCoordinator::new_with_connector(
-        environment,
-        okx_observation::ReferenceRegistry::from_public("native-admission", vec![]).unwrap(),
-        budget,
-        Arc::new(recorded_support::OfflineSocket),
-    );
+    let reference =
+        okx_observation::ReferenceRegistry::from_public("native-admission", vec![]).unwrap();
+    let (market, public_ws) = if cash {
+        let client = okx_api::OkxPublicClient::with_http_transport(
+            environment,
+            budget.clone(),
+            feed.clone(),
+        )
+        .unwrap();
+        okx_market_runtime::PublicWsCoordinator::new_with_connector_and_public_client(
+            environment,
+            reference,
+            budget,
+            Arc::new(recorded_support::OfflineSocket),
+            client,
+        )
+    } else {
+        okx_market_runtime::PublicWsCoordinator::new_with_connector(
+            environment,
+            reference,
+            budget,
+            Arc::new(recorded_support::OfflineSocket),
+        )
+    };
     assert!(matches!(
         NativeFinanceRisk::from_owner(owner.clone())
             .resolved()
@@ -568,6 +683,9 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             policy.label = format!("Recorded {label}");
             policy.account_key = config.account_key.wire();
             policy.uid_fingerprint = config.account_key.verified_uid.clone();
+            if cash {
+                policy.limits.allowed_instruments = vec!["BTC-USDT".into()];
+            }
             policy
         })
         .collect();
@@ -710,6 +828,11 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             .await
             .is_err()
     );
+    // The opening must be empty. Publish a new, independent external
+    // venue order only after the actual account has been connected.
+    if let Some(row) = external_cash_algo {
+        feed.publish_external_cash_algo(row);
+    }
     // Release every source task before the test exercises the actual runtime.
     drop(capture_leases);
     drop(connected);
@@ -757,6 +880,11 @@ impl NativeFixture {
     }
 
     pub(crate) async fn finish(self) {
+        let root = self.shutdown_preserving_storage().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    pub(super) async fn shutdown_preserving_storage(self) -> PathBuf {
         assert!(
             !self.root.join("accounts").exists(),
             "one original financial SQLite only"
@@ -764,11 +892,16 @@ impl NativeFixture {
         self.registry.shutdown().await;
         let root = self.root.clone();
         let mut closed = self.owner.termination_signal();
+        let phase = self.owner.shutdown_phase();
         drop(self);
         tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
             .await
             .expect("FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP")
             .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            *phase.borrow(),
+            okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
+        );
+        root
     }
 }

@@ -86,9 +86,19 @@ impl AccountStore {
         if key.is_empty() || key.len() > 512 {
             return Err(StoreError::Invalid("INVALID_RESERVE_IDENTITY"));
         }
-        let intent = Self::find_intent_sql(tx, scope, "intent_id", id)?
+        // The attempt marker binds the original immutable request, not
+        // derivative-specific quantities. Decode the actual product plan;
+        // a cash sale uses its local reduction receipt instead.
+        let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        if intent.state != IntentState::Prepared
+        let (state, request_hash) = match product {
+            TradeIntentReadback::Contract(intent) => (intent.state, intent.request_hash),
+            TradeIntentReadback::CashSpot(intent) => (intent.state, intent.request_hash),
+            TradeIntentReadback::CashSpotSale(_) => {
+                return Err(StoreError::Invalid("SPOT_SALE_IS_NOT_ENTRY"));
+            }
+        };
+        if state != IntentState::Prepared
             || Self::admission_begin_post_at_sql(tx, scope, id)?.is_some()
         {
             return Err(StoreError::Invalid("INVALID_RESERVE_ATTEMPT_STATE"));
@@ -96,7 +106,7 @@ impl AccountStore {
         let name = format!("risk-reserve:{id}");
         if let Some(previous) = Self::operation_sql(tx, scope, &name)? {
             if previous.kind != "RISK_RESERVE_ATTEMPT"
-                || previous.request_hash != intent.request_hash
+                || previous.request_hash != request_hash
                 || previous.result_ref != key
             {
                 return Err(StoreError::Invalid("RESERVE_ATTEMPT_IDEMPOTENCY_CONFLICT"));
@@ -104,12 +114,12 @@ impl AccountStore {
         } else {
             match scope {
                 Some((i, a)) => {
-                    tx.execute("INSERT INTO operation_receipts(installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at) VALUES(?1,?2,?3,'RISK_RESERVE_ATTEMPT',?4,?5,?6)",params![i,a,name,intent.request_hash,key,now])?;
+                    tx.execute("INSERT INTO operation_receipts(installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at) VALUES(?1,?2,?3,'RISK_RESERVE_ATTEMPT',?4,?5,?6)",params![i,a,name,request_hash,key,now])?;
                 }
                 None => {
                     tx.execute(
                         "INSERT INTO operation_receipts VALUES(?1,'RISK_RESERVE_ATTEMPT',?2,?3,?4)",
-                        params![name, intent.request_hash, key, now],
+                        params![name, request_hash, key, now],
                     )?;
                 }
             }
@@ -185,6 +195,35 @@ impl AccountStore {
                     scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
                 // An absent reserve or the exact original joint HELD reserve
                 // can be rejected without a POST. An ambiguous attempt cannot.
+                // The native owner may confirm an explicit reserve denial
+                // only with the original attempt marker and absence of BOTH
+                // financial records. An ambiguous timeout never qualifies.
+                let denied = if proven_not_reserved {
+                    let marker = Self::operation_sql(tx, scope, &format!("risk-reserve:{id}"))?;
+                    let no_reservation: bool = tx.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM risk_receipts
+                         WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
+                         AND NOT EXISTS(SELECT 1 FROM risk_entries
+                         WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)",
+                        params![installation, account, id],
+                        |r| r.get(0),
+                    )?;
+                    let marker_matches = marker.is_some_and(|receipt| {
+                        receipt.request_hash == intent.request_hash
+                            && !receipt.result_ref.is_empty()
+                            && match intent.state {
+                                IntentState::Prepared => receipt.kind == "RISK_RESERVE_ATTEMPT",
+                                IntentState::Rejected => receipt.kind == "RISK_RESERVE_DENIED",
+                                _ => false,
+                            }
+                    });
+                    no_reservation
+                        && marker_matches
+                        && (intent.state != IntentState::Rejected
+                            || intent.incident.as_deref() == Some(reason))
+                } else {
+                    false
+                };
                 let reserve_evidence: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM risk_receipts
                      WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3)
@@ -231,7 +270,12 @@ impl AccountStore {
                     IntentState::Reserved => held,
                     _ => false,
                 };
-                if !admissible || proven_not_reserved || intent.exchange_order_id.is_some() {
+                if !(if proven_not_reserved {
+                    denied
+                } else {
+                    admissible
+                }) || intent.exchange_order_id.is_some()
+                {
                     return Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"));
                 }
                 (intent.state, intent.request_hash)

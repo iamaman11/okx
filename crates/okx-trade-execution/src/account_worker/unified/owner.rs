@@ -22,6 +22,7 @@ type FinanceJob = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 pub(super) struct FinanceWorkerOwner {
     sender: SyncSender<FinanceJob>,
     terminated: watch::Receiver<bool>,
+    shutdown_phase: watch::Receiver<crate::account_worker::FinanceShutdownPhase>,
     timings: Arc<super::super::SqlTimingCounters>,
 }
 
@@ -82,6 +83,8 @@ impl UnifiedFinanceHandle {
         let (sender, receiver) = sync_channel::<FinanceJob>(128);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (terminated_tx, terminated_rx) = watch::channel(false);
+        use crate::account_worker::FinanceShutdownPhase;
+        let (phase_tx, phase_rx) = watch::channel(FinanceShutdownPhase::ReceivingJobs);
         let startup_installation = installation.clone();
         std::thread::Builder::new()
             .name("okx-finance-sql".into())
@@ -101,9 +104,13 @@ impl UnifiedFinanceHandle {
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
+                phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
                 drop(db);
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
                 drop(lease);
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
                 drop(mode_lease);
+                phase_tx.send_replace(FinanceShutdownPhase::Terminated);
                 let _ = terminated_tx.send(true);
             })?;
         ready_rx
@@ -113,6 +120,7 @@ impl UnifiedFinanceHandle {
             owner: Arc::new(FinanceWorkerOwner {
                 sender,
                 terminated: terminated_rx,
+                shutdown_phase: phase_rx,
                 timings: Arc::new(crate::account_worker::SqlTimingCounters::default()),
             }),
             installation,
@@ -122,6 +130,11 @@ impl UnifiedFinanceHandle {
     pub fn termination_signal(&self) -> watch::Receiver<bool> {
         self.owner.terminated.clone()
     }
+    /// Diagnostic-only observation; the receiver does not retain the writer.
+    pub fn shutdown_phase(&self) -> watch::Receiver<crate::account_worker::FinanceShutdownPhase> {
+        self.owner.shutdown_phase.clone()
+    }
+
     /// Read-only current installation receipt, never a budget or trade grant.
     pub async fn installation_receipt(
         &self,
@@ -869,10 +882,13 @@ mod unified_finance_queue_contract_tests {
 
     fn offline_owner(sender: SyncSender<FinanceJob>) -> UnifiedFinanceHandle {
         let (_, terminated) = watch::channel(false);
+        let (_, shutdown_phase) =
+            watch::channel(crate::account_worker::FinanceShutdownPhase::ReceivingJobs);
         UnifiedFinanceHandle {
             owner: Arc::new(FinanceWorkerOwner {
                 sender,
                 terminated,
+                shutdown_phase,
                 timings: Arc::new(crate::account_worker::SqlTimingCounters::default()),
             }),
             installation: "queue-fixture".into(),

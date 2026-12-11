@@ -11,6 +11,16 @@ struct SqlTimingCounters {
     max_sql_owner_ms: AtomicU64,
 }
 
+/// Observational shutdown phase of the sole installation writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinanceShutdownPhase {
+    ReceivingJobs,
+    ClosingSqlite,
+    ReleasingWriterLease,
+    ReleasingAuthorityLease,
+    Terminated,
+}
+
 /// Diagnostic-only timings for jobs that reached this account's SQL owner.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct AccountSqlTimingV1 {

@@ -713,6 +713,57 @@ impl AccountStore {
         Ok(Some((saved.base_debit, saved.source_digest)))
     }
 
+    /// Re-attest the immutable purchase and its current covered fee/bill
+    /// evidence without writing a new settlement or accepting late costs.
+    /// Both active protected exposure and final release need this proof.
+    pub(crate) fn verify_cash_entry_settlement_sources_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        entry: &EntrySettlementEvidence,
+        reason: &'static str,
+    ) -> StoreResult<()> {
+        let denied = || StoreError::Invalid(reason);
+        let mut frontier = i64::MAX;
+        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
+            let cursor = Self::entry_settlement_cursor_sql(tx, Some(scope), source, partition)?
+                .ok_or_else(denied)?;
+            if cursor.generation <= 0
+                || !cursor.cursor.is_empty()
+                || !cursor.coverage_gaps.is_empty()
+            {
+                return Err(denied());
+            }
+            frontier = frontier.min(cursor.watermark);
+        }
+        let changes = tx.total_changes();
+        if Self::bind_terminal_entry_settlement_sql(
+            tx,
+            Some(scope),
+            id,
+            entry.venue_update_ms,
+            entry.venue_filled_quantity,
+            frontier,
+        )? != *entry
+            || tx.total_changes() != changes
+        {
+            return Err(denied());
+        }
+        // Also check the latest covered frontier, not just the frozen entry
+        // receipt: later unmatched cash fees invalidate the proof.
+        let current = Self::intent_fee_bill_evidence_sql(tx, Some(scope), id, frontier)?;
+        if current.fill.filled_quantity != entry.venue_filled_quantity
+            || current
+                .fill
+                .gross_notional_usdt
+                .checked_add(current.conservative_verified_fee_usdt)
+                != Some(entry.booked_notional_and_fee_usdt)
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     /// Before releasing a positive SPOT entry, prove conservation of its
     /// native BASE against every reducing execution and immutable receipt.
     /// No empty/missing lot, derivative position census, or stale ACK can
@@ -748,43 +799,13 @@ impl AccountStore {
         {
             return Err(denied());
         }
-        let mut frontier = i64::MAX;
-        for (source, partition) in [("fills", "SPOT"), ("bills", "account")] {
-            let cursor = Self::entry_settlement_cursor_sql(tx, Some(scope), source, partition)?
-                .ok_or_else(denied)?;
-            if cursor.generation <= 0
-                || !cursor.cursor.is_empty()
-                || !cursor.coverage_gaps.is_empty()
-            {
-                return Err(denied());
-            }
-            frontier = frontier.min(cursor.watermark);
-        }
-        let changes = tx.total_changes();
-        if Self::bind_terminal_entry_settlement_sql(
+        Self::verify_cash_entry_settlement_sources_sql(
             tx,
-            Some(scope),
+            scope,
             id,
-            entry.venue_update_ms,
-            entry.venue_filled_quantity,
-            frontier,
-        )? != *entry
-            || tx.total_changes() != changes
-        {
-            return Err(denied());
-        }
-        // Also check the latest covered frontier, not only the frozen entry
-        // receipt: later unmatched cash fees must prevent release.
-        let current = Self::intent_fee_bill_evidence_sql(tx, Some(scope), id, frontier)?;
-        if current.fill.filled_quantity != entry.venue_filled_quantity
-            || current
-                .fill
-                .gross_notional_usdt
-                .checked_add(current.conservative_verified_fee_usdt)
-                != Some(entry.booked_notional_and_fee_usdt)
-        {
-            return Err(denied());
-        }
+            entry,
+            "SPOT_CENTRAL_FLAT_UNPROVEN",
+        )?;
         let mut acquired = Decimal::ZERO;
         let mut gross = Decimal::ZERO;
         let mut query = tx.prepare(
@@ -829,6 +850,21 @@ impl AccountStore {
             return Err(denied());
         }
         for claim in &claims {
+            // Distinguish a valid stop receipt awaiting a later census from
+            // missing or inconsistent ownership. Do not waive the strict
+            // post-commit source frontier used by the release verifier.
+            if let Some(terminal) = Self::operation_sql(
+                tx,
+                Some(scope),
+                &format!("cash-stop-terminal:{}", claim.client_order_id),
+            )? && terminal.kind == "CASH_SPOT_STOP_TERMINAL"
+                && terminal.request_hash == claim.original_plan_hash
+                && read_floor <= terminal.committed_at
+            {
+                return Err(StoreError::Invalid(
+                    "SPOT_STOP_TERMINAL_CENSUS_PRECEDES_RECEIPT",
+                ));
+            }
             let (debit, digest) =
                 Self::cash_stop_attempt_release_sql(tx, scope, claim, read_floor)?
                     .ok_or_else(denied)?;

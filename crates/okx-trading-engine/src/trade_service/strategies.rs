@@ -957,6 +957,11 @@ impl TradeService {
     }
 
     #[cfg(test)]
+    pub(crate) async fn recorded_recovery_turn(&self) {
+        self.recovery_turn().await;
+    }
+
+    #[cfg(test)]
     pub(crate) async fn recorded_strategy_turn(&self) {
         self.strategy_decisions_turn().await;
     }

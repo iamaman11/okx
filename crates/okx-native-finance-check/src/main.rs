@@ -34,7 +34,7 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 21] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -71,6 +71,16 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 21] = [
     // actual exchange timestamps and bounded 3s/8s SQL/task deadlines.
     "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only",
     "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+    // CI 48776590839: these fixtures also depend on real source ages,
+    // SQL admission deadlines and (for crash recovery) a real child process.
+    // Preserve all internal concurrency, deadlines and mandatory assertions.
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_rejects_fresh_unowned_venue_increment",
+    "accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_after_create_recovers_original_unknown",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_100_callers_one_send_policy_cas_and_payload_conflict",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_all_failed_envelope_preserves_bound_rejection",
+    "accounts::native_trade_contracts::native_multiaccount::risk_book_contract_native_two_accounts_share_budget_and_isolate_public_capital_receipts",
+    "accounts::native_trade_contracts::native_multiaccount_reserve::risk_book_contract_native_two_accounts_concurrent_owner_reserves_share_entry_cap",
+    "accounts::native_trade_contracts::native_observation::native_order_observation_requires_exact_plan_and_replays_terminal_once",
 ];
 struct LibtestGroup {
     label: &'static str,
@@ -629,7 +639,7 @@ mod timing_tests {
         let opening = "accounts::native_trade_contracts::risk_book_contract_native_maintenance_installs_original_opening_before_market_admission";
         assert!(!actual[0].names.contains(opening));
         assert!(actual[1].names.contains(opening));
-        assert_eq!(actual[0].names.len(), 46);
+        assert_eq!(actual[0].names.len(), 39);
         assert_eq!(actual[1].names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
         // No other package may silently acquire a relaxed schedule.
         for package in [

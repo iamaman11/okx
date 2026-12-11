@@ -16,7 +16,7 @@ async fn close(owner: UnifiedFinanceHandle) {
     if !*stopped.borrow() {
         tokio::time::timeout(OPERATION_BUDGET, stopped.changed())
             .await
-            .unwrap()
+            .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
             .unwrap();
     }
     assert!(*stopped.borrow());
@@ -45,7 +45,7 @@ async fn risk_book_contract_fresh_owner_bounded_financial_workload_and_reopen() 
                     handle.assign_capital(fixture::account(), cmd.clone()),
                 )
                 .await
-                .unwrap()
+                .expect("NATIVE_OWNER_CAPITAL_ASSIGN_TIMEOUT")
                 .unwrap();
                 assert!(started.elapsed() < OPERATION_BUDGET);
                 (cmd, result.receipt, started.elapsed().as_micros() as u64)

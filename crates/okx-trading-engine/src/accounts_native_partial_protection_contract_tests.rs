@@ -38,11 +38,14 @@ async fn risk_book_contract_native_safety_cancel_unavailable_ack_is_not_reposted
         raw_response: vec![0xff],
     });
     for turn in 0..2 {
-        // Each explicit safety assessment obtains its own real clock evidence
-        // before the durable claim; the second claim must still refuse POST.
-        fixture.feed.expect_public_clock(envelope(
-            json!([{"ts":jiff::Timestamp::now().as_millisecond().to_string()}]),
-        ));
+        // Clock/rate admission belongs only to a possible new send.
+        // The second assessment reads the durable claim before admission
+        // and must neither request a fresh mutation clock nor repeat POST.
+        if turn == 0 {
+            fixture.feed.expect_public_clock(envelope(
+                json!([{"ts":jiff::Timestamp::now().as_millisecond().to_string()}]),
+            ));
+        }
         order_cumulative(
             &fixture.feed,
             OPEN_ORDER,

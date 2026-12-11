@@ -1445,6 +1445,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $covered = @(($manifestJson | ConvertFrom-Json).witnesses)
           $ownerTestLines = [System.Collections.Generic.List[string]]::new()
+          # One exact roster selects and executes these mandatory real-clock
+          # witnesses serially; no deadlines or assertions change.
+          $serialLifecycle = @(
+            'accounts::native_trade_contracts::native_recorded_cash_buy_lost_ack_and_status_use_one_original_send',
+            'accounts::native_trade_contracts::native_recorded_cash_zero_fill_releases_original_central_reservation',
+            'accounts::native_trade_contracts::native_recorded_cash_full_sale_releases_original_central_reservation',
+            'accounts::native_trade_contracts::native_recorded_cash_partial_buy_cancel_protect_and_sell_owned_base',
+            'accounts::native_trade_contracts::native_recorded_cash_partial_sale_rearms_remaining_owned_base',
+            'accounts::native_trade_contracts::native_recorded_cash_triggered_stop_two_children_settle_flat',
+            'accounts::native_trade_contracts::native_crash::native_recorded_cash_os_kill_preserves_pending_stop_release',
+            'trade_service::census::cash_inventory_tests::cash_opening_rejects_external_algo_before_first_local_intent',
+            'trade_service::entry_settlement::direct_tests::native_entry_preconditions_reject_before_financial_mutation',
+            'trade_service::recovery::tests::restored_flat_clears'
+          )
           foreach ($package in $packages) {
             $testArgs = @('--skip','accounts::native_trade_contracts::native_engine_research::engine_maintenance_and_stop_remain_independent_of_heavy_research_and_disconnect','--skip','accounts::native_trade_contracts::native_engine_research::mcp_http_durable_object_wss_native_finance_stays_readable_under_heavy_research','--skip','trade_service::protection_cleanup::protection_cleanup_direct_tests::','--test-threads','2')
             # OS-kill is checked exclusively in the finance/isolated job.
@@ -1454,6 +1468,12 @@ jobs:
               # termination and SQLite lease within 3s. Do not race their
               # clocks against hundreds of independent Engine fixtures.
               $testArgs += @('--skip','accounts::native_connect_contracts::')
+              foreach ($testName in $serialLifecycle) {
+                if (@($covered | Where-Object { $_.package -eq $package -and $_.test -eq $testName }).Count -ne 0) {
+                  throw "NATIVE_LIFECYCLE_WITNESS_ALREADY_IN_COLLECTOR_$testName"
+                }
+                $testArgs += @('--skip',$testName)
+              }
               # Terminal-release fixtures share real-clock policy/readiness
               # deadlines with the source-frontier tests. Keep all three
               # mandatory in the explicitly counted serial step below.
@@ -1493,6 +1513,22 @@ jobs:
             }
             if (@($passedByTarget | Where-Object { $_ -gt 0 }).Count -eq 0) {
               throw "NATIVE_REGRESSION_PACKAGE_ZERO_EXECUTED_TESTS_$package"
+            }
+          }
+          if ($packages -contains 'okx-trading-engine') {
+            foreach ($testName in $serialLifecycle) {
+              $started = [System.Diagnostics.Stopwatch]::StartNew()
+              $output = & cargo test --locked -p okx-trading-engine --lib $testName -- --exact --test-threads 1 2>&1
+              $code = $LASTEXITCODE
+              $started.Stop()
+              $output | Out-Host
+              Write-Host "NATIVE_SERIAL_LIFECYCLE test=$testName wall_ms=$($started.ElapsedMilliseconds) exit=$code"
+              if ($code -ne 0) { exit $code }
+              $log = $output -join "`n"
+              if ($log -notmatch ('(?m)^test ' + [regex]::Escape($testName) + ' \.\.\. ok$') -or
+                  $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out;') {
+                throw "NATIVE_SERIAL_LIFECYCLE_WITNESS_NOT_EXECUTED_$testName"
+              }
             }
           }
           if ($env:NATIVE_REGRESSION_SUITE -eq 'host') {

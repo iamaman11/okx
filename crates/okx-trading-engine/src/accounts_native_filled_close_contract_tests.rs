@@ -88,16 +88,19 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
         .await;
     stop_captured_readiness(readiness_stop, readiness_task).await;
     let first = first_result.expect("original Native Execute before signed fill");
+    // Report the actual admission refusal before the secondary fixture
+    // counter assertion can hide it from the financial collector.
+    assert_eq!(
+        first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{first}"
+    );
     assert_eq!(
         fixture
             .market_boundary
             .independent_inventory_scans
             .load(Ordering::SeqCst),
-        2
-    );
-    assert_eq!(
-        first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
-        "{first}"
+        2,
+        "successful admission must consume both independent inventory reads"
     );
     let entry = first["intent_id"].as_str().unwrap().to_owned();
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);

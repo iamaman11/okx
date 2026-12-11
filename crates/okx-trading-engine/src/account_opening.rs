@@ -29,12 +29,20 @@ pub(crate) async fn capture_opening(
                 crate::source_capture::snapshot_failure_code(&error).into(),
             )
         })?;
-        let algos = observer
-            .pending_derivative_risk_algos()
-            .await
-            .map_err(|_| {
-                AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into())
-            })?;
+        // Cash mode must prove the whole account, including external SPOT
+        // algos, before the original SQL owner can initialize an opening.
+        let (algo_complete, algo_rows) = if first.account_level == "1" {
+            observer
+                .pending_account_algo_risk_until(deadline.into_std())
+                .await
+                .map(|inventory| (inventory.complete_within_bound, inventory.rows))
+        } else {
+            observer
+                .pending_derivative_risk_algos()
+                .await
+                .map(|inventory| (inventory.complete_within_bound, inventory.rows))
+        }
+        .map_err(|_| AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into()))?;
         let last = observer.snapshot().await.map_err(|error| {
             AgentError::FinancialCaptureTask(
                 crate::source_capture::snapshot_failure_code(&error).into(),
@@ -50,12 +58,14 @@ pub(crate) async fn capture_opening(
         if !first
             .balance
             .same_values_ignoring_update_times(&last.balance)
+            || first.account_level != last.account_level
+            || first.position_mode != last.position_mode
             || first.positions != last.positions
             || first.pending_orders != last.pending_orders
         {
             continue;
         }
-        if !algos.complete_within_bound {
+        if !algo_complete {
             return Err(AgentError::FinancialCaptureTask(
                 "ACCOUNT_ALGO_COVERAGE_INCOMPLETE".into(),
             ));
@@ -101,7 +111,7 @@ pub(crate) async fn capture_opening(
             observed_at,
             positions,
             orders: last.pending_orders.len(),
-            conditional_orders: algos.rows,
+            conditional_orders: algo_rows,
             liabilities,
             balances,
         };
