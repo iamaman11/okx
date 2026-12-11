@@ -815,7 +815,7 @@ impl TradeService {
             CentralRelease::Blocked {
                 reason_code: "SPOT_STOP_OWNED_BELOW_MINIMUM",
             }
-        } else if flat_candidate && super::super::cash_spot::CASH_EXECUTION_ACCEPTED {
+        } else if flat_candidate && self.cash_submission_accepted() {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
             match self.release_cash_terminal(r, &intent, order).await {
                 Ok(()) => CentralRelease::Verified {

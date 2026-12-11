@@ -131,9 +131,7 @@ impl UnifiedFinanceHandle {
         self.owner.terminated.clone()
     }
     /// Diagnostic-only observation; the receiver does not retain the writer.
-    pub fn shutdown_phase(
-        &self,
-    ) -> watch::Receiver<crate::account_worker::FinanceShutdownPhase> {
+    pub fn shutdown_phase(&self) -> watch::Receiver<crate::account_worker::FinanceShutdownPhase> {
         self.owner.shutdown_phase.clone()
     }
 
@@ -884,10 +882,13 @@ mod unified_finance_queue_contract_tests {
 
     fn offline_owner(sender: SyncSender<FinanceJob>) -> UnifiedFinanceHandle {
         let (_, terminated) = watch::channel(false);
+        let (_, shutdown_phase) =
+            watch::channel(crate::account_worker::FinanceShutdownPhase::ReceivingJobs);
         UnifiedFinanceHandle {
             owner: Arc::new(FinanceWorkerOwner {
                 sender,
                 terminated,
+                shutdown_phase,
                 timings: Arc::new(crate::account_worker::SqlTimingCounters::default()),
             }),
             installation: "queue-fixture".into(),

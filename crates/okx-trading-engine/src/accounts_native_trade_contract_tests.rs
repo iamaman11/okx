@@ -62,6 +62,10 @@ async fn risk_book_contract_native_capture_and_public_execute_require_original_o
 }
 
 fn record_cash_quote(feed: &RecordedAccountHttp, current_ticker: bool) {
+    record_cash_quote_with_lot(feed, current_ticker, "0.0001");
+}
+
+fn record_cash_quote_with_lot(feed: &RecordedAccountHttp, current_ticker: bool, lot: &str) {
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     for (path, query, row) in [
         (
@@ -69,7 +73,7 @@ fn record_cash_quote(feed: &RecordedAccountHttp, current_ticker: bool) {
             vec![("instType", "SPOT"), ("instId", "BTC-USDT")],
             json!({
                 "instType":"SPOT","instId":"BTC-USDT","state":"live","ruleType":"normal",
-                "baseCcy":"BTC","quoteCcy":"USDT","tickSz":"0.1","lotSz":"0.0001",
+                "baseCcy":"BTC","quoteCcy":"USDT","tickSz":"0.1","lotSz":lot,
                 "minSz":"0.0001","maxLmtSz":"100","maxLmtAmt":"100000",
                 "maxMktSz":"100000","maxMktAmt":"100000","maxStopSz":"100000","groupId":"4"
             }),
@@ -226,15 +230,47 @@ async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_pos
 
 #[tokio::test]
 async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
-    recorded_cash_lifecycle(false).await;
+    recorded_cash_lifecycle(CashLifecycleCase::Residual).await;
 }
 
 #[tokio::test]
 async fn native_recorded_cash_zero_fill_releases_original_central_reservation() {
-    recorded_cash_lifecycle(true).await;
+    recorded_cash_lifecycle(CashLifecycleCase::ZeroFill).await;
 }
 
-async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
+#[tokio::test]
+async fn native_recorded_cash_full_sale_releases_original_central_reservation() {
+    recorded_cash_lifecycle(CashLifecycleCase::FlatSale).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CashLifecycleCase {
+    Residual,
+    ZeroFill,
+    FlatSale,
+}
+
+async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
+    // At 0.1% base fee, gross 0.009009 - 0.000009009 equals
+    // sale 0.008991 + 0.000008991 exactly. Both quantities obey
+    // the same 0.000001 lot; no dust forgiveness or rounding to zero.
+    let flat = case == CashLifecycleCase::FlatSale;
+    let lot = if flat { "0.000001" } else { "0.0001" };
+    let budget = if flat { "9.0181" } else { "10" };
+    let gross = if flat { "0.009009" } else { "0.0099" };
+    let buy_fee = if flat { "-0.000009009" } else { "-0.0000099" };
+    let owned = if flat { "0.008999991" } else { "0.0098901" };
+    let owned_usd = if flat { "8.999991" } else { "9.8901" };
+    let quote_after_buy = if flat { "90.991" } else { "90.1" };
+    let nav_after_buy = if flat { "99.990991" } else { "99.9901" };
+    let sold_base = if flat { "0.008991" } else { "0.0098" };
+    let sale_fee = if flat { "-0.000008991" } else { "-0.0000098" };
+    let debit = if flat { "0.008999991" } else { "0.0098098" };
+    let negative_debit = format!("-{debit}");
+    let residual = if flat { "0" } else { "0.0000803" };
+    let residual_usd = if flat { "0" } else { "0.0803" };
+    let quote_after_sale = if flat { "99.982" } else { "99.9" };
+    let nav_after_sale = if flat { "99.982" } else { "99.9803" };
     // All clients are finite recorded transports, not actual OKX credentials.
     // The per-instance test-only switch leaves every financial check intact.
     let mut fixture = cash_fixture().await;
@@ -244,12 +280,12 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     open_cash_campaign(&fixture).await;
     fixture.feed.expect_current_public_clock();
     for _ in 0..3 {
-        record_cash_quote(&fixture.feed, true);
+        record_cash_quote_with_lot(&fixture.feed, true, lot);
     }
     let request: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_cash_recorded_buy_001",
         "operation":"open","strategy_instance":"manual","instrument":"BTC-USDT",
-        "side":"long","sizing":{"entry_budget_usd":"10"},
+        "side":"long","sizing":{"entry_budget_usd":budget},
         "order":{"type":"limit","limit_price":"1000","max_slippage_bps":0},
         "protection":{"stop_price":"900"},"expires_in_ms":10000
     }))
@@ -260,7 +296,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         path: "/api/v5/trade/order".into(),
         expected_body: json!({
             "instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"limit",
-            "sz":"0.0099","px":"1000","tradeQuoteCcy":"USDT","pxAmendType":"0",
+            "sz":gross,"px":"1000","tradeQuoteCcy":"USDT","pxAmendType":"0",
             "clOrdId":"__REQUEST_CL_ORD_ID__"
         }),
         raw_response: envelope(json!([{
@@ -306,7 +342,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
             raw_response: envelope(json!([{
                 "instId":"BTC-USDT","ordId":"native-cash-buy-001",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
-                "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+                "tdMode":"cash","ordType":"limit","px":"1000","sz":gross,
                 "accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at
             }])),
         });
@@ -345,7 +381,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     .await
     .expect("recorded cash fill capture boundary");
 
-    if cancel_without_fill {
+    if case == CashLifecycleCase::ZeroFill {
         // The venue terminates the original live order without execution.
         // This is an independent signed read, not a local cancellation or
         // a manufactured zero fill. No balance or history event is added.
@@ -358,7 +394,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
                 raw_response: envelope(json!([{
                     "instId":"BTC-USDT","ordId":"native-cash-buy-001",
                     "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
-                    "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+                    "tdMode":"cash","ordType":"limit","px":"1000","sz":gross,
                     "accFillSz":"0","avgPx":"","state":"canceled","cTime":at,"uTime":canceled_at
                 }])),
             });
@@ -398,12 +434,12 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         path: "/api/v5/account/balance".into(),
         required_query: vec![],
         raw_response: envelope(json!([{
-            "totalEq":"99.9901","adjEq":"99.9901","uTime":filled_at,
+            "totalEq":nav_after_buy,"adjEq":nav_after_buy,"uTime":filled_at,
             "details":[
-                {"ccy":"USDT","eq":"90.1","eqUsd":"90.1","cashBal":"90.1",
-                 "availEq":"90.1","availBal":"90.1","frozenBal":"0","liab":"0","uTime":filled_at},
-                {"ccy":"BTC","eq":"0.0098901","eqUsd":"9.8901","cashBal":"0.0098901",
-                 "availEq":"0.0098901","availBal":"0.0098901","frozenBal":"0","liab":"0",
+                {"ccy":"USDT","eq":quote_after_buy,"eqUsd":quote_after_buy,"cashBal":quote_after_buy,
+                 "availEq":quote_after_buy,"availBal":quote_after_buy,"frozenBal":"0","liab":"0","uTime":filled_at},
+                {"ccy":"BTC","eq":owned,"eqUsd":owned_usd,"cashBal":owned,
+                 "availEq":owned,"availBal":owned,"frozenBal":"0","liab":"0",
                  "uTime":filled_at}
             ]
         }])),
@@ -422,15 +458,15 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         raw_response: envelope(json!([{
             "instId":"BTC-USDT","ordId":"native-cash-buy-001",
             "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
-            "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
-            "accFillSz":"0.0099","avgPx":"1000","state":"filled","cTime":at,"uTime":filled_at
+            "tdMode":"cash","ordType":"limit","px":"1000","sz":gross,
+            "accFillSz":gross,"avgPx":"1000","state":"filled","cTime":at,"uTime":filled_at
         }])),
     });
     let fill = json!([{
         "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-buy-001",
         "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-buy-trade-001",
         "billId":"cash-buy-bill-001","subType":"1","side":"buy","posSide":"net",
-        "fillPx":"1000","fillSz":"0.0099","fillPnl":"0","fee":"-0.0000099",
+        "fillPx":"1000","fillSz":gross,"fillPnl":"0","fee":buy_fee,
         "feeCcy":"BTC","ts":filled_at,"fillTime":filled_at
     }]);
     for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
@@ -453,7 +489,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
             "billId":"cash-buy-bill-001","instType":"SPOT","instId":"BTC-USDT",
             "ordId":"native-cash-buy-001","tradeId":"cash-buy-trade-001",
             "clOrdId":"__REQUEST_CL_ORD_ID__","ccy":"BTC","type":"2","subType":"1",
-            "balChg":"0.0098901","fee":"-0.0000099","pnl":"","ts":filled_at
+            "balChg":owned,"fee":buy_fee,"pnl":"","ts":filled_at
         }])),
     });
     // A filled buy owns net base only. Its independent stop is sized
@@ -468,14 +504,14 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         1,
     )
     .unwrap();
-    record_cash_quote(&fixture.feed, true);
+    record_cash_quote_with_lot(&fixture.feed, true, lot);
     fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order-algo".into(),
         expected_body: json!({
             "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
-            "sz":"0.0098","tradeQuoteCcy":"USDT","algoClOrdId":stop_client,
+            "sz":sold_base,"tradeQuoteCcy":"USDT","algoClOrdId":stop_client,
             "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
         }),
         raw_response: envelope(json!([{
@@ -488,7 +524,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         required_query: vec![("algoClOrdId".into(), stop_client.clone())],
         raw_response: envelope(json!([{
             "instId":"BTC-USDT","algoId":"123456789","algoClOrdId":stop_client,
-            "state":"live","sz":"0.0098","side":"sell","posSide":"net","tdMode":"cash",
+            "state":"live","sz":sold_base,"side":"sell","posSide":"net","tdMode":"cash",
             "ordType":"conditional","slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
         }])),
     });
@@ -511,7 +547,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         "{settled}"
     );
     // Gross 0.0099 BTC minus the independently billed 0.0000099 BTC.
-    assert_eq!(data["local_owned_base"], "0.0098901", "{settled}");
+    assert_eq!(data["local_owned_base"], owned, "{settled}");
     assert_eq!(data["financial_complete"], false, "{settled}");
     assert_eq!(
         data["protection"]["state"], "live_order_verified",
@@ -522,11 +558,11 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         "{settled}"
     );
     assert_eq!(
-        data["protection"]["upper_base_debit"], "0.0098098",
+        data["protection"]["upper_base_debit"], debit,
         "{settled}"
     );
     assert_eq!(
-        data["protection"]["modeled_owned_remainder"], "0.0000803",
+        data["protection"]["modeled_owned_remainder"], residual,
         "{settled}"
     );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
@@ -537,7 +573,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     // The independently observed live stop now appears in account inventory.
     let live_stop = json!({
         "instType":"SPOT","instId":"BTC-USDT","algoId":"123456789",
-        "algoClOrdId":stop_client,"state":"live","sz":"0.0098","side":"sell",
+        "algoClOrdId":stop_client,"state":"live","sz":sold_base,"side":"sell",
         "posSide":"net","tdMode":"cash","ordType":"conditional",
         "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
     });
@@ -558,8 +594,8 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
             raw_response: envelope(json!([{
                 "instId":"BTC-USDT","ordId":"native-cash-buy-001",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
-                "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
-                "accFillSz":"0.0099","avgPx":"1000","state":"filled",
+                "tdMode":"cash","ordType":"limit","px":"1000","sz":gross,
+                "accFillSz":gross,"avgPx":"1000","state":"filled",
                 "cTime":at,"uTime":filled_at
             }])),
         });
@@ -578,7 +614,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         )
         .await
         .unwrap();
-    assert_eq!(repeated["data"]["local_owned_base"], "0.0098901");
+    assert_eq!(repeated["data"]["local_owned_base"], owned);
     assert_eq!(
         repeated["data"]["protection"]["state"],
         "live_order_verified"
@@ -626,7 +662,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     record_stop(canceled_stop.clone());
     filled_fixture::history(&fixture.feed, None);
     for _ in 0..3 {
-        record_cash_quote(&fixture.feed, true);
+        record_cash_quote_with_lot(&fixture.feed, true, lot);
     }
     fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
@@ -634,7 +670,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         path: "/api/v5/trade/order".into(),
         expected_body: json!({
             "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"ioc",
-            "sz":"0.0098","px":"999","tradeQuoteCcy":"USDT","pxAmendType":"0",
+            "sz":sold_base,"px":"999","tradeQuoteCcy":"USDT","pxAmendType":"0",
             "clOrdId":"__REQUEST_CL_ORD_ID__"
         }),
         raw_response: envelope(json!([{
@@ -690,12 +726,12 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
                 path: "/api/v5/account/balance".into(),
                 required_query: vec![],
                 raw_response: envelope(json!([{
-                    "totalEq":"99.9803","adjEq":"99.9803","uTime":sold_at,
+                    "totalEq":nav_after_sale,"adjEq":nav_after_sale,"uTime":sold_at,
                     "details":[
-                        {"ccy":"USDT","eq":"99.9","eqUsd":"99.9","cashBal":"99.9",
-                         "availEq":"99.9","availBal":"99.9","frozenBal":"0","liab":"0","uTime":sold_at},
-                        {"ccy":"BTC","eq":"0.0000803","eqUsd":"0.0803","cashBal":"0.0000803",
-                         "availEq":"0.0000803","availBal":"0.0000803","frozenBal":"0","liab":"0",
+                        {"ccy":"USDT","eq":quote_after_sale,"eqUsd":quote_after_sale,"cashBal":quote_after_sale,
+                         "availEq":quote_after_sale,"availBal":quote_after_sale,"frozenBal":"0","liab":"0","uTime":sold_at},
+                        {"ccy":"BTC","eq":residual,"eqUsd":residual_usd,"cashBal":residual,
+                         "availEq":residual,"availBal":residual,"frozenBal":"0","liab":"0",
                          "uTime":sold_at}
                     ]
                 }])),
@@ -710,8 +746,8 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
             raw_response: envelope(json!([{
                 "instId":"BTC-USDT","ordId":"native-cash-sale-001",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"net",
-                "tdMode":"cash","ordType":"ioc","px":"999","sz":"0.0098",
-                "accFillSz":"0.0098","avgPx":"1000","state":"filled",
+                "tdMode":"cash","ordType":"ioc","px":"999","sz":sold_base,
+                "accFillSz":sold_base,"avgPx":"1000","state":"filled",
                 "cTime":sold_at,"uTime":sold_at
             }])),
         });
@@ -720,7 +756,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-sale-001",
         "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-sale-trade-001",
         "billId":"cash-sale-bill-001","subType":"2","side":"sell","posSide":"net",
-        "fillPx":"1000","fillSz":"0.0098","fillPnl":"0","fee":"-0.0000098",
+        "fillPx":"1000","fillSz":sold_base,"fillPnl":"0","fee":sale_fee,
         "feeCcy":"BTC","ts":sold_at,"fillTime":sold_at
     }]);
     let record_sale_history = |fills: Value, bills: Value| {
@@ -771,7 +807,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         "billId":"cash-sale-bill-001","instType":"SPOT","instId":"BTC-USDT",
         "ordId":"native-cash-sale-001","tradeId":"cash-sale-trade-001",
         "clOrdId":"__REQUEST_CL_ORD_ID__","ccy":"BTC","type":"2","subType":"2",
-        "balChg":"-0.0098098","fee":"-0.0000098","pnl":"","ts":billed_at
+        "balChg":negative_debit,"fee":sale_fee,"pnl":"","ts":billed_at
     }]);
     record_sale_order();
     record_sale_history(json!([]), sale_bill.clone());
@@ -786,7 +822,7 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         "{settled_sale}"
     );
     assert_eq!(settled_sale["data"]["local_reserve_released"], true);
-    assert_eq!(settled_sale["data"]["local_owned_base"], "0.0000803");
+    assert_eq!(settled_sale["data"]["local_owned_base"], residual);
 
     // Replayed signed history must not debit the remaining lot again.
     record_sale_order();
@@ -804,16 +840,17 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         replayed_sale["data"]["financial_complete"], true,
         "{replayed_sale}"
     );
-    assert_eq!(replayed_sale["data"]["local_owned_base"], "0.0000803");
+    assert_eq!(replayed_sale["data"]["local_owned_base"], residual);
 
-    // Local sale release is not closure of the original purchase. The
-    // retained owned BTC is below the signed instrument minimum; neither
-    // a new stop nor release of original central risk may follow.
+    // Local sale release alone does not close the original purchase.
+    // Independent original Status proves either exact zero or retained dust.
     record_filled_buy();
     record_stop(canceled_stop);
     filled_fixture::history(&fixture.feed, None);
-    record_cash_quote(&fixture.feed, true);
-    fixture.feed.expect_current_public_clock();
+    if !flat {
+        record_cash_quote_with_lot(&fixture.feed, true, lot);
+        fixture.feed.expect_current_public_clock();
+    }
     let remaining = fixture
         .trade
         .trade(
@@ -826,24 +863,31 @@ async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
         .await
         .unwrap();
     assert_eq!(
-        remaining["data"]["local_owned_base"], "0.0000803",
+        remaining["data"]["local_owned_base"], residual,
         "{remaining}"
     );
-    assert_eq!(
-        remaining["data"]["financial_complete"], false,
-        "{remaining}"
-    );
-    assert_eq!(remaining["data"]["central_release"]["state"], "blocked");
-    assert_eq!(
-        remaining["data"]["reason_code"], "SPOT_STOP_OWNED_BELOW_MINIMUM",
-        "{remaining}"
-    );
-    assert_eq!(remaining["data"]["protection"]["state"], "pending");
+    if flat {
+        assert_eq!(remaining["data"]["financial_complete"], true, "{remaining}");
+        assert_eq!(remaining["data"]["remaining_exposure"], "zero");
+        assert_eq!(remaining["data"]["central_release"]["state"], "verified");
+        assert_eq!(
+            remaining["data"]["central_release"]["proof"],
+            "SPOT_FULL_CLOSE_TERMINAL"
+        );
+    } else {
+        assert_eq!(remaining["data"]["financial_complete"], false, "{remaining}");
+        assert_eq!(remaining["data"]["central_release"]["state"], "blocked");
+        assert_eq!(
+            remaining["data"]["reason_code"], "SPOT_STOP_OWNED_BELOW_MINIMUM",
+            "{remaining}"
+        );
+        assert_eq!(remaining["data"]["protection"]["state"], "pending");
+    }
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);
-    verify_cash_storage_after_reopen(fixture, &reference, Some(&sale_id), "0.0000803").await;
+    verify_cash_storage_after_reopen(fixture, &reference, Some(&sale_id), residual).await;
 }
 
 async fn verify_cash_storage_after_reopen(
@@ -856,7 +900,11 @@ async fn verify_cash_storage_after_reopen(
     let installation = fixture.owner.installation_id().to_owned();
     let account = fixture.config.account_key.wire();
     let campaign = fixture.campaign.clone();
-    let before = fixture.owner.campaign_summary(campaign.clone()).await.unwrap();
+    let before = fixture
+        .owner
+        .campaign_summary(campaign.clone())
+        .await
+        .unwrap();
     let root = fixture.shutdown_preserving_storage().await;
     // The old connection and both filesystem leases are gone. Read the
     // original database through the same production owner, not a copied
@@ -909,8 +957,7 @@ async fn verify_cash_storage_after_reopen(
         .await
         .unwrap();
     let owned =
-        okx_trade_execution::finance::cash_spot_owned_base("BTC-USDT", purchase_id, &lots)
-            .unwrap();
+        okx_trade_execution::finance::cash_spot_owned_base("BTC-USDT", purchase_id, &lots).unwrap();
     assert_eq!(owned.normalize().to_string(), expected_owned);
     let after = reopened.campaign_summary(campaign).await.unwrap();
     assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
