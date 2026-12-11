@@ -9,7 +9,7 @@ use crate::accounts::native_trade_contracts::{
 };
 use crate::accounts::recorded_support::{RecordedGet, RecordedPost};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn terminal_coverage_requires_all_frontiers_without_refreshing_source() {
