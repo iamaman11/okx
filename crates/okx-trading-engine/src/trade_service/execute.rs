@@ -1524,13 +1524,12 @@ impl TradeService {
             .map_err(err)?;
         let generation = r.private_ws.status().await.connection_generation;
         let before_reserve = async {
-            // Independent signed reads use the same original deadline.
-            // Waiting for the market before starting the cohort scan ages
-            // the quote unnecessarily; neither result alone grants risk.
-            let ((current, sources), census) = tokio::try_join!(
-                self.reobserve_cash_buy(r, &prepared.plan, until),
-                self.census_until(state, until),
-            )?;
+            // The account-wide inventory can require multiple rate-admitted
+            // reads. Observe the shorter-lived quote after the census, not
+            // in parallel with its longest phase. Both retain their original
+            // timestamps and must pass the same owner-side freshness gates.
+            let census = self.census_until(state, until).await?;
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
             if generation == 0 || r.private_ws.status().await.connection_generation != generation {
                 return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
             }
@@ -1606,20 +1605,20 @@ impl TradeService {
             return Ok(uncertain(&id, "SPOT_RESERVATION_RECEIPT_MISMATCH"));
         }
         let post = async {
-            // Both observations start only after HELD. Bind the independent
-            // account census to the reserved conversion and require the new
-            // cash observation to agree before the existing SQL CAS.
-            let ((current, sources), (census, causal_proof)) = tokio::try_join!(
-                self.reobserve_cash_buy(r, &prepared.plan, until),
-                self.census_after_held(
+            // Both observations start only after HELD. Finish the slower
+            // cohort inventory before obtaining the short-lived cash quote.
+            // The original census proof, FX check and SQL CAS are unchanged.
+            let (census, causal_proof) = self
+                .census_after_held(
                     state,
                     held_received,
                     until,
                     &key,
                     (account, &reserve_fx),
                     None,
-                ),
-            )?;
+                )
+                .await?;
+            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
             if exact(current.usd_per_quote) != reserve_fx {
                 return Err("SPOT_RESERVE_VALUATION_CHANGED".into());
             }

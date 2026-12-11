@@ -693,12 +693,19 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     record_sale_history(sale_fill.clone(), json!([]));
     let unbilled = fixture
         .trade
-        .trade(&fixture.config.alias, &sale_status, Some(&fixture.authority))
+        .trade(
+            &fixture.config.alias,
+            &sale_status,
+            Some(&fixture.authority),
+        )
         .await
         .unwrap();
     assert_eq!(unbilled["data"]["send_state"], "VENUE_ORDER_VERIFIED");
     assert_eq!(unbilled["data"]["financial_complete"], false, "{unbilled}");
-    assert_eq!(unbilled["data"]["local_reserve_released"], false, "{unbilled}");
+    assert_eq!(
+        unbilled["data"]["local_reserve_released"], false,
+        "{unbilled}"
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
 
     // The independently signed fee bill is a distinct source event.
@@ -717,7 +724,10 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
         .await
         .unwrap();
     assert_eq!(settled_sale["data"]["intent"]["intent_id"], sale_id);
-    assert_eq!(settled_sale["data"]["financial_complete"], true, "{settled_sale}");
+    assert_eq!(
+        settled_sale["data"]["financial_complete"], true,
+        "{settled_sale}"
+    );
     assert_eq!(settled_sale["data"]["local_reserve_released"], true);
     assert_eq!(settled_sale["data"]["local_owned_base"], "0.0000803");
 
@@ -726,10 +736,17 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     record_sale_history(sale_fill, sale_bill);
     let replayed_sale = fixture
         .trade
-        .trade(&fixture.config.alias, &sale_status, Some(&fixture.authority))
+        .trade(
+            &fixture.config.alias,
+            &sale_status,
+            Some(&fixture.authority),
+        )
         .await
         .unwrap();
-    assert_eq!(replayed_sale["data"]["financial_complete"], true, "{replayed_sale}");
+    assert_eq!(
+        replayed_sale["data"]["financial_complete"], true,
+        "{replayed_sale}"
+    );
     assert_eq!(replayed_sale["data"]["local_owned_base"], "0.0000803");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
