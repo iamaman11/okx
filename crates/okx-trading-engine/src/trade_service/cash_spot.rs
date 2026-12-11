@@ -1177,7 +1177,7 @@ impl TradeService {
         until: Instant,
         readback: CashSpotProtectionReadback,
     ) -> CashSpotProtectionReadback {
-        if !CASH_EXECUTION_ACCEPTED {
+        if !self.cash_entry_accepted() {
             return readback;
         }
         let predecessor = match &readback {

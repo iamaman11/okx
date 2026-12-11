@@ -87,7 +87,7 @@ pub struct TradeService {
     public_ws: PublicWsHandle,
     risk: NativeRiskClient,
     #[cfg(test)]
-    recorded_cash_buy: bool,
+    recorded_cash_entry: bool,
     governance: RwLock<Option<CentralGovernanceSnapshot>>,
     live_source: RwLock<Option<okx_market_runtime::live_source::LiveCandleSource>>,
     /// Non-authoritative polling schedule only; SQLite and RiskBook retain
@@ -885,7 +885,7 @@ impl TradeService {
             public_ws,
             risk,
             #[cfg(test)]
-            recorded_cash_buy: false,
+            recorded_cash_entry: false,
             governance: RwLock::new(None),
             live_source: RwLock::new(None),
             recovery_schedule: Mutex::new(RecoverySchedule::default()),
@@ -893,15 +893,15 @@ impl TradeService {
         }
     }
     // Only the isolated recorded-source witness can opt into the existing
-    // cash buy path before full product acceptance. Not compiled in releases.
+    // cash purchase and protection path before full product acceptance. Not compiled in releases.
     #[cfg(test)]
-    pub(crate) fn enable_recorded_cash_buy(&mut self) {
-        self.recorded_cash_buy = true;
+    pub(crate) fn enable_recorded_cash_entry(&mut self) {
+        self.recorded_cash_entry = true;
     }
 
-    fn cash_buy_accepted(&self) -> bool {
+    fn cash_entry_accepted(&self) -> bool {
         #[cfg(test)]
-        if self.recorded_cash_buy {
+        if self.recorded_cash_entry {
             return true;
         }
         cash_spot::CASH_EXECUTION_ACCEPTED

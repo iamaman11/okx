@@ -231,7 +231,7 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     let mut fixture = cash_fixture().await;
     Arc::get_mut(&mut fixture.trade)
         .expect("unique recorded trade service")
-        .enable_recorded_cash_buy();
+        .enable_recorded_cash_entry();
     open_cash_campaign(&fixture).await;
     fixture.feed.expect_current_public_clock();
     for _ in 0..3 {
@@ -399,6 +399,39 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
             "balChg":"0.0098901","fee":"-0.0000099","pnl":"","ts":filled_at
         }])),
     });
+    // A filled buy owns net base only. Its independent stop is sized
+    // conservatively for a possible base fee and the venue lot increment.
+    let stop_client = okx_trade_execution::finance::cash_spot_stop_client_id(
+        (fixture.owner.installation_id(), &fixture.config.account_key.wire()),
+        &saved.intent_id,
+        &saved.plan_hash,
+        1,
+    )
+    .unwrap();
+    record_cash_quote(&fixture.feed, true);
+    fixture.feed.expect_current_public_clock();
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order-algo".into(),
+        expected_body: json!({
+            "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
+            "sz":"0.0098","tradeQuoteCcy":"USDT","algoClOrdId":stop_client,
+            "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+        }),
+        raw_response: envelope(json!([{
+            "algoId":"123456789","algoClOrdId":stop_client,"sCode":"0"
+        }])),
+    });
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order-algo".into(),
+        required_query: vec![("algoClOrdId".into(), stop_client.clone())],
+        raw_response: envelope(json!([{
+            "instId":"BTC-USDT","algoId":"123456789","algoClOrdId":stop_client,
+            "state":"live","sz":"0.0098","side":"sell","posSide":"net","tdMode":"cash",
+            "ordType":"conditional","slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+        }])),
+    });
     let settled = fixture
         .trade
         .trade(
@@ -420,8 +453,12 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     // Gross 0.0099 BTC minus the independently billed 0.0000099 BTC.
     assert_eq!(data["local_owned_base"], "0.0098901", "{settled}");
     assert_eq!(data["financial_complete"], false, "{settled}");
-    assert_eq!(data["protection"]["state"], "not_claimed", "{settled}");
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(data["protection"]["state"], "live_order_verified", "{settled}");
+    assert_eq!(data["protection"]["receipt"]["algo_id"], "123456789", "{settled}");
+    assert_eq!(data["protection"]["upper_base_debit"], "0.0098098", "{settled}");
+    assert_eq!(data["protection"]["modeled_owned_remainder"], "0.0000803", "{settled}");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);

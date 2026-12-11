@@ -1,7 +1,5 @@
 use super::*;
-use okx_api::{
-    HttpRequest, HttpSend, HttpStatusCode, HttpTransport, OkxError, RawHttpResponse,
-};
+use okx_api::{HttpRequest, HttpSend, HttpStatusCode, HttpTransport, OkxError, RawHttpResponse};
 use sha2::Digest;
 use std::time::Instant;
 
@@ -92,9 +90,8 @@ fn recorded_order_page_matches(
             .required_query
             .iter()
             .any(|(k, v)| k == "instId" && !v.is_empty())
-        && serde_json::from_slice::<serde_json::Value>(&page.raw_response).is_ok_and(|v| {
-            v["code"] == "51603" && v["data"].as_array().is_some_and(Vec::is_empty)
-        });
+        && serde_json::from_slice::<serde_json::Value>(&page.raw_response)
+            .is_ok_and(|v| v["code"] == "51603" && v["data"].as_array().is_some_and(Vec::is_empty));
     let explicit_order = page.access_key == access_key
         && page.path == "/api/v5/trade/order"
         && page
@@ -120,12 +117,7 @@ fn recorded_order_page_matches(
         });
     negative
         || explicit_order
-        || recorded_order_source_matches(
-            acknowledged,
-            access_key,
-            client_id,
-            &page.raw_response,
-        )
+        || recorded_order_source_matches(acknowledged, access_key, client_id, &page.raw_response)
 }
 
 #[tokio::test]
@@ -800,9 +792,7 @@ impl RecordedAccountHttp {
             "TRANSCRIPT_IMMUTABLE_BUDGET_INVALID"
         );
         assert!(
-            !expected_phase.is_empty()
-                && !next_phase.is_empty()
-                && expected_phase != next_phase,
+            !expected_phase.is_empty() && !next_phase.is_empty() && expected_phase != next_phase,
             "TRANSCRIPT_IMMUTABLE_PHASE_TRANSITION_INVALID"
         );
         let mut query = page.required_query.clone();
@@ -961,12 +951,7 @@ impl RecordedAccountHttp {
             if path == "/api/v5/trade/order" {
                 client.is_some_and(|id| {
                     old_query.iter().all(|pair| query.contains(pair))
-                        && recorded_order_source_matches(
-                            &acknowledged,
-                            &actor,
-                            id,
-                            &p.raw_response,
-                        )
+                        && recorded_order_source_matches(&acknowledged, &actor, id, &p.raw_response)
                 })
             } else {
                 old_query == query
@@ -1027,12 +1012,7 @@ impl RecordedAccountHttp {
                 .map(|(_, value)| value.as_str())
                 .expect("TRANSCRIPT_ORDER_PHASE_CLIENT_ID_MISSING");
             assert!(
-                recorded_order_source_matches(
-                    &acknowledged,
-                    &actor,
-                    client,
-                    &page.raw_response,
-                ),
+                recorded_order_source_matches(&acknowledged, &actor, client, &page.raw_response,),
                 "TRANSCRIPT_ORDER_PHASE_ACK_UNBOUND"
             );
             assert!(
@@ -1363,9 +1343,7 @@ impl RecordedAccountHttp {
         let mut phase = self.causal_algos.lock().unwrap();
         assert!(
             phase.as_ref().is_none_or(|previous| {
-                previous.acked
-                    && previous.held_read.is_none()
-                    && previous.inflight_held_reads == 0
+                previous.acked && previous.held_read.is_none() && previous.inflight_held_reads == 0
             }),
             "TRANSCRIPT_ALGO_UNACKNOWLEDGED_PHASE"
         );
@@ -1564,8 +1542,7 @@ impl RecordedAccountHttp {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(actor, _, order_id)| actor == EXECUTOR
-                    && order_id == acknowledged_order_id),
+                .any(|(actor, _, order_id)| actor == EXECUTOR && order_id == acknowledged_order_id),
             "TRANSCRIPT_ALGO_POST_ACK_NOT_OBSERVED"
         );
         assert_eq!(pages.len(), 16, "TRANSCRIPT_ALGO_EVENT_SCOPE_COUNT");
@@ -1647,11 +1624,10 @@ impl RecordedAccountHttp {
     }
 
     pub(crate) fn expect_current_spot_ticker(&self, instrument: &str, ask: &str, bid: &str) {
-        self.current_spot_tickers.lock().unwrap().push((
-            instrument.into(),
-            ask.into(),
-            bid.into(),
-        ));
+        self.current_spot_tickers
+            .lock()
+            .unwrap()
+            .push((instrument.into(), ask.into(), bid.into()));
     }
 
     pub(crate) fn expect_post(&self, post: RecordedPost) {
@@ -1742,8 +1718,7 @@ mod causal_phase_transition_tests {
                 .unwrap()
                 .iter()
                 .any(|line| {
-                    line.contains("INVENTORY_PHASE_RETIRED")
-                        && line.contains("evidence=CANCEL_ACK")
+                    line.contains("INVENTORY_PHASE_RETIRED") && line.contains("evidence=CANCEL_ACK")
                 })
         );
     }
@@ -2093,9 +2068,7 @@ mod causal_phase_transition_tests {
         let mut waiting = Box::pin(feed.wait_for_causal_cancel_ack(&frontier, deadline()));
         assert!(
             std::future::poll_fn(|cx| {
-                std::task::Poll::Ready(
-                    std::future::Future::poll(waiting.as_mut(), cx).is_pending(),
-                )
+                std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx).is_pending())
             })
             .await,
             "the previous cancel ACK cannot grant a current readback"
@@ -2250,9 +2223,7 @@ mod causal_phase_transition_tests {
         let trace = feed.causal_algo_trace.lock().unwrap();
         let events = trace
             .iter()
-            .filter(|line| {
-                line.contains("event=GET_STARTED") || line.contains("event=CANCEL_ACK")
-            })
+            .filter(|line| line.contains("event=GET_STARTED") || line.contains("event=CANCEL_ACK"))
             .collect::<Vec<_>>();
         assert_eq!(events.len(), 4);
         assert!(events[0].contains("stage=BEFORE_ACK"));
@@ -2407,9 +2378,10 @@ async fn immutable_signed_source_event_supersedes_only_coherent_old_pages() {
     assert_eq!(feed.unconsumed_reads(), 0);
     let request = || {
         reqwest::Client::new()
-        .get("https://www.okx.com/api/v5/account/trade-fee?instType=SWAP&instFamily=BTC-USDT")
-        .header("OK-ACCESS-KEY","fixture-observer-b")
-        .build().unwrap()
+            .get("https://www.okx.com/api/v5/account/trade-fee?instType=SWAP&instFamily=BTC-USDT")
+            .header("OK-ACCESS-KEY", "fixture-observer-b")
+            .build()
+            .unwrap()
     };
     for _ in 0..3 {
         let observed = feed
@@ -2505,11 +2477,7 @@ async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
         "venue-a-ack".into(),
     ));
     assert_eq!(
-        feed.publish_post_ack_flat_algo_inventory(
-            "A_ACK_B_CENTRAL_DENIAL",
-            "venue-a-ack",
-            pages()
-        ),
+        feed.publish_post_ack_flat_algo_inventory("A_ACK_B_CENTRAL_DENIAL", "venue-a-ack", pages()),
         16
     );
     assert_eq!(feed.unconsumed_reads(), 0);
@@ -3306,9 +3274,7 @@ impl HttpTransport for RecordedAccountHttp {
                     let id = observed
                         .get("clOrdId")
                         .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            OkxError::Response("TRANSCRIPT_CLIENT_ID_MISSING".into())
-                        })?;
+                        .ok_or_else(|| OkxError::Response("TRANSCRIPT_CLIENT_ID_MISSING".into()))?;
                     if id.is_empty()
                         || id.len() > 32
                         || !id.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -3331,9 +3297,7 @@ impl HttpTransport for RecordedAccountHttp {
                                 == Some("__REQUEST_ATTACH_ALGO_ID__")
                             {
                                 let prefix = id.get(..31).ok_or_else(|| {
-                                    OkxError::Response(
-                                        "TRANSCRIPT_ATTACH_CLIENT_ID_INVALID".into(),
-                                    )
+                                    OkxError::Response("TRANSCRIPT_ATTACH_CLIENT_ID_INVALID".into())
                                 })?;
                                 algo["attachAlgoClOrdId"] = format!("s{prefix}").into();
                             }
@@ -3380,8 +3344,8 @@ impl HttpTransport for RecordedAccountHttp {
                         .get("algoId")
                         .and_then(serde_json::Value::as_str)
                         .ok_or_else(|| {
-                            OkxError::Response("TRANSCRIPT_AMEND_ALGO_ID_MISSING".into())
-                        })?;
+                        OkxError::Response("TRANSCRIPT_AMEND_ALGO_ID_MISSING".into())
+                    })?;
                     let submitted_request = observed
                         .get("reqId")
                         .and_then(serde_json::Value::as_str)
@@ -3404,15 +3368,11 @@ impl HttpTransport for RecordedAccountHttp {
                         .get(0)
                         .and_then(|row| row.get("algoId"))
                         .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            OkxError::Response("TRANSCRIPT_CANCEL_ID_MISSING".into())
-                        })?;
+                        .ok_or_else(|| OkxError::Response("TRANSCRIPT_CANCEL_ID_MISSING".into()))?;
                     if parsed["data"][0]["sCode"] != "0"
                         || parsed["data"][0]["algoId"] != observed_id
                     {
-                        return Err(OkxError::Response(
-                            "TRANSCRIPT_CANCEL_ACK_MISMATCH".into(),
-                        ));
+                        return Err(OkxError::Response("TRANSCRIPT_CANCEL_ACK_MISMATCH".into()));
                     }
                     let mut phase = self.causal_algos.lock().unwrap();
                     if let Some(scenario) = phase.as_mut() {
@@ -3634,9 +3594,7 @@ impl HttpTransport for RecordedAccountHttp {
                         OkxError::Response("TRANSCRIPT_ORDER_READBACK_ID_MISSING".into())
                     })?;
                     String::from_utf8(body)
-                        .map_err(|_| {
-                            OkxError::Response("TRANSCRIPT_ORDER_READBACK_UTF8".into())
-                        })?
+                        .map_err(|_| OkxError::Response("TRANSCRIPT_ORDER_READBACK_UTF8".into()))?
                         .replace("__REQUEST_CL_ORD_ID__", client)
                         .into_bytes()
                 } else {
@@ -3749,8 +3707,8 @@ impl HttpTransport for RecordedAccountHttp {
                             let read = scope.reads;
                             let body = scope.response.clone();
                             let digest = format!("{:x}", Sha256::digest(&body));
-                            let uid = verified_fixture_uid(key)
-                                .expect("static algo verified read UID");
+                            let uid =
+                                verified_fixture_uid(key).expect("static algo verified read UID");
                             self.causal_algo_trace.lock().unwrap().push(format!(
                                 "event=GET_STARTED uid={uid} actor={key} route={path} query={query:?} stage=IMMUTABLE_STATIC source_received_at_ms={source_received_at_ms} read={read} digest={digest}"
                             ));
@@ -3835,9 +3793,8 @@ impl HttpTransport for RecordedAccountHttp {
                     let client_id = requested_client.as_deref().ok_or_else(|| {
                         OkxError::Response("TRANSCRIPT_ORDER_READBACK_ID_MISSING".into())
                     })?;
-                    let raw = String::from_utf8(page.raw_response).map_err(|_| {
-                        OkxError::Response("TRANSCRIPT_ORDER_READBACK_UTF8".into())
-                    })?;
+                    let raw = String::from_utf8(page.raw_response)
+                        .map_err(|_| OkxError::Response("TRANSCRIPT_ORDER_READBACK_UTF8".into()))?;
                     // Source association was checked before consumption.
                     // Only this observed clOrdId is bound to immutable bytes.
                     raw.replace("__REQUEST_CL_ORD_ID__", client_id).into_bytes()
@@ -3949,9 +3906,9 @@ impl HttpTransport for RecordedAccountHttp {
                     if path == "/api/v5/trade/orders-algo-pending" {
                         let params = request.url().query_pairs().collect::<Vec<_>>();
                         if !params.iter().any(|(k, _)| k == "ordType")
-                            || !params.iter().any(|(k, v)| {
-                                k == "instType" && (v == "SWAP" || v == "FUTURES")
-                            })
+                            || !params
+                                .iter()
+                                .any(|(k, v)| k == "instType" && (v == "SWAP" || v == "FUTURES"))
                             || !params.iter().any(|(k, v)| k == "limit" && v == "100")
                         {
                             return Err(OkxError::Response(
@@ -3971,8 +3928,7 @@ impl HttpTransport for RecordedAccountHttp {
             };
             // A transcript has explicitly bounded reads, not an infinite
             // fake account endpoint. Concurrent polls can reorder safely.
-            let request_key =
-                format!("{key}:{path}?{}", request.url().query().unwrap_or_default());
+            let request_key = format!("{key}:{path}?{}", request.url().query().unwrap_or_default());
             // The production T09 assembly runs background two-second
             // capture, multi-account census and post-HELD rereads on the
             // same recorded account. The transcript permits a finite 64
@@ -4080,11 +4036,7 @@ impl RecordedWsConnector {
             .expect("recorded public socket closed");
     }
 
-    pub(crate) fn expect_public_subscription(
-        &self,
-        arg: serde_json::Value,
-        frames: Vec<String>,
-    ) {
+    pub(crate) fn expect_public_subscription(&self, arg: serde_json::Value, frames: Vec<String>) {
         self.public_subscriptions
             .lock()
             .unwrap()
@@ -4113,9 +4065,7 @@ impl okx_market_runtime::WsWire for RecordedWire {
                 // the raw venue pong; never bypass the generation guard.
                 if data.as_str() == "ping" {
                     self.inbound
-                        .push_back(tokio_tungstenite::tungstenite::Message::Text(
-                            "pong".into(),
-                        ));
+                        .push_back(tokio_tungstenite::tungstenite::Message::Text("pong".into()));
                     return Ok(());
                 }
                 let outgoing: serde_json::Value =
@@ -4139,9 +4089,11 @@ impl okx_market_runtime::WsWire for RecordedWire {
                             };
                             remaining.remove(index).1
                         };
-                        self.inbound.extend(frames.into_iter().map(|raw| {
-                            tokio_tungstenite::tungstenite::Message::Text(raw.into())
-                        }));
+                        self.inbound.extend(
+                            frames.into_iter().map(|raw| {
+                                tokio_tungstenite::tungstenite::Message::Text(raw.into())
+                            }),
+                        );
                     }
                 }
             }
@@ -4453,9 +4405,7 @@ mod recorded_order_binding_tests {
         assert_eq!(feed.outbound_posts.lock().unwrap().len(), 0);
         let trace = feed.immutable_phase_trace.lock().unwrap().join("\n");
         assert!(
-            trace.contains(
-                "event=SIGNED_PHASE_ADVANCED from=initial to=after-proven-local-nosend"
-            )
+            trace.contains("event=SIGNED_PHASE_ADVANCED from=initial to=after-proven-local-nosend")
         );
     }
 
@@ -4599,18 +4549,20 @@ mod recorded_order_binding_tests {
                 .unwrap()
                 .contains("old_pages=0")
         );
-        let order_get =
-            |id: &str| {
-                let mut r=reqwest::Request::new(reqwest::Method::GET,
+        let order_get = |id: &str| {
+            let mut r = reqwest::Request::new(
+                reqwest::Method::GET,
                 reqwest::Url::parse(&format!(
                     "https://www.okx.com/api/v5/trade/order?instId=BTC-USDT-SWAP&clOrdId={id}"
-                )).unwrap());
-                r.headers_mut().insert(
-                    "OK-ACCESS-KEY",
-                    reqwest::header::HeaderValue::from_static("fixture-executor-a"),
-                );
-                r
-            };
+                ))
+                .unwrap(),
+            );
+            r.headers_mut().insert(
+                "OK-ACCESS-KEY",
+                reqwest::header::HeaderValue::from_static("fixture-executor-a"),
+            );
+            r
+        };
         for _ in 0..2 {
             let observed = deliver_causal(&feed, order_get(client)).await.unwrap();
             assert_eq!(observed["data"][0]["ordId"], "signed-ack-001");
@@ -4693,7 +4645,8 @@ mod recorded_order_binding_tests {
                 reqwest::Method::GET,
                 reqwest::Url::parse(&format!(
                     "https://www.okx.com/api/v5/trade/order?instId=BTC-USDT-SWAP&clOrdId={client}"
-                )).unwrap(),
+                ))
+                .unwrap(),
             );
             r.headers_mut().insert(
                 "OK-ACCESS-KEY",
@@ -4813,11 +4766,8 @@ mod recorded_order_binding_tests {
             raw_response: raw("signed-ack-a", "partially_filled"),
         };
         assert_eq!(
-            queued.advance_recorded_route(
-                "fixture-executor-a",
-                "/api/v5/trade/order",
-                vec![new_a],
-            ),
+            queued
+                .advance_recorded_route("fixture-executor-a", "/api/v5/trade/order", vec![new_a],),
             1,
             "A event may retire only A's signed predecessor"
         );
@@ -5132,8 +5082,7 @@ mod recorded_order_binding_tests {
             ]
         }))
         .unwrap();
-        let bound =
-            bind_recorded_history_ids(&ack, "fixture-executor-a", bytes.clone()).unwrap();
+        let bound = bind_recorded_history_ids(&ack, "fixture-executor-a", bytes.clone()).unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&bound).unwrap();
         assert_eq!(parsed["data"][0]["clOrdId"], "client_B");
         assert_eq!(parsed["data"][1]["clOrdId"], "client_A");
