@@ -351,7 +351,13 @@ async fn verify_contract(spec: ContractFixture) {
         let account = fixture._account.clone();
         let _capture = account.recorded_capture_gate.write().await;
         *fixture.market_boundary.market.lock().unwrap() = None;
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.9995",
+            "0.1",
+            spec.direction,
+        );
         history_for_side(
             &fixture.feed,
             spec.instrument,
@@ -390,8 +396,20 @@ async fn verify_contract(spec: ContractFixture) {
             spec.direction,
         );
         protection_for_side(&fixture.feed, spec.instrument, &stop_client, spec.direction);
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.9995",
+            "0.1",
+            spec.direction,
+        );
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.9995",
+            "0.1",
+            spec.direction,
+        );
         history_for_side(&fixture.feed, spec.instrument, None, spec.direction);
         let filled = fixture
             .trade
@@ -440,8 +458,20 @@ async fn verify_contract(spec: ContractFixture) {
         )
         .await;
         fixture.feed.expect_current_public_clock();
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.9995",
+            "0.1",
+            spec.direction,
+        );
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.9995",
+            "0.1",
+            spec.direction,
+        );
         fixture.feed.expect_post(RecordedPost {
             access_key: "fixture-executor-a".into(),
             path: "/api/v5/trade/order".into(),
@@ -495,8 +525,20 @@ async fn verify_contract(spec: ContractFixture) {
             closed_at,
             spec.direction,
         );
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
-        snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.999",
+            "0",
+            spec.direction,
+        );
+        snapshot_for_side(
+            &fixture.feed,
+            spec.instrument,
+            "99.999",
+            "0",
+            spec.direction,
+        );
         history_for_side(
             &fixture.feed,
             spec.instrument,
@@ -532,7 +574,13 @@ async fn verify_contract(spec: ContractFixture) {
         );
         // Original entry Status, pre-cancel, post-cancel, finance, final census.
         for _ in 0..5 {
-            snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
+            snapshot_for_side(
+                &fixture.feed,
+                spec.instrument,
+                "99.999",
+                "0",
+                spec.direction,
+            );
         }
         history_for_side(&fixture.feed, spec.instrument, None, spec.direction);
         let released = fixture
