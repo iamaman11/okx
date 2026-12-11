@@ -146,24 +146,45 @@ async fn risk_book_contract_native_cash_preview_uses_original_signed_sources() {
 
 #[tokio::test]
 async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_post() {
-    let fixture = fixture().await;
-    let mut request = execute();
+    let fixture = cash_fixture().await;
+    // The cash account must establish its own original campaign opening,
+    // not borrow readiness from a derivative account or a seeded SQL fact.
+    let (shutdown, stopped) = watch::channel(false);
+    let service = fixture.trade.clone();
+    let maintenance = tokio::spawn(async move { service.run(stopped).await });
+    let mut observations = tokio::time::interval(Duration::from_millis(25));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            observations.tick().await;
+            if fixture
+                .owner
+                .campaign_summary(fixture.campaign.clone())
+                .await
+                .unwrap()
+                .opening
+                .is_some()
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING");
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), maintenance)
+        .await
+        .unwrap()
+        .unwrap();
+
     let key = "native_cash_acceptance_fence_001";
-    if let TradeRequest::Execute {
-        idempotency_key,
-        instrument,
-        sizing,
-        ..
-    } = &mut request
-    {
-        *idempotency_key = key.into();
-        *instrument = "BTC-USDT".into();
-        *sizing = okx_ipc_contracts::trading::Sizing::EntryBudgetUsd {
-            entry_budget_usd: "10".into(),
-        };
-    } else {
-        unreachable!("recorded command is Execute");
-    }
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":key,"operation":"open",
+        "strategy_instance":"manual","instrument":"BTC-USDT","side":"long",
+        "sizing":{"entry_budget_usd":"10"},
+        "order":{"type":"fok","limit_price":"1000","max_slippage_bps":0},
+        "protection":{"stop_price":"900"},"expires_in_ms":1000
+    }))
+    .unwrap();
     assert!(request.valid());
     let result = fixture
         .trade
@@ -174,11 +195,15 @@ async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_pos
         "CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED"
     );
     let retained = fixture
-        .owner
-        .lookup_intent(
-            fixture.config.account_key.wire(),
-            okx_trade_execution::TradeIntentLookup::IdempotencyKey(key.into()),
+        ._account
+        .execution
+        .store
+        .lookup_product_intent(
             Instant::now() + Duration::from_secs(3),
+            crate::execution_store::IntentLookup::new(
+                okx_trade_execution::TradeIntentLookup::IdempotencyKey(key.into()),
+            )
+            .unwrap(),
         )
         .await
         .unwrap();
