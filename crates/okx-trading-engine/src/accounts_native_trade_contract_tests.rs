@@ -253,6 +253,11 @@ async fn native_recorded_cash_partial_sale_rearms_remaining_owned_base() {
     recorded_cash_lifecycle(CashLifecycleCase::PartialSale).await;
 }
 
+#[tokio::test]
+async fn native_recorded_cash_triggered_stop_two_children_settle_flat() {
+    recorded_cash_lifecycle(CashLifecycleCase::TriggeredFlat).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CashLifecycleCase {
     Residual,
@@ -260,13 +265,18 @@ enum CashLifecycleCase {
     FlatSale,
     PartialCancelled,
     PartialSale,
+    TriggeredFlat,
 }
 
 async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     // At 0.1% base fee, gross 0.009009 - 0.000009009 equals
     // sale 0.008991 + 0.000008991 exactly. Both quantities obey
     // the same 0.000001 lot; no dust forgiveness or rounding to zero.
-    let flat = case == CashLifecycleCase::FlatSale;
+    let triggered = case == CashLifecycleCase::TriggeredFlat;
+    let flat = matches!(
+        case,
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat
+    );
     let lot = if flat { "0.000001" } else { "0.0001" };
     let budget = if flat { "9.0181" } else { "10" };
     let partial = case == CashLifecycleCase::PartialCancelled;
@@ -277,69 +287,69 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     // quantity and billed net base can participate in protection or sale.
     let gross = if partial { "0.0049" } else { requested };
     let buy_fee = match case {
-        CashLifecycleCase::FlatSale => "-0.000009009",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "-0.000009009",
         CashLifecycleCase::PartialCancelled => "-0.0000049",
         _ => "-0.0000099",
     };
     let owned = match case {
-        CashLifecycleCase::FlatSale => "0.008999991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "0.008999991",
         CashLifecycleCase::PartialCancelled => "0.0048951",
         _ => "0.0098901",
     };
     let owned_usd = match case {
-        CashLifecycleCase::FlatSale => "8.999991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "8.999991",
         CashLifecycleCase::PartialCancelled => "4.8951",
         _ => "9.8901",
     };
     let quote_after_buy = match case {
-        CashLifecycleCase::FlatSale => "90.991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "90.991",
         CashLifecycleCase::PartialCancelled => "95.1",
         _ => "90.1",
     };
     let nav_after_buy = match case {
-        CashLifecycleCase::FlatSale => "99.990991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "99.990991",
         CashLifecycleCase::PartialCancelled => "99.9951",
         _ => "99.9901",
     };
     let sold_base = match case {
-        CashLifecycleCase::FlatSale => "0.008991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "0.008991",
         CashLifecycleCase::PartialCancelled => "0.0048",
         _ => "0.0098",
     };
     let sale_filled = if partial_sale { "0.003" } else { sold_base };
     let sale_state = if partial_sale { "canceled" } else { "filled" };
     let sale_fee = match case {
-        CashLifecycleCase::FlatSale => "-0.000008991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "-0.000008991",
         CashLifecycleCase::PartialCancelled => "-0.0000048",
         CashLifecycleCase::PartialSale => "-0.000003",
         _ => "-0.0000098",
     };
     let debit = match case {
-        CashLifecycleCase::FlatSale => "0.008999991",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "0.008999991",
         CashLifecycleCase::PartialCancelled => "0.0048048",
         CashLifecycleCase::PartialSale => "0.003003",
         _ => "0.0098098",
     };
     let negative_debit = format!("-{debit}");
     let residual = match case {
-        CashLifecycleCase::FlatSale => "0",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "0",
         CashLifecycleCase::PartialCancelled => "0.0000903",
         CashLifecycleCase::PartialSale => "0.0068871",
         _ => "0.0000803",
     };
     let residual_usd = match case {
-        CashLifecycleCase::FlatSale => "0",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "0",
         CashLifecycleCase::PartialCancelled => "0.0903",
         CashLifecycleCase::PartialSale => "6.8871",
         _ => "0.0803",
     };
     let quote_after_sale = match case {
-        CashLifecycleCase::FlatSale => "99.982",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "99.982",
         CashLifecycleCase::PartialSale => "93.1",
         _ => "99.9",
     };
     let nav_after_sale = match case {
-        CashLifecycleCase::FlatSale => "99.982",
+        CashLifecycleCase::FlatSale | CashLifecycleCase::TriggeredFlat => "99.982",
         CashLifecycleCase::PartialCancelled => "99.9903",
         CashLifecycleCase::PartialSale => "99.9871",
         _ => "99.9803",
@@ -797,6 +807,155 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
 
+    if triggered {
+        // The venue, not the application, creates the ordinary market
+        // children. Their total executed size plus independently billed
+        // base fees exactly exhausts the original owned amount.
+        let triggered_at = jiff::Timestamp::now().as_millisecond().to_string();
+        let mut parent = live_stop.clone();
+        parent["state"] = json!("effective");
+        parent["ordId"] = json!("45678902");
+        parent["ordIdList"] = json!(["45678902", "45678901"]);
+        parent["triggerTime"] = json!(triggered_at);
+        parent["uTime"] = json!(triggered_at);
+        parent["actualSz"] = json!("0.008991");
+        fixture.feed.publish_cash_algo_triggered(&parent);
+        assert!(
+            fixture.feed.advance_immutable_signed_phase(
+                "cash-buy-filled-balance",
+                "cash-triggered-flat-balance",
+                RecordedGet {
+                    access_key: "fixture-observer-a".into(),
+                    path: "/api/v5/account/balance".into(),
+                    required_query: vec![],
+                    raw_response: envelope(json!([{
+                        "totalEq":"99.0829","adjEq":"99.0829","uTime":triggered_at,
+                        "details":[
+                            {"ccy":"USDT","eq":"99.0829","eqUsd":"99.0829","cashBal":"99.0829",
+                             "availEq":"99.0829","availBal":"99.0829","frozenBal":"0","liab":"0","uTime":triggered_at},
+                            {"ccy":"BTC","eq":"0","eqUsd":"0","cashBal":"0",
+                             "availEq":"0","availBal":"0","frozenBal":"0","liab":"0","uTime":triggered_at}
+                        ]
+                    }])),
+                },
+            ) > 0
+        );
+        let children = [
+            (
+                "45678901",
+                "cashchild001",
+                "0.004",
+                "-0.000004",
+                "-0.004004",
+                "cash-child-trade-001",
+                "cash-child-bill-001",
+            ),
+            (
+                "45678902",
+                "cashchild002",
+                "0.004991",
+                "-0.000004991",
+                "-0.004995991",
+                "cash-child-trade-002",
+                "cash-child-bill-002",
+            ),
+        ];
+        let record_trigger = || {
+            record_filled_buy();
+            record_stop(parent.clone());
+            let mut fills = Vec::new();
+            let mut bills = Vec::new();
+            for (id, client, size, fee, change, trade, bill) in children {
+                fixture.feed.expect_get(RecordedGet {
+                    access_key: "fixture-executor-a".into(),
+                    path: "/api/v5/trade/order".into(),
+                    required_query: vec![
+                        ("instId".into(), "BTC-USDT".into()),
+                        ("ordId".into(), id.into()),
+                    ],
+                    raw_response: envelope(json!([{
+                        "instId":"BTC-USDT","ordId":id,"clOrdId":client,
+                        "algoId":"123456789","algoClOrdId":stop_client,
+                        "side":"sell","tdMode":"cash","posSide":"net","ordType":"market",
+                        "sz":size,"accFillSz":size,"avgPx":"900","state":"filled",
+                        "cTime":triggered_at,"uTime":triggered_at
+                    }])),
+                });
+                fills.push(json!({
+                    "instType":"SPOT","instId":"BTC-USDT","ordId":id,"clOrdId":client,
+                    "tradeId":trade,"billId":bill,"subType":"2","side":"sell","posSide":"net",
+                    "fillPx":"900","fillSz":size,"fillPnl":"0","fee":fee,"feeCcy":"BTC",
+                    "ts":triggered_at,"fillTime":triggered_at
+                }));
+                bills.push(json!({
+                    "billId":bill,"instType":"SPOT","instId":"BTC-USDT","ordId":id,
+                    "tradeId":trade,"clOrdId":client,"ccy":"BTC","type":"2","subType":"2",
+                    "balChg":change,"fee":fee,"pnl":"","ts":triggered_at
+                }));
+            }
+            fixture.feed.expect_current_usd_index("BTC-USD", "1000");
+            fixture.feed.expect_current_usd_index("BTC-USD", "1000");
+            for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
+                fixture.feed.expect_get(RecordedGet {
+                    access_key: "fixture-executor-a".into(),
+                    path: "/api/v5/trade/fills-history".into(),
+                    required_query: vec![("instType".into(), partition.into())],
+                    raw_response: envelope(if partition == "SPOT" {
+                        json!(fills)
+                    } else {
+                        json!([])
+                    }),
+                });
+            }
+            fixture.feed.expect_get(RecordedGet {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/account/bills-archive".into(),
+                required_query: vec![],
+                raw_response: envelope(json!(bills)),
+            });
+        };
+        for _ in 0..2 {
+            record_trigger();
+            let terminal = fixture
+                .trade
+                .trade(
+                    &fixture.config.alias,
+                    &TradeRequest::Status {
+                        reference: reference.clone(),
+                    },
+                    Some(&fixture.authority),
+                )
+                .await
+                .unwrap();
+            assert_eq!(terminal["data"]["local_owned_base"], "0", "{terminal}");
+            assert_eq!(terminal["data"]["financial_complete"], true, "{terminal}");
+            assert_eq!(
+                terminal["data"]["central_release"]["proof"],
+                "SPOT_FULL_CLOSE_TERMINAL"
+            );
+            assert_eq!(
+                terminal["data"]["protection"]["state"], "triggered_sale_settled"
+            );
+            assert_eq!(
+                terminal["data"]["protection"]["settlement"]["base_debit"],
+                "0.008999991"
+            );
+            assert_eq!(
+                terminal["data"]["protection"]["settlement"]["terminals"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+            assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        }
+        assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+        drop(capture_lease);
+        verify_cash_storage_after_reopen(fixture, &reference, None, "0", case).await;
+        return;
+    }
+
     // The signed cancel ACK is deliberately followed by a still-live
     // readback. Close must not sell or repeat the cancellation on this proof.
     let close = TradeRequest::Close {
@@ -1116,13 +1275,16 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             "{remaining}"
         );
         assert_eq!(
-            remaining["data"]["protection"]["receipt"]["algo_id"], "123456790"
+            remaining["data"]["protection"]["receipt"]["algo_id"],
+            "123456790"
         );
         assert_eq!(
-            remaining["data"]["protection"]["upper_base_debit"], "0.0068068"
+            remaining["data"]["protection"]["upper_base_debit"],
+            "0.0068068"
         );
         assert_eq!(
-            remaining["data"]["protection"]["modeled_owned_remainder"], "0.0000803"
+            remaining["data"]["protection"]["modeled_owned_remainder"],
+            "0.0000803"
         );
         let claim = fixture
             .owner
@@ -1197,6 +1359,38 @@ async fn verify_cash_storage_after_reopen(
         "OPEN"
     };
     assert_eq!(before_reservation.state, expected_state);
+    let before_stop = fixture
+        .owner
+        .cash_spot_stop_claim(
+            Instant::now() + Duration::from_secs(3),
+            account.clone(),
+            purchase_id.to_owned(),
+        )
+        .await
+        .unwrap();
+    let terminal_stop = if case == CashLifecycleCase::TriggeredFlat {
+        let claim = before_stop.as_ref().expect("original triggered stop claim");
+        let key = format!("cash-stop-terminal:{}", claim.client_order_id);
+        let receipt = fixture
+            ._account
+            .execution
+            .store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(key.clone()).unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("original terminal stop receipt");
+        assert_eq!(receipt.kind, "CASH_SPOT_STOP_TERMINAL");
+        let proof: okx_trade_execution::finance::CashSpotStopSettlement =
+            serde_json::from_str(&receipt.result_ref).unwrap();
+        assert_eq!(proof.terminals.len(), 2);
+        assert!(proof.remaining_base.is_zero());
+        Some((key, receipt.result_ref))
+    } else {
+        None
+    };
     let before = fixture
         .owner
         .campaign_summary(campaign.clone())
@@ -1258,6 +1452,20 @@ async fn verify_cash_storage_after_reopen(
             }
         );
         assert_eq!(sale.plan.original_intent_id, purchase_id);
+    }
+    let after_stop = reopened
+        .cash_spot_stop_claim(deadline(), account.clone(), purchase_id.to_owned())
+        .await
+        .unwrap();
+    assert_eq!(after_stop, before_stop);
+    if let Some((key, proof)) = terminal_stop {
+        let receipt = reopened
+            .operation(deadline(), account.clone(), key)
+            .await
+            .unwrap()
+            .expect("terminal stop receipt after owner reopen");
+        assert_eq!(receipt.kind, "CASH_SPOT_STOP_TERMINAL");
+        assert_eq!(receipt.result_ref, proof);
     }
     let lots = reopened
         .active_lots(account, "BTC-USDT".into(), deadline())

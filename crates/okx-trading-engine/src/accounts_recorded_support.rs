@@ -120,6 +120,39 @@ fn recorded_order_page_matches(
         || recorded_order_source_matches(acknowledged, access_key, client_id, &page.raw_response)
 }
 
+// Exchange-triggered ordinary cash orders have no local ordinary POST ACK.
+// Their literal signed source must match the exact exchange-id query.
+fn recorded_cash_child_page_matches(
+    access_key: &str,
+    instrument: &str,
+    order_id: &str,
+    page: &RecordedGet,
+) -> bool {
+    access_key.starts_with("fixture-executor-")
+        && page.access_key == access_key
+        && page.path == "/api/v5/trade/order"
+        && page.required_query.len() == 2
+        && page.required_query.iter().any(|(k, v)| k == "instId" && v == instrument)
+        && page.required_query.iter().any(|(k, v)| k == "ordId" && v == order_id)
+        && !order_id.is_empty()
+        && order_id.bytes().all(|b| b.is_ascii_digit())
+        && serde_json::from_slice::<serde_json::Value>(&page.raw_response).is_ok_and(|v| {
+            v["code"] == "0"
+                && v["data"].as_array().is_some_and(|rows| {
+                    rows.len() == 1
+                        && rows[0]["instId"] == instrument
+                        && rows[0]["ordId"] == order_id
+                        && rows[0]["tdMode"] == "cash"
+                        && rows[0]["side"] == "sell"
+                        && rows[0]["ordType"] == "market"
+                        && rows[0]["algoId"].as_str().is_some_and(|id| {
+                            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        && rows[0]["clOrdId"].as_str().is_some_and(|id| !id.contains("__"))
+                })
+        })
+}
+
 #[tokio::test]
 async fn independent_order_readback_uses_literal_source_identity_without_ack() {
     use okx_api::{Credentials, OkxRestClient, TradeApi};
@@ -1434,6 +1467,33 @@ impl RecordedAccountHttp {
             1
         );
         drop(posts);
+        self.retire_cash_algo_inventory(algo_id, client_id);
+    }
+
+    /// Independent exchange trigger event; no local cancel or ordinary
+    /// order POST is synthesized. The parent must have been sent once.
+    pub(crate) fn publish_cash_algo_triggered(&self, parent: &serde_json::Value) {
+        assert_eq!(parent["state"], "effective");
+        let algo_id = parent["algoId"].as_str().unwrap();
+        let client_id = parent["algoClOrdId"].as_str().unwrap();
+        assert_eq!(
+            self.outbound_posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(actor, path, body)| {
+                    actor == "fixture-executor-a"
+                        && path == "/api/v5/trade/order-algo"
+                        && body["algoClOrdId"] == client_id
+                })
+                .count(),
+            1
+        );
+        assert!(parent["ordIdList"].as_array().is_some_and(|ids| !ids.is_empty()));
+        self.retire_cash_algo_inventory(algo_id, client_id);
+    }
+
+    fn retire_cash_algo_inventory(&self, algo_id: &str, client_id: &str) {
         let mut installed = self.static_algos.lock().unwrap();
         let inventory = installed.as_mut().expect("cash inventory installed");
         assert_eq!(inventory.account, "fixture-observer-a");
@@ -3548,6 +3608,45 @@ impl HttpTransport for RecordedAccountHttp {
                 .lock()
                 .unwrap()
                 .contains(&guarded_route);
+            // A native stop child is identified by its exchange order id,
+            // not by an invented locally acknowledged create. Only an
+            // explicit finite raw page can satisfy this route.
+            if path == "/api/v5/trade/order" {
+                let query = request.url().query_pairs().collect::<Vec<_>>();
+                if let Some((_, order_id)) = query.iter().find(|(k, _)| k == "ordId") {
+                    let instrument = query
+                        .iter()
+                        .find(|(k, _)| k == "instId")
+                        .map(|(_, v)| v.as_ref())
+                        .unwrap_or_default();
+                    let mut reads = self.reads.lock().unwrap();
+                    let index = (query.len() == 2)
+                        .then(|| {
+                            reads.iter().position(|page| {
+                                recorded_cash_child_page_matches(key, instrument, order_id, page)
+                            })
+                        })
+                        .flatten();
+                    let Some(index) = index else {
+                        let reason = format!(
+                            "TRANSCRIPT_CHILD_SOURCE_UNEXPECTED_OR_EXHAUSTED:{key}:{path}"
+                        );
+                        self.denied_routes.lock().unwrap().push(reason.clone());
+                        return Err(OkxError::Response(reason));
+                    };
+                    let body = reads.remove(index).raw_response;
+                    drop(reads);
+                    self.requests.lock().unwrap().push(format!(
+                        "{key}:{path}?{}",
+                        request.url().query().unwrap_or_default()
+                    ));
+                    return Ok(RawHttpResponse {
+                        status: HttpStatusCode::OK,
+                        headers: Default::default(),
+                        body,
+                    });
+                }
+            }
             // A signed GET must select exactly its own prior POST; a
             // different account's ACK, client ID or recorded order fails.
             let requested_client = if path == "/api/v5/trade/order" {
