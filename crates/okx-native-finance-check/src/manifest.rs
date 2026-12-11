@@ -111,6 +111,10 @@ const SECOND_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_second_instrument_spec_precision_and_permission",
 };
+const ETH_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle",
+};
 const DATED_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
@@ -563,7 +567,12 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB02.second_instrument_public_spec_permission_and_precision",
-        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC, DATED_SPEC_PUBLIC],
+        witnesses: &[
+            SECOND_SPEC_COMPONENT,
+            SECOND_SPEC_PUBLIC,
+            DATED_SPEC_PUBLIC,
+            ETH_SHORT_LIFECYCLE,
+        ],
         missing: None,
     },
     Contract {
@@ -817,7 +826,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_execute_status_close_release_reopen",
-        witnesses: &[LIFECYCLE, SHORT_LIFECYCLE, DATED_SPEC_PUBLIC],
+        witnesses: &[LIFECYCLE, SHORT_LIFECYCLE, DATED_SPEC_PUBLIC, ETH_SHORT_LIFECYCLE],
         missing: None,
     },
     Contract {

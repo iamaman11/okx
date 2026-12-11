@@ -1,5 +1,5 @@
 //! A distinct permitted linear contract uses its own public spec and sources.
-use super::filled_fixture::opened_market;
+use super::filled_fixture::{LifecycleSide, install_fixture_opening};
 use super::*;
 use rust_decimal::Decimal;
 
@@ -20,6 +20,7 @@ struct ContractFixture {
     total: &'static str,
     remaining: &'static str,
     risk: &'static str,
+    direction: LifecycleSide,
 }
 
 #[tokio::test]
@@ -40,6 +41,33 @@ async fn risk_book_contract_native_public_second_instrument_spec_precision_and_p
         total: "4.007003",
         remaining: "5.992997",
         risk: "0.21301",
+        direction: LifecycleSide::Long,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_eth_maker_short_full_lifecycle() {
+    // Independent recorded spec and prices, not a live venue contract
+    // declaration. Matching BTC's numerical fixture isolates product identity
+    // and direction from the already separately tested DOGE precision.
+    verify_contract(ContractFixture {
+        instrument: "ETH-USDT-SWAP",
+        index: "ETH-USDT",
+        product: "SWAP",
+        base: "ETH",
+        ask: "1000",
+        bid: "999.9",
+        tick: "0.1",
+        stop: "1100",
+        contract_value: "0.01",
+        expiry: None,
+        notional: "1",
+        fee: "0.0005",
+        total: "1.0005",
+        remaining: "8.9995",
+        risk: "0.102",
+        direction: LifecycleSide::Short,
     })
     .await;
 }
@@ -84,21 +112,17 @@ async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_pe
         total: "1.0005",
         remaining: "8.9995",
         risk: "0.102",
+        direction: LifecycleSide::Long,
     })
     .await;
 }
 
 async fn verify_contract(spec: ContractFixture) {
     let mut fixture = fixture().await;
-    // Reuse production opening maintenance, without inventing a financial
-    // opening or changing its closed history frontier for this instrument.
-    let (initial_stop, initial_task, _, _) = opened_market(&mut fixture).await;
-    initial_stop.send(true).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), initial_task)
-        .await
-        .unwrap()
-        .unwrap();
-    *fixture.market_boundary.market.lock().unwrap() = None;
+    // Opening is financial evidence and does not require the unrelated BTC
+    // market task. Use its same production maintenance call directly, then
+    // start only the market owner for the contract under test.
+    install_fixture_opening(&fixture).await;
 
     let (market, public, socket, reference_http) = second_market(spec).await;
     let mut updates = public.subscribe_market_updates();
@@ -202,8 +226,8 @@ async fn verify_contract(spec: ContractFixture) {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
         expected_body: json!({"instId":spec.instrument,"tdMode":"cross",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-            "ordType":"limit","sz":"0.1","px":spec.ask,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":spec.direction.entry(),"posSide":spec.direction.position(),
+            "ordType":spec.direction.entry_type(),"sz":"0.1","px":spec.ask,
             "attachAlgoOrds":[{"attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
                 "tpTriggerPxType":"mark","slTriggerPx":spec.stop,
                 "slTriggerPxType":"mark","slOrdPx":"-1"}]}),
@@ -234,6 +258,8 @@ async fn verify_contract(spec: ContractFixture) {
         .unwrap();
     assert_eq!(intent.instrument_id, spec.instrument);
     assert_eq!(intent.state, okx_trade_execution::IntentState::Unknown);
+    assert_eq!(intent.plan.position_side, spec.direction.position());
+    assert_eq!(intent.plan.side, spec.direction.entry());
     assert_eq!(intent.plan.contract_value, decimal(spec.contract_value));
     assert_eq!(intent.plan.quantity, Decimal::new(1, 1));
     assert_eq!(intent.plan.limit_price, decimal(spec.ask));
@@ -276,8 +302,8 @@ async fn verify_contract(spec: ContractFixture) {
             required_query: vec![("instId".into(), spec.instrument.into())],
             raw_response: envelope(json!([{"instId":spec.instrument,
                 "ordId":"native-second-spec-open-001",
-                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-                "tdMode":"cross","ordType":"limit","px":spec.ask,"sz":"0.1",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":spec.direction.entry(),"posSide":spec.direction.position(),
+                "tdMode":"cross","ordType":spec.direction.entry_type(),"px":spec.ask,"sz":"0.1",
                 "accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at}])),
         });
     }
@@ -317,25 +343,25 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(recovered.reserved_loss_usd, spec.risk);
     assert_eq!(recovered.consumed_entry_usd, "0");
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 5);
-    if spec.expiry.is_some() {
-        // Only the new product needs this additional source-bound witness.
+    if spec.expiry.is_some() || spec.direction == LifecycleSide::Short {
         use super::filled_fixture::{
-            capture, cleanup_for_instrument, close_market_for_instrument, history_for_instrument,
-            order_for_instrument, protection_for_instrument, snapshot_for_instrument,
+            capture, cleanup_for_side, close_market_for_instrument, history_for_side,
+            order_for_side, protection_for_side, snapshot_for_side,
         };
         let account = fixture._account.clone();
         let _capture = account.recorded_capture_gate.write().await;
         *fixture.market_boundary.market.lock().unwrap() = None;
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
-        history_for_instrument(
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        history_for_side(
             &fixture.feed,
             spec.instrument,
             Some((
                 "native-second-spec-open-001",
-                "native-dated-open-fill",
-                "buy",
+                "native-distinct-open-fill",
+                spec.direction.entry(),
                 opened_at,
             )),
+            spec.direction,
         );
         capture(&fixture).await;
         let lots = fixture
@@ -355,17 +381,18 @@ async fn verify_contract(spec: ContractFixture) {
         assert_eq!(lots[0].remaining_qty, Decimal::new(1, 1));
         assert_eq!(lots[0].cost, decimal(spec.ask));
         let stop_client = format!("s{}", &intent.client_order_id[..31]);
-        order_for_instrument(
+        order_for_side(
             &fixture.feed,
             spec.instrument,
             "native-second-spec-open-001",
-            "buy",
+            spec.direction.entry(),
             opened_at,
+            spec.direction,
         );
-        protection_for_instrument(&fixture.feed, spec.instrument, &stop_client);
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
-        history_for_instrument(&fixture.feed, spec.instrument, None);
+        protection_for_side(&fixture.feed, spec.instrument, &stop_client, spec.direction);
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        history_for_side(&fixture.feed, spec.instrument, None, spec.direction);
         let filled = fixture
             .trade
             .trade(
@@ -376,7 +403,7 @@ async fn verify_contract(spec: ContractFixture) {
                 None,
             )
             .await
-            .expect("dated fill and independently observed protection");
+            .expect("distinct contract fill and independently observed protection");
         assert_eq!(filled["data"]["intent"]["state"], "FILLED", "{filled}");
         assert_eq!(
             filled["data"]["protection"]["algo_id"],
@@ -413,20 +440,20 @@ async fn verify_contract(spec: ContractFixture) {
         )
         .await;
         fixture.feed.expect_current_public_clock();
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.9995", "0.1");
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.9995", "0.1", spec.direction);
         fixture.feed.expect_post(RecordedPost {
             access_key: "fixture-executor-a".into(),
             path: "/api/v5/trade/order".into(),
             expected_body: json!({"instId":spec.instrument,"tdMode":"cross",
-                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"long",
-                "ordType":"ioc","sz":"0.1","px":"999"}),
-            raw_response: envelope(json!([{"ordId":"native-dated-close-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":spec.direction.exit(),"posSide":spec.direction.position(),
+                "ordType":"ioc","sz":"0.1","px":spec.direction.exit_price()}),
+            raw_response: envelope(json!([{"ordId":"native-distinct-close-001",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
         });
         fixture.feed.arm_lost_next_create_ack();
         let close_request = TradeRequest::Close {
-            idempotency_key: "native_dated_close_001".into(),
+            idempotency_key: "native_distinct_close_001".into(),
             reference: intent.intent_id.clone(),
             expires_in_ms: 10_000,
         };
@@ -434,7 +461,7 @@ async fn verify_contract(spec: ContractFixture) {
             .trade
             .trade(&fixture.config.alias, &close_request, None)
             .await
-            .expect("common public Close of owned dated lot");
+            .expect("common public Close of owned distinct contract lot");
         assert_eq!(
             close["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
             "{close}"
@@ -460,30 +487,32 @@ async fn verify_contract(spec: ContractFixture) {
         // A lost Create ACK does not prove the durable venue order ID.
         // Public Close replay first verifies that identity, then captures
         // the independently signed reducing fill and bill in its normal turn.
-        order_for_instrument(
+        order_for_side(
             &fixture.feed,
             spec.instrument,
-            "native-dated-close-001",
-            "sell",
+            "native-distinct-close-001",
+            spec.direction.exit(),
             closed_at,
+            spec.direction,
         );
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
-        snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
-        history_for_instrument(
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
+        snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
+        history_for_side(
             &fixture.feed,
             spec.instrument,
             Some((
-                "native-dated-close-001",
-                "native-dated-close-fill",
-                "sell",
+                "native-distinct-close-001",
+                "native-distinct-close-fill",
+                spec.direction.exit(),
                 closed_at,
             )),
+            spec.direction,
         );
         let closed = fixture
             .trade
             .trade(&fixture.config.alias, &close_request, None)
             .await
-            .expect("recover original filled dated Close");
+            .expect("recover original filled distinct contract Close");
         assert_eq!(closed["data"]["intent"]["intent_id"], close_id, "{closed}");
         assert_eq!(closed["data"]["intent"]["state"], "FILLED", "{closed}");
         assert_eq!(
@@ -492,19 +521,20 @@ async fn verify_contract(spec: ContractFixture) {
         );
         assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
 
-        cleanup_for_instrument(&fixture.feed, &stop_client, spec.instrument);
-        order_for_instrument(
+        cleanup_for_side(&fixture.feed, &stop_client, spec.instrument, spec.direction);
+        order_for_side(
             &fixture.feed,
             spec.instrument,
             "native-second-spec-open-001",
-            "buy",
+            spec.direction.entry(),
             opened_at,
+            spec.direction,
         );
         // Original entry Status, pre-cancel, post-cancel, finance, final census.
         for _ in 0..5 {
-            snapshot_for_instrument(&fixture.feed, spec.instrument, "99.999", "0");
+            snapshot_for_side(&fixture.feed, spec.instrument, "99.999", "0", spec.direction);
         }
-        history_for_instrument(&fixture.feed, spec.instrument, None);
+        history_for_side(&fixture.feed, spec.instrument, None, spec.direction);
         let released = fixture
             .trade
             .trade(
@@ -515,7 +545,7 @@ async fn verify_contract(spec: ContractFixture) {
                 None,
             )
             .await
-            .expect("original dated entry protection cleanup and release");
+            .expect("original distinct contract entry protection cleanup and release");
         assert_eq!(
             released["data"]["central_release"]["state"], "verified",
             "{released}"
@@ -582,8 +612,8 @@ fn decimal(value: &str) -> Decimal {
 fn request(spec: ContractFixture, key: &str, size: &str) -> TradeRequest {
     let request = serde_json::from_value(json!({
         "action":"execute","idempotency_key":key,"operation":"open","strategy_instance":"manual",
-        "instrument":spec.instrument,"side":"long","sizing":{"contracts":size},
-        "order":{"type":"limit","limit_price":spec.ask,"max_entry_usd":"10","max_slippage_bps":0},
+        "instrument":spec.instrument,"side":spec.direction.position(),"sizing":{"contracts":size},
+        "order":{"type":spec.direction.entry_type(),"limit_price":spec.ask,"max_entry_usd":"10","max_slippage_bps":0},
         "protection":{"stop_price":spec.stop},"expires_in_ms":10000
     }))
     .unwrap();

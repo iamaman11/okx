@@ -34,7 +34,7 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 35] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 36] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -78,6 +78,7 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 35] = [
     // actual exchange timestamps and bounded 3s/8s SQL/task deadlines.
     "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only",
     "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+    "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle",
     // CI 48776590839: these fixtures also depend on real source ages,
     // SQL admission deadlines and (for crash recovery) a real child process.
     // Preserve all internal concurrency, deadlines and mandatory assertions.
