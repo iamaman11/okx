@@ -63,7 +63,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide) {
     history_for_side(
         &fixture.feed,
         INSTRUMENT,
-        Some((OPEN_ORDER, "public-add-original", direction.entry(), opened_at)),
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
         direction,
     );
     capture(&fixture).await;
@@ -135,7 +140,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide) {
     history_for_side(
         &fixture.feed,
         INSTRUMENT,
-        Some((OPEN_ORDER, "public-add-original", direction.entry(), opened_at)),
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
         direction,
     );
     capture(&fixture).await;
@@ -167,7 +177,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide) {
     history_for_side(
         &fixture.feed,
         INSTRUMENT,
-        Some((OPEN_ORDER, "public-add-original", direction.entry(), opened_at)),
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
         direction,
     );
     capture(&fixture).await;
@@ -211,10 +226,28 @@ async fn public_add(external_increment: bool, direction: LifecycleSide) {
     record_leverage(&fixture.feed); // immutable quote
     record_fee(&fixture.feed, &now); // immutable quote
     let observed_position = if external_increment { "0.15" } else { "0.1" };
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", observed_position, direction); // plan
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", observed_position, direction); // entry quote
+    snapshot_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // plan
+    snapshot_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // entry quote
     inventory_for_side(&fixture.feed, &[(STOP, &original_stop_client)], direction); // pre-reserve census
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", observed_position, direction); // pre-reserve census
+    snapshot_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // pre-reserve census
     if !external_increment {
         snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction); // reserve conversion
         snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9995", "0.1", direction); // post-HELD selected read
@@ -324,7 +357,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide) {
         history_for_side(
             &fixture.feed,
             INSTRUMENT,
-            Some((ADD_ORDER, "public-add-increment", direction.entry(), added_at)),
+            Some((
+                ADD_ORDER,
+                "public-add-increment",
+                direction.entry(),
+                added_at,
+            )),
             direction,
         );
         capture(&fixture).await;
@@ -662,7 +700,14 @@ async fn entry_status(
     aggregate: Option<&[(&str, &str)]>,
     direction: LifecycleSide,
 ) -> Value {
-    order_for_side(&fixture.feed, INSTRUMENT, order_id, direction.entry(), at, direction);
+    order_for_side(
+        &fixture.feed,
+        INSTRUMENT,
+        order_id,
+        direction.entry(),
+        at,
+        direction,
+    );
     snapshot_for_side(&fixture.feed, INSTRUMENT, equity, position, direction); // initial signed exposure
     get(
         &fixture.feed,
