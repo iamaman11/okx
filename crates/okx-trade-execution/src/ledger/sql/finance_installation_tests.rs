@@ -698,6 +698,17 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         // The original reserve-attempt writer must bind a typed cash buy,
         // without converting its immutable plan into a derivative contract.
         tx.execute_batch("SAVEPOINT cash_attempt").unwrap();
+        assert!(matches!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "BUDGET_BOUND_BREACH",
+                30,
+                true,
+            ),
+            Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"))
+        ));
         let marker =
             |key| AccountStore::mark_reserve_attempt_sql(&tx, Some(scope), "cash-intent", key, 30);
         marker("cash-reservation").unwrap();
@@ -985,6 +996,18 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert_eq!(cash[0].intent.intent_id, "cash-intent");
         assert_eq!(cash[0].intent.state, IntentState::Reserved);
         assert!(cash[0].reservation.is_some());
+        // A reserve denial cannot erase the original joint HELD records.
+        assert!(matches!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "cash-intent",
+                "BUDGET_BOUND_BREACH",
+                31,
+                true,
+            ),
+            Err(StoreError::Invalid("SPOT_UNSENT_RESERVE_UNRESOLVED"))
+        ));
         assert_eq!(cash[1].intent.state, IntentState::Prepared);
         assert!(cash[1].reservation.is_none());
         assert_eq!(

@@ -1524,8 +1524,13 @@ impl TradeService {
             .map_err(err)?;
         let generation = r.private_ws.status().await.connection_generation;
         let before_reserve = async {
-            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
-            let census = self.census_until(state, until).await?;
+            // Independent signed reads use the same original deadline.
+            // Waiting for the market before starting the cohort scan ages
+            // the quote unnecessarily; neither result alone grants risk.
+            let ((current, sources), census) = tokio::try_join!(
+                self.reobserve_cash_buy(r, &prepared.plan, until),
+                self.census_until(state, until),
+            )?;
             if generation == 0 || r.private_ws.status().await.connection_generation != generation {
                 return Err("SPOT_ACCOUNT_SOURCE_CHANGED".into());
             }
@@ -1541,6 +1546,7 @@ impl TradeService {
             Err(reason) => return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await,
         };
         let key = self.risk_reservation_key(r, &prepared);
+        let reserve_fx = exact(current.usd_per_quote);
         let reserve = NativeCashReserveRequest {
             uid: r.configuration.account_key.verified_uid.clone(),
             run_id: AdmissionRunId::new("continuous_engine".into()).map_err(err)?,
@@ -1600,17 +1606,23 @@ impl TradeService {
             return Ok(uncertain(&id, "SPOT_RESERVATION_RECEIPT_MISMATCH"));
         }
         let post = async {
-            let (current, sources) = self.reobserve_cash_buy(r, &prepared.plan, until).await?;
-            let (census, causal_proof) = self
-                .census_after_held(
+            // Both observations start only after HELD. Bind the independent
+            // account census to the reserved conversion and require the new
+            // cash observation to agree before the existing SQL CAS.
+            let ((current, sources), (census, causal_proof)) = tokio::try_join!(
+                self.reobserve_cash_buy(r, &prepared.plan, until),
+                self.census_after_held(
                     state,
                     held_received,
                     until,
                     &key,
-                    (account, &exact(current.usd_per_quote)),
+                    (account, &reserve_fx),
                     None,
-                )
-                .await?;
+                ),
+            )?;
+            if exact(current.usd_per_quote) != reserve_fx {
+                return Err("SPOT_RESERVE_VALUATION_CHANGED".into());
+            }
             if r.private_ws.status().await.connection_generation != generation
                 || !r.source_identity_ready().await
             {
