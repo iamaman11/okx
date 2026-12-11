@@ -1225,7 +1225,7 @@ async fn automatic_open_witness(short: bool, composition: Option<Value>) {
     if short {
         assert_eq!(
             observed["data"]["runtime_observation"]["last_failure_reason"],
-            "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED",
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN",
             "{observed}"
         );
     }

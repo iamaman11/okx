@@ -34,7 +34,7 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 31] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -46,6 +46,11 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation",
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_stop_after_fill_blocks_open_but_closes_and_releases",
+    // The new Short witnesses share the original real-clock admission and
+    // capture boundaries. Keep them in the same bounded concurrency group.
+    "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_fixed_maker_short_reserves_and_sends_once",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_foreign_rejection_remains_unknown",
     "accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal",
@@ -639,8 +644,8 @@ mod timing_tests {
         let opening = "accounts::native_trade_contracts::risk_book_contract_native_maintenance_installs_original_opening_before_market_admission";
         assert!(!actual[0].names.contains(opening));
         assert!(actual[1].names.contains(opening));
-        assert_eq!(actual[0].names.len(), 39);
-        assert_eq!(actual[1].names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
+        // The reviewed manifest owns the exact roster. Its partition is
+        // checked by set equality above, not a second fixed parallel count.
         // No other package may silently acquire a relaxed schedule.
         for package in [
             "okx-trade-execution",
