@@ -1422,11 +1422,14 @@ impl RecordedAccountHttp {
     pub(crate) fn publish_cash_algo_terminal(&self, algo_id: &str, client_id: &str) {
         let posts = self.outbound_posts.lock().unwrap();
         assert_eq!(
-            posts.iter().filter(|(actor, path, body)| {
-                actor == "fixture-executor-a"
-                    && path == "/api/v5/trade/cancel-algos"
-                    && body == &serde_json::json!([{"instId":"BTC-USDT","algoId":algo_id}])
-            }).count(),
+            posts
+                .iter()
+                .filter(|(actor, path, body)| {
+                    actor == "fixture-executor-a"
+                        && path == "/api/v5/trade/cancel-algos"
+                        && body == &serde_json::json!([{"instId":"BTC-USDT","algoId":algo_id}])
+                })
+                .count(),
             1
         );
         drop(posts);
@@ -1449,7 +1452,10 @@ impl RecordedAccountHttp {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["algoId"], algo_id);
         assert_eq!(rows[0]["algoClOrdId"], client_id);
-        scope.response = recorded_envelope(serde_json::json!([]));
+        scope.response = serde_json::to_vec(&serde_json::json!({
+            "code":"0","msg":"","data":[]
+        }))
+        .unwrap();
         self.causal_algo_trace
             .lock()
             .unwrap()

@@ -256,7 +256,7 @@ impl TradeService {
                 if !matches!(intent.state, IntentState::Filled | IntentState::Cancelled) {
                     return Err("SPOT_CLOSE_ENTRY_NOT_TERMINAL".into());
                 }
-                if !self.cash_entry_accepted() {
+                if !self.cash_submission_accepted() {
                     return Err("SPOT_CLOSE_EXECUTION_NOT_IMPLEMENTED".into());
                 }
                 return self

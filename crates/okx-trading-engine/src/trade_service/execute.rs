@@ -1041,7 +1041,7 @@ impl TradeService {
         // New cash exposure stays fenced until execution, settlement and
         // protection are all supported. Existing requests still use Status.
         let cash = super::cash_spot::cash_pair_address(instrument);
-        if cash && !self.cash_entry_accepted() {
+        if cash && !self.cash_submission_accepted() {
             return Err("CASH_PRODUCT_EXECUTION_NOT_IMPLEMENTED".into());
         }
         // If this key is NEW, an unavailable semaphore remains a strict

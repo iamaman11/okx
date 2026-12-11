@@ -231,7 +231,7 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     let mut fixture = cash_fixture().await;
     Arc::get_mut(&mut fixture.trade)
         .expect("unique recorded trade service")
-        .enable_recorded_cash_entry();
+        .enable_recorded_cash_submission();
     open_cash_campaign(&fixture).await;
     fixture.feed.expect_current_public_clock();
     for _ in 0..3 {
