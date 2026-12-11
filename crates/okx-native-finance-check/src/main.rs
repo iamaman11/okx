@@ -33,7 +33,12 @@ const PACKAGES: [&str; 4] = [
 // Real-clock fixtures can expire under unrelated concurrent OS/SQL work;
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
-const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
+// The full 36-witness clock group reached 171.693s with two workers
+// (Ready 48895624608); all witnesses passed, but the unchanged 180s
+// aggregate budget failed at 204.619s. Try three independent fixtures,
+// still below the ordinary four-way schedule. All real source deadlines,
+// exact witness membership, internal concurrency and resource limits stay.
+const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
 const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 36] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
@@ -580,7 +585,7 @@ mod timing_tests {
     #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
-        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 2);
+        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 3);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())
