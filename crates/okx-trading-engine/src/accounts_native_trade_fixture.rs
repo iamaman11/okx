@@ -542,13 +542,7 @@ async fn fixture_for_product(
                 ("ordType".into(), kind.into()),
                 ("limit".into(), "100".into()),
             ],
-            raw_response: envelope(if kind == "conditional" {
-                external_cash_algo
-                    .clone()
-                    .map_or_else(|| json!([]), |row| json!([row]))
-            } else {
-                json!([])
-            }),
+            raw_response: envelope(json!([])),
         })
         .collect();
         feed.expect_cash_account_algo_inventory(inventory);
@@ -819,6 +813,11 @@ async fn fixture_for_product(
             .await
             .is_err()
     );
+    // The opening must be empty. Publish a new, independent external
+    // venue order only after the actual account has been connected.
+    if let Some(row) = external_cash_algo {
+        feed.publish_external_cash_algo(row);
+    }
     // Release every source task before the test exercises the actual runtime.
     drop(capture_leases);
     drop(connected);

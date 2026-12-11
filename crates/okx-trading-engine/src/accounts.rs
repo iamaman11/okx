@@ -2397,6 +2397,38 @@ pub(crate) mod recorded_support {
             self.install_static_algo_inventory("fixture-observer-a", pages, true);
         }
 
+        // A named external order arrives after the original empty opening.
+        // This is a new finite recorded venue event, not a GET-driven refresh.
+        pub(crate) fn publish_external_cash_algo(&self, row: serde_json::Value) {
+            assert_eq!(row["instType"], "SPOT");
+            assert_eq!(row["ordType"], "conditional");
+            let mut installed = self.static_algos.lock().unwrap();
+            let inventory = installed.as_mut().expect("cash inventory installed");
+            assert_eq!(inventory.account, "fixture-observer-a");
+            assert_eq!(inventory.scopes.len(), 8);
+            assert!(inventory.scopes.iter().all(|scope| scope.reads > 0));
+            let scope = inventory
+                .scopes
+                .iter_mut()
+                .find(|scope| {
+                    scope
+                        .query
+                        .iter()
+                        .any(|(key, value)| key == "ordType" && value == "conditional")
+                })
+                .expect("cash conditional scope");
+            let before: serde_json::Value = serde_json::from_slice(&scope.response).unwrap();
+            assert_eq!(before["data"], serde_json::json!([]));
+            scope.response = serde_json::to_vec(&serde_json::json!({
+                "code":"0","msg":"","data":[row]
+            }))
+            .unwrap();
+            self.causal_algo_trace
+                .lock()
+                .unwrap()
+                .push("event=EXTERNAL_CASH_ALGO_PUBLISHED".into());
+        }
+
         fn install_static_algo_inventory(
             &self,
             account: &str,
@@ -2424,7 +2456,11 @@ pub(crate) mod recorded_support {
                 let query_len = if account_wide { 2 } else { 3 };
                 assert_eq!(query.len(), query_len, "TRANSCRIPT_STATIC_ALGO_QUERY_SHAPE");
                 if account_wide {
-                    assert!(query.iter().any(|(key, value)| key == "limit" && value == "100"));
+                    assert!(
+                        query
+                            .iter()
+                            .any(|(key, value)| key == "limit" && value == "100")
+                    );
                     assert!(query.iter().any(|(key, value)| {
                         key == "ordType"
                             && [
