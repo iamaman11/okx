@@ -255,6 +255,10 @@ const BOUND_REJECTION: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
 };
+const SHORT_NO_PRICE_UPPER: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
+};
 const FAILED_ENVELOPE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_all_failed_envelope_preserves_bound_rejection",
@@ -605,6 +609,11 @@ pub const CONTRACTS: &[Contract] = &[
             LOST_ACK,
             ORDER_READBACK,
         ],
+        missing: None,
+    },
+    Contract {
+        id: "RB05.short_without_price_upper_is_durably_unsent",
+        witnesses: &[SHORT_NO_PRICE_UPPER],
         missing: None,
     },
     Contract {

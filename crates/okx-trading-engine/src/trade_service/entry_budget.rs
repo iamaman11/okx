@@ -278,7 +278,11 @@ impl EntryCostProof {
     ) -> Result<Self, String> {
         // A priced FOK buy has the same maximum execution price as a
         // limit buy; cancellation cannot increase the entry upper bound.
-        // Market orders and sells still lack this specific upper proof.
+        // A sell limit is a minimum price, not a maximum executed notional.
+        // Do not turn a favorable execution price into an unreserved cost.
+        if plan.side == "sell" {
+            return Err("ENTRY_SELL_PRICE_UPPER_UNPROVEN".into());
+        }
         if !matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy" {
             return Err("ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED".into());
         }
@@ -1098,7 +1102,7 @@ mod tests {
                     dec("2").unwrap(),
                 )
                 .unwrap_err(),
-            "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED"
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
         );
         // r4 extension gate: the *production* source assessor, not a
         // ticker-specific quote helper, accepts two authenticated linear

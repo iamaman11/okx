@@ -126,6 +126,77 @@ async fn bound_rejection(envelope_code: &str) {
 }
 
 #[tokio::test]
+async fn risk_book_contract_native_short_without_price_upper_is_durably_unsent() {
+    let mut fixture = fixture().await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, task, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    // Only the planning and pre-reserve sources are expected. No HELD,
+    // venue clock, or POST is necessary for the unsupported price proof.
+    record_fee(&fixture.feed, &at);
+    record_leverage(&fixture.feed);
+    record_leverage(&fixture.feed);
+    record_fee(&fixture.feed, &at);
+    let short: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_opening_required_001",
+        "operation":"open","strategy_instance":"manual","instrument":"BTC-USDT-SWAP",
+        "side":"short","sizing":{"contracts":"0.1"},
+        "order":{"type":"fok","limit_price":"999.9","max_entry_usd":"10",
+            "max_slippage_bps":0},
+        "protection":{"stop_price":"1100"},"expires_in_ms":10000
+    }))
+    .unwrap();
+    assert!(short.valid());
+    let result = fixture
+        .trade
+        .trade(&fixture.config.alias, &short, Some(&fixture.authority))
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let reply = result.expect("public short must return durable local refusal");
+    assert_eq!(reply["data"]["state"], "REJECTED", "{reply}");
+    assert_eq!(
+        reply["data"]["primary_reason"], "ENTRY_SELL_PRICE_UPPER_UNPROVEN",
+        "{reply}"
+    );
+    assert_eq!(reply["data"]["send_state"], "NOT_STARTED", "{reply}");
+    assert_eq!(
+        reply["data"]["risk_release_state"], "NOT_RESERVED",
+        "{reply}"
+    );
+    let saved = original_intent(&fixture).await;
+    assert_eq!(saved.state, okx_trade_execution::IntentState::Rejected);
+    assert_eq!(saved.plan.position_side, "short");
+    assert_eq!(saved.plan.side, "sell");
+    assert!(saved.exchange_order_id.is_none());
+    let budget = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(budget.consumed_entry_usd, "0");
+    assert_eq!(budget.reserved_entry_usd, "0");
+    assert_eq!(budget.reserved_loss_usd, "0");
+    assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_execute_foreign_rejection_remains_unknown() {
     let mut fixture = fixture().await;
     let (stop, task, _socket, _public) = opened_market(&mut fixture).await;
