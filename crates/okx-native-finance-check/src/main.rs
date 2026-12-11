@@ -34,7 +34,7 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 31] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 33] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -86,6 +86,11 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 31] = [
     "accounts::native_trade_contracts::native_multiaccount::risk_book_contract_native_two_accounts_share_budget_and_isolate_public_capital_receipts",
     "accounts::native_trade_contracts::native_multiaccount_reserve::risk_book_contract_native_two_accounts_concurrent_owner_reserves_share_entry_cap",
     "accounts::native_trade_contracts::native_observation::native_order_observation_requires_exact_plan_and_replays_terminal_once",
+    // Ready run 48883561728: the four-way group expired before the
+    // assertions under test, at actual SQLite close and six-source opening.
+    // Keep the original real deadlines and exact witness membership.
+    "cloudflare_transport::session_tests::native_session_rejects_foreign_session_and_generation",
+    "trade_service::submission::native_contract_tests::deadline_expires_after_commit_before_gateway_send_preserves_durable_no_send",
 ];
 struct LibtestGroup {
     label: &'static str,
