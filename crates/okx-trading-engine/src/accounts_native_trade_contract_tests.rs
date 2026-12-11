@@ -321,6 +321,106 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+
+    // A separate venue event fills the original order. Exclude only the
+    // periodic fixture capture while Status owns the finite history pages.
+    // The production source capture/SQL path is still used by Status.
+    let capture_lease = tokio::time::timeout(
+        Duration::from_secs(10),
+        fixture._account.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("recorded cash fill capture boundary");
+    let filled_at = jiff::Timestamp::now().as_millisecond().to_string();
+    let balance = RecordedGet {
+        access_key: "fixture-observer-a".into(),
+        path: "/api/v5/account/balance".into(),
+        required_query: vec![],
+        raw_response: envelope(json!([{
+            "totalEq":"99.9901","adjEq":"99.9901","uTime":filled_at,
+            "details":[
+                {"ccy":"USDT","eq":"90.1","eqUsd":"90.1","cashBal":"90.1",
+                 "availEq":"90.1","availBal":"90.1","frozenBal":"0","liab":"0","uTime":filled_at},
+                {"ccy":"BTC","eq":"0.0098901","eqUsd":"9.8901","cashBal":"0.0098901",
+                 "availEq":"0.0098901","availBal":"0.0098901","frozenBal":"0","liab":"0",
+                 "uTime":filled_at}
+            ]
+        }])),
+    };
+    assert!(
+        fixture.feed.advance_immutable_signed_phase(
+            "cash-opening-balance",
+            "cash-buy-filled-balance",
+            balance,
+        ) > 0
+    );
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![("instId".into(), "BTC-USDT".into())],
+        raw_response: envelope(json!([{
+            "instId":"BTC-USDT","ordId":"native-cash-buy-001",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
+            "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+            "accFillSz":"0.0099","avgPx":"1000","state":"filled","cTime":at,"uTime":filled_at
+        }])),
+    });
+    let fill = json!([{
+        "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-buy-001",
+        "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-buy-trade-001",
+        "billId":"cash-buy-bill-001","subType":"1","side":"buy","posSide":"net",
+        "fillPx":"1000","fillSz":"0.0099","fillPnl":"0","fee":"-0.0000099",
+        "feeCcy":"BTC","ts":filled_at,"fillTime":filled_at
+    }]);
+    for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/fills-history".into(),
+            required_query: vec![("instType".into(), partition.into())],
+            raw_response: envelope(if partition == "SPOT" {
+                fill.clone()
+            } else {
+                json!([])
+            }),
+        });
+    }
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/account/bills-archive".into(),
+        required_query: vec![],
+        raw_response: envelope(json!([{
+            "billId":"cash-buy-bill-001","instType":"SPOT","instId":"BTC-USDT",
+            "ordId":"native-cash-buy-001","tradeId":"cash-buy-trade-001",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","ccy":"BTC","type":"2","subType":"1",
+            "balChg":"0.0098901","fee":"-0.0000099","pnl":"","ts":filled_at
+        }])),
+    });
+    let settled = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: reference.clone(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    let data = &settled["data"];
+    assert_eq!(data["intent"]["intent_id"], reference, "{settled}");
+    assert_eq!(data["send_state"], "VENUE_ORDER_VERIFIED", "{settled}");
+    assert_eq!(
+        data["incremental_entry_settlement"]["state"], "verified_or_no_change",
+        "{settled}"
+    );
+    // Gross 0.0099 BTC minus the independently billed 0.0000099 BTC.
+    assert_eq!(data["local_owned_base"], "0.0098901", "{settled}");
+    assert_eq!(data["financial_complete"], false, "{settled}");
+    assert_eq!(data["protection"]["state"], "not_claimed", "{settled}");
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+    drop(capture_lease);
     fixture.finish().await;
 }
 
