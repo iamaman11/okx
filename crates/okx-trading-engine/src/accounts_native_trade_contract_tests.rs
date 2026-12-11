@@ -911,6 +911,33 @@ async fn verify_cash_storage_after_reopen(
     let installation = fixture.owner.installation_id().to_owned();
     let account = fixture.config.account_key.wire();
     let campaign = fixture.campaign.clone();
+    let receipt = fixture
+        ._account
+        .execution
+        .store
+        .central_receipt(
+            Instant::now() + Duration::from_secs(3),
+            purchase_id.to_owned(),
+        )
+        .await
+        .unwrap()
+        .expect("original cash purchase central reservation receipt");
+    let before_reservation = fixture
+        .owner
+        .stopped_inspect_reservation(
+            campaign.clone(),
+            receipt.reservation_key.clone(),
+            receipt.plan_hash.clone(),
+        )
+        .await
+        .unwrap()
+        .expect("original cash purchase RiskBook reservation");
+    let expected_state = if expected_owned == "0" {
+        "RELEASED"
+    } else {
+        "OPEN"
+    };
+    assert_eq!(before_reservation.state, expected_state);
     let before = fixture
         .owner
         .campaign_summary(campaign.clone())
@@ -970,10 +997,24 @@ async fn verify_cash_storage_after_reopen(
     let owned =
         okx_trade_execution::finance::cash_spot_owned_base("BTC-USDT", purchase_id, &lots).unwrap();
     assert_eq!(owned.normalize().to_string(), expected_owned);
+    let after_reservation = reopened
+        .stopped_inspect_reservation(
+            campaign.clone(),
+            receipt.reservation_key,
+            receipt.plan_hash,
+        )
+        .await
+        .unwrap()
+        .expect("original RiskBook reservation after owner reopen");
+    assert_eq!(after_reservation, before_reservation);
+    assert_eq!(after_reservation.state, expected_state);
     let after = reopened.campaign_summary(campaign).await.unwrap();
     assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
     assert_eq!(after.reserved_loss_usd, before.reserved_loss_usd);
     assert_eq!(after.remaining_entry_usd, before.remaining_entry_usd);
+    assert_eq!(after.consumed_entry_usd, before.consumed_entry_usd);
+    assert_eq!(after.consumed_loss_usd, before.consumed_loss_usd);
+    assert_eq!(after.remaining_loss_usd, before.remaining_loss_usd);
     let mut closed = reopened.termination_signal();
     drop(reopened);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))

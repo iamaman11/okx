@@ -571,7 +571,9 @@ async fn capture_spot_fee_usd(
     for currency in currencies {
         if fx.usd_per_currency.contains_key(&currency)
             || currency.is_empty()
-            || !currency.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            || !currency
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         {
             continue;
         }
