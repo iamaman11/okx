@@ -469,7 +469,10 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
         .unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].intent_id, purchase.intent_id);
-    assert_eq!(owner.campaign_summary(campaign.clone()).await.unwrap(), before);
+    assert_eq!(
+        owner.campaign_summary(campaign.clone()).await.unwrap(),
+        before
+    );
     assert_eq!(fence(&root), retained_fence);
     assert!(!root.join("accounts").exists());
     let mut closed = owner.termination_signal();
@@ -531,12 +534,9 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     assert_eq!(transcript["buy"]["clOrdId"], purchase.client_order_id);
     assert_eq!(transcript["parent"]["algoClOrdId"], claim.client_order_id);
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);
-    let client = okx_api::OkxPublicClient::with_http_transport(
-        environment,
-        rate.clone(),
-        feed.clone(),
-    )
-    .unwrap();
+    let client =
+        okx_api::OkxPublicClient::with_http_transport(environment, rate.clone(), feed.clone())
+            .unwrap();
     let (_market, public) =
         okx_market_runtime::PublicWsCoordinator::new_with_connector_and_public_client(
             environment,

@@ -45,6 +45,11 @@ pub(super) fn record_failures(
             {
                 row["opening_reason"] = json!(reason);
             }
+            if file == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+                && let Some(reason) = lifecycle_failure_reason(text, test)
+            {
+                row["lifecycle_reason"] = json!(reason);
+            }
         }
         rows.as_array_mut().unwrap().push(row);
     }
@@ -68,6 +73,7 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_crash_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_reserve_contract_tests.rs",
+        "crates/okx-trade-execution/src/account_worker/unified/owner_workload_tests.rs",
     ];
     FILES.iter().copied().find(|file| *file == path)
 }
@@ -112,6 +118,54 @@ fn opening_failure_reason(output: &str, test: &str) -> Option<&'static str> {
         .lines()
         .filter_map(|line| line.strip_prefix("production captured-source opening failed: "));
     let reason = known_opening_reason(reasons.next()?)?;
+    reasons.all(|other| other == reason).then_some(reason)
+}
+
+// Parse only the structured assertion payload from the failed witness.
+// Never expose arbitrary values, even when they resemble a reason code.
+fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
+    const REASONS: &[&str] = &[
+        "ENTRY_REFERENCE_SOURCE_STALE",
+        "ENTRY_CENSUS_SOURCE_DEADLINE",
+        "ENTRY_BASELINE_CAPTURE_PENDING",
+        "ENTRY_OPENING_LIVE_CENSUS_INCOMPLETE",
+        "COHORT_ACCOUNT_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_INCOMPLETE",
+        "COHORT_ALGO_SOURCE_STALE",
+        "COHORT_EVIDENCE_STALE",
+        "COHORT_EVIDENCE_INCOMPLETE",
+        "COHORT_SOURCE_GENERATION_UNVERIFIED",
+        "COHORT_SOURCE_GENERATION_CHANGED",
+        "COMPLETE_ACCOUNT_CENSUS_UNPROVEN",
+        "TERMINAL_CENSUS_NOT_AFTER_POST",
+        "TERMINAL_CENSUS_PRECEDES_SETTLEMENT_SOURCE",
+        "TERMINAL_CENSUS_FLOOR_AFTER_GENERATION",
+        "TERMINAL_CENSUS_GENERATED_IN_FUTURE",
+        "TERMINAL_CENSUS_EXPIRED",
+        "FILL_COVERAGE_INCOMPLETE",
+        "FINANCIAL_COVERAGE_INCOMPLETE",
+        "INTENT_EXPOSURE_REMAINS",
+        "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        "UNIFIED_FINANCE_QUEUE_FULL",
+        "COMMAND_EXPIRED",
+        "EXCHANGE_POST_OUTCOME_UNKNOWN",
+    ];
+    REASONS.iter().copied().find(|known| *known == reason)
+}
+
+fn lifecycle_failure_reason(output: &str, test: &str) -> Option<&'static str> {
+    let section = witness_section(output, test)?;
+    let mut reasons = section.lines().filter_map(|line| {
+        let (_, payload) = line.split_once(" failed: ")?;
+        let value: Value = serde_json::from_str(payload).ok()?;
+        let reason = value
+            .pointer("/data/central_release/reason_code")
+            .or_else(|| value.get("reason_code"))?
+            .as_str()?;
+        known_lifecycle_reason(reason)
+    });
+    let reason = reasons.next()?;
     reasons.all(|other| other == reason).then_some(reason)
 }
 
@@ -291,6 +345,13 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                         .and_then(known_opening_reason)
                 {
                     let _ = write!(diagnostic, " opening_reason={reason}");
+                }
+                if file == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+                    && let Some(reason) = failed["lifecycle_reason"]
+                        .as_str()
+                        .and_then(known_lifecycle_reason)
+                {
+                    let _ = write!(diagnostic, " lifecycle_reason={reason}");
                 }
             }
             rows.push(diagnostic);
@@ -674,6 +735,38 @@ mod tests {
         assert!(panic_site(&conflicting, test).is_none());
         report["failed_witnesses"][0]["panic_site"]["file"] = json!("secret=DO_NOT_EMIT");
         assert!(!diagnostic_lines(&report)[0].contains("site="));
+    }
+
+    #[test]
+    fn lifecycle_failure_reason_only_reports_known_structured_refusals() {
+        let test = "native::witness";
+        let file = "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:408:5:\n"
+        );
+        let output = format!(
+            "{heading}assertion `left == right` failed: {}\n",
+            json!({"data":{"central_release":{"reason_code":"TERMINAL_CENSUS_EXPIRED"}},
+                "account":"SECRET_ACCOUNT"})
+        );
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert!(
+            diagnostic_lines(&report)[0].ends_with("lifecycle_reason=TERMINAL_CENSUS_EXPIRED")
+        );
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        report["failed_witnesses"][0]["lifecycle_reason"] = json!("SECRET_PASSWORD");
+        assert!(!diagnostic_lines(&report)[0].contains("lifecycle_reason="));
+        let unknown = format!(
+            "{heading}assertion failed: {}",
+            json!({"reason_code":"SECRET_PASSWORD"})
+        );
+        assert!(lifecycle_failure_reason(&unknown, test).is_none());
     }
 
     #[test]
