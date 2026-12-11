@@ -1813,11 +1813,6 @@ impl TradeService {
         order: &OrderConstraints,
         until: Instant,
     ) -> Result<Option<(Decimal, String)>, String> {
-        let rules = self
-            .public_ws
-            .instrument_rules(instrument)
-            .await
-            .ok_or("ENTRY_INSTRUMENT_RULES_UNAVAILABLE")?;
         // Native SQL PREPARED already exists. Transient LOCAL/NO-SEND
         // private-GET admission must wait inside this ORIGINAL Execute,
         // not escape as Err to a caller which might replay the mutation
@@ -1845,11 +1840,19 @@ impl TradeService {
             )
             .await
             .map_err(err)?)?;
-        // Read the independently signed fee LAST: the private snapshot,
-        // account config and leverage can be locally rate-admitted for
-        // seconds. Their wait must not age the fee before assessment.
-        // The original caller deadline and exchange timestamp gate still
-        // apply; a truly stale venue tariff continues to fail closed.
+        // PREPARE and the private reads may consume the reference's TTL.
+        // Reobserve actual instrument rules through the existing owner
+        // after those reads, and reject any incompatible immutable plan.
+        // A refresh is an independent GET, never a new intent or timestamp
+        // assigned to cached evidence.
+        let rules = self
+            .public_ws
+            .ensure_fresh_instrument_rules(instrument, until)
+            .await
+            .map_err(err)?;
+        plan::verify_entry_rules_match(&rules, instrument, plan)?;
+        // Read the independently signed fee LAST, bound to those rules.
+        // The original deadline and all source age gates still apply.
         let fees = r
             .observer
             .fee_schedule_until(&rules, until)
