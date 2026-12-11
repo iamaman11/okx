@@ -872,6 +872,12 @@ impl TradeService {
             .await
             .map_err(err)?;
         let (observed, owned) = self.observe_cash_reduction(resource, intent, until).await?;
+        // Distinguish a known sub-minimum owned balance from a temporary
+        // shortage of available funds or a failed source. No claim or POST
+        // is possible for this residual, and it is not a flat position.
+        if owned > Decimal::ZERO && owned < observed.min_base {
+            return Err("SPOT_STOP_OWNED_BELOW_MINIMUM".into());
+        }
         // Market-stop maximum is not the ordinary limit-order BASE maximum.
         let input = observed.sell_input(owned, owned, owned);
         let limits = observed.stop_limits(intent.plan.stop_price)?;

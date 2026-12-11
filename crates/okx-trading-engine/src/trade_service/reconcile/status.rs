@@ -806,8 +806,16 @@ impl TradeService {
                 IncrementalEntrySettlement::VerifiedOrNoChange
             )
             && local_owned_base.as_deref() == Some("0");
-        let central_release = if flat_candidate && super::super::cash_spot::CASH_EXECUTION_ACCEPTED
-        {
+        let sub_minimum = matches!(
+            &protection,
+            super::super::cash_spot::CashSpotProtectionReadback::Pending { reason_code }
+                if reason_code == "SPOT_STOP_OWNED_BELOW_MINIMUM"
+        );
+        let central_release = if sub_minimum {
+            CentralRelease::Blocked {
+                reason_code: "SPOT_STOP_OWNED_BELOW_MINIMUM",
+            }
+        } else if flat_candidate && super::super::cash_spot::CASH_EXECUTION_ACCEPTED {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
             match self.release_cash_terminal(r, &intent, order).await {
                 Ok(()) => CentralRelease::Verified {
@@ -842,6 +850,8 @@ impl TradeService {
             "SPOT_ZERO_FILL_RELEASED"
         } else if flat_candidate && financial_complete {
             "SPOT_FULL_CLOSE_RELEASED"
+        } else if sub_minimum {
+            "SPOT_STOP_OWNED_BELOW_MINIMUM"
         } else if flat_candidate {
             "SPOT_FULL_CLOSE_CENTRAL_RISK_PENDING"
         } else if reserved_no_send {
@@ -893,7 +903,7 @@ impl TradeService {
             "not_applicable"
         } else if financial_complete {
             "verified"
-        } else if reserved_no_send || zero_fill_proven || flat_candidate {
+        } else if reserved_no_send || zero_fill_proven || flat_candidate || sub_minimum {
             "pending"
         } else {
             "not_evaluated"

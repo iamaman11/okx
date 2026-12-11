@@ -566,7 +566,7 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     fixture
         .feed
         .publish_cash_algo_terminal("123456789", &stop_client);
-    record_stop(canceled_stop);
+    record_stop(canceled_stop.clone());
     filled_fixture::history(&fixture.feed, None);
     for _ in 0..3 {
         record_cash_quote(&fixture.feed, true);
@@ -748,6 +748,35 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
         "{replayed_sale}"
     );
     assert_eq!(replayed_sale["data"]["local_owned_base"], "0.0000803");
+
+    // Local sale release is not closure of the original purchase. The
+    // retained owned BTC is below the signed instrument minimum; neither
+    // a new stop nor release of original central risk may follow.
+    record_filled_buy();
+    record_stop(canceled_stop);
+    filled_fixture::history(&fixture.feed, None);
+    record_cash_quote(&fixture.feed, true);
+    fixture.feed.expect_current_public_clock();
+    let remaining = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: reference.clone(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remaining["data"]["local_owned_base"], "0.0000803", "{remaining}");
+    assert_eq!(remaining["data"]["financial_complete"], false, "{remaining}");
+    assert_eq!(remaining["data"]["central_release"]["state"], "blocked");
+    assert_eq!(
+        remaining["data"]["reason_code"],
+        "SPOT_STOP_OWNED_BELOW_MINIMUM",
+        "{remaining}"
+    );
+    assert_eq!(remaining["data"]["protection"]["state"], "pending");
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
