@@ -248,12 +248,18 @@ async fn native_recorded_cash_partial_buy_cancel_protect_and_sell_owned_base() {
     recorded_cash_lifecycle(CashLifecycleCase::PartialCancelled).await;
 }
 
+#[tokio::test]
+async fn native_recorded_cash_partial_sale_rearms_remaining_owned_base() {
+    recorded_cash_lifecycle(CashLifecycleCase::PartialSale).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CashLifecycleCase {
     Residual,
     ZeroFill,
     FlatSale,
     PartialCancelled,
+    PartialSale,
 }
 
 async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
@@ -264,6 +270,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     let lot = if flat { "0.000001" } else { "0.0001" };
     let budget = if flat { "9.0181" } else { "10" };
     let partial = case == CashLifecycleCase::PartialCancelled;
+    let partial_sale = case == CashLifecycleCase::PartialSale;
     let requested = if flat { "0.009009" } else { "0.0099" };
     // A terminal cancellation can have a nonzero execution. Its original
     // requested size remains immutable; only the independently filled
@@ -299,31 +306,42 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         CashLifecycleCase::PartialCancelled => "0.0048",
         _ => "0.0098",
     };
+    let sale_filled = if partial_sale { "0.003" } else { sold_base };
+    let sale_state = if partial_sale { "canceled" } else { "filled" };
     let sale_fee = match case {
         CashLifecycleCase::FlatSale => "-0.000008991",
         CashLifecycleCase::PartialCancelled => "-0.0000048",
+        CashLifecycleCase::PartialSale => "-0.000003",
         _ => "-0.0000098",
     };
     let debit = match case {
         CashLifecycleCase::FlatSale => "0.008999991",
         CashLifecycleCase::PartialCancelled => "0.0048048",
+        CashLifecycleCase::PartialSale => "0.003003",
         _ => "0.0098098",
     };
     let negative_debit = format!("-{debit}");
     let residual = match case {
         CashLifecycleCase::FlatSale => "0",
         CashLifecycleCase::PartialCancelled => "0.0000903",
+        CashLifecycleCase::PartialSale => "0.0068871",
         _ => "0.0000803",
     };
     let residual_usd = match case {
         CashLifecycleCase::FlatSale => "0",
         CashLifecycleCase::PartialCancelled => "0.0903",
+        CashLifecycleCase::PartialSale => "6.8871",
         _ => "0.0803",
     };
-    let quote_after_sale = if flat { "99.982" } else { "99.9" };
+    let quote_after_sale = match case {
+        CashLifecycleCase::FlatSale => "99.982",
+        CashLifecycleCase::PartialSale => "93.1",
+        _ => "99.9",
+    };
     let nav_after_sale = match case {
         CashLifecycleCase::FlatSale => "99.982",
         CashLifecycleCase::PartialCancelled => "99.9903",
+        CashLifecycleCase::PartialSale => "99.9871",
         _ => "99.9803",
     };
     let terminal_state = if partial { "canceled" } else { "filled" };
@@ -482,7 +500,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         }
         assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
         drop(capture_lease);
-        verify_cash_storage_after_reopen(fixture, &reference, None, "0", true).await;
+        verify_cash_storage_after_reopen(fixture, &reference, None, "0", case).await;
         return;
     }
     let filled_at = jiff::Timestamp::now().as_millisecond().to_string();
@@ -706,9 +724,14 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         data["protection"]["receipt"]["algo_id"], "123456789",
         "{settled}"
     );
-    assert_eq!(data["protection"]["upper_base_debit"], debit, "{settled}");
+    let stop_debit = if partial_sale { "0.0098098" } else { debit };
+    let stop_remainder = if partial_sale { "0.0000803" } else { residual };
     assert_eq!(
-        data["protection"]["modeled_owned_remainder"], residual,
+        data["protection"]["upper_base_debit"], stop_debit,
+        "{settled}"
+    );
+    assert_eq!(
+        data["protection"]["modeled_owned_remainder"], stop_remainder,
         "{settled}"
     );
     assert_eq!(
@@ -905,7 +928,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 "instId":"BTC-USDT","ordId":"native-cash-sale-001",
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"net",
                 "tdMode":"cash","ordType":"ioc","px":"999","sz":sold_base,
-                "accFillSz":sold_base,"avgPx":"1000","state":"filled",
+                "accFillSz":sale_filled,"avgPx":"1000","state":sale_state,
                 "cTime":sold_at,"uTime":sold_at
             }])),
         });
@@ -914,7 +937,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-sale-001",
         "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-sale-trade-001",
         "billId":"cash-sale-bill-001","subType":"2","side":"sell","posSide":"net",
-        "fillPx":"1000","fillSz":sold_base,"fillPnl":"0","fee":sale_fee,
+        "fillPx":"1000","fillSz":sale_filled,"fillPnl":"0","fee":sale_fee,
         "feeCcy":"BTC","ts":sold_at,"fillTime":sold_at
     }]);
     let record_sale_history = |fills: Value, bills: Value| {
@@ -1023,6 +1046,43 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         record_cash_quote_with_lot(&fixture.feed, true, lot);
         fixture.feed.expect_current_public_clock();
     }
+    let successor = if partial_sale {
+        let client = okx_trade_execution::finance::cash_spot_stop_client_id(
+            (
+                fixture.owner.installation_id(),
+                &fixture.config.account_key.wire(),
+            ),
+            &saved.intent_id,
+            &saved.plan_hash,
+            2,
+        )
+        .unwrap();
+        fixture.feed.expect_post(RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            expected_body: json!({
+                "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
+                "sz":"0.0068","tradeQuoteCcy":"USDT","algoClOrdId":client,
+                "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+            }),
+            raw_response: envelope(json!([{
+                "algoId":"123456790","algoClOrdId":client,"sCode":"0"
+            }])),
+        });
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            required_query: vec![("algoClOrdId".into(), client.clone())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","algoId":"123456790","algoClOrdId":client,
+                "state":"live","sz":"0.0068","side":"sell","posSide":"net","tdMode":"cash",
+                "ordType":"conditional","slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+            }])),
+        });
+        Some(client)
+    } else {
+        None
+    };
     let remaining = fixture
         .trade
         .trade(
@@ -1046,6 +1106,36 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             remaining["data"]["central_release"]["proof"],
             "SPOT_FULL_CLOSE_TERMINAL"
         );
+    } else if let Some(client) = successor {
+        assert_eq!(
+            remaining["data"]["financial_complete"], false,
+            "{remaining}"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["state"], "live_order_verified",
+            "{remaining}"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["receipt"]["algo_id"], "123456790"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["upper_base_debit"], "0.0068068"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["modeled_owned_remainder"], "0.0000803"
+        );
+        let claim = fixture
+            .owner
+            .cash_spot_stop_claim(
+                Instant::now() + Duration::from_secs(3),
+                fixture.config.account_key.wire(),
+                reference.clone(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.attempt, 2);
+        assert_eq!(claim.client_order_id, client);
     } else {
         assert_eq!(
             remaining["data"]["financial_complete"], false,
@@ -1060,12 +1150,13 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     }
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap().len(),
-        4 + entry_cancel_posts
+        4 + entry_cancel_posts + usize::from(partial_sale)
     );
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);
-    verify_cash_storage_after_reopen(fixture, &reference, Some(&sale_id), residual, partial).await;
+    verify_cash_storage_after_reopen(fixture, &reference, Some(&sale_id), residual, case).await;
 }
 
 async fn verify_cash_storage_after_reopen(
@@ -1073,7 +1164,7 @@ async fn verify_cash_storage_after_reopen(
     purchase_id: &str,
     sale_id: Option<&str>,
     expected_owned: &str,
-    purchase_cancelled: bool,
+    case: CashLifecycleCase,
 ) {
     use okx_trade_execution::{IntentState, TradeIntentLookup, TradeIntentReadback};
     let installation = fixture.owner.installation_id().to_owned();
@@ -1136,7 +1227,10 @@ async fn verify_cash_storage_after_reopen(
     };
     assert_eq!(
         purchase.state,
-        if purchase_cancelled {
+        if matches!(
+            case,
+            CashLifecycleCase::ZeroFill | CashLifecycleCase::PartialCancelled
+        ) {
             IntentState::Cancelled
         } else {
             IntentState::Filled
@@ -1155,7 +1249,14 @@ async fn verify_cash_storage_after_reopen(
         let TradeIntentReadback::CashSpotSale(sale) = sale else {
             panic!("original linked sale missing after owner reopen");
         };
-        assert_eq!(sale.state, IntentState::Filled);
+        assert_eq!(
+            sale.state,
+            if case == CashLifecycleCase::PartialSale {
+                IntentState::Cancelled
+            } else {
+                IntentState::Filled
+            }
+        );
         assert_eq!(sale.plan.original_intent_id, purchase_id);
     }
     let lots = reopened

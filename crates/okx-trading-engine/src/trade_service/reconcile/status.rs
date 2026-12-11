@@ -659,7 +659,7 @@ impl TradeService {
         // Retire only the unfilled remainder through the common one-send
         // safety cancellation. The signed terminal read, never the ACK,
         // determines the final cumulative fill and permits protection.
-        let mut partial_entry_cancel_reason = None;
+        let mut partial_entry_cancel_reason: Option<String> = None;
         if venue_order.is_some() && intent.state == IntentState::PartiallyFilled {
             let result = if self.cash_submission_accepted()
                 && r.configuration.account_key.environment
@@ -682,7 +682,7 @@ impl TradeService {
                     {
                         return Err("SPOT_PARTIAL_ENTRY_SOURCE_CHANGED".into());
                     }
-                    Ok(read)
+                    Ok::<_, String>(read)
                 }
                 .await
             } else {
@@ -2240,7 +2240,12 @@ impl TradeService {
         let fresh = r
             .execution
             .store
-            .begin_operation(deadline(), key.clone(), hash.clone(), "safety_cancel".into())
+            .begin_operation(
+                deadline(),
+                key.clone(),
+                hash.clone(),
+                "safety_cancel".into(),
+            )
             .await
             .map_err(err)?;
         if !fresh {
@@ -2252,9 +2257,7 @@ impl TradeService {
             .cancel_order_after_admission(&request, &timing, &rate)
             .await
             .map_err(|_| "SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
-        if !response.top_level_success()
-            || response.data.len() != 1
-            || !response.data[0].accepted()
+        if !response.top_level_success() || response.data.len() != 1 || !response.data[0].accepted()
         {
             return Err("SAFETY_CANCEL_NOT_CONFIRMED_NO_RESUBMIT".into());
         }
