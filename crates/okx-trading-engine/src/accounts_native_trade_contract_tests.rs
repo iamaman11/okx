@@ -226,6 +226,15 @@ async fn risk_book_contract_native_cash_execute_remains_fenced_without_venue_pos
 
 #[tokio::test]
 async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
+    recorded_cash_lifecycle(false).await;
+}
+
+#[tokio::test]
+async fn native_recorded_cash_zero_fill_releases_original_central_reservation() {
+    recorded_cash_lifecycle(true).await;
+}
+
+async fn recorded_cash_lifecycle(cancel_without_fill: bool) {
     // All clients are finite recorded transports, not actual OKX credentials.
     // The per-instance test-only switch leaves every financial check intact.
     let mut fixture = cash_fixture().await;
@@ -335,6 +344,54 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
     )
     .await
     .expect("recorded cash fill capture boundary");
+
+    if cancel_without_fill {
+        // The venue terminates the original live order without execution.
+        // This is an independent signed read, not a local cancellation or
+        // a manufactured zero fill. No balance or history event is added.
+        let canceled_at = jiff::Timestamp::now().as_millisecond().to_string();
+        let record_canceled = || {
+            fixture.feed.expect_get(RecordedGet {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/order".into(),
+                required_query: vec![("instId".into(), "BTC-USDT".into())],
+                raw_response: envelope(json!([{
+                    "instId":"BTC-USDT","ordId":"native-cash-buy-001",
+                    "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
+                    "tdMode":"cash","ordType":"limit","px":"1000","sz":"0.0099",
+                    "accFillSz":"0","avgPx":"","state":"canceled","cTime":at,"uTime":canceled_at
+                }])),
+            });
+            filled_fixture::history(&fixture.feed, None);
+        };
+        let request = TradeRequest::Status {
+            reference: reference.clone(),
+        };
+        for _ in 0..2 {
+            record_canceled();
+            let closed = fixture
+                .trade
+                .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+                .await
+                .unwrap();
+            assert_eq!(closed["data"]["intent"]["intent_id"], reference);
+            assert_eq!(closed["data"]["send_state"], "VENUE_ORDER_VERIFIED");
+            assert_eq!(closed["data"]["financial_complete"], true, "{closed}");
+            assert_eq!(closed["data"]["local_owned_base"], "0");
+            assert_eq!(closed["data"]["remaining_exposure"], "zero");
+            assert_eq!(closed["data"]["central_release"]["state"], "verified");
+            assert_eq!(
+                closed["data"]["central_release"]["proof"],
+                "SPOT_ZERO_FILL_TERMINAL"
+            );
+            assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+            assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        }
+        assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+        drop(capture_lease);
+        fixture.finish().await;
+        return;
+    }
     let filled_at = jiff::Timestamp::now().as_millisecond().to_string();
     let balance = RecordedGet {
         access_key: "fixture-observer-a".into(),
@@ -768,12 +825,17 @@ async fn native_recorded_cash_buy_lost_ack_and_status_use_one_original_send() {
         )
         .await
         .unwrap();
-    assert_eq!(remaining["data"]["local_owned_base"], "0.0000803", "{remaining}");
-    assert_eq!(remaining["data"]["financial_complete"], false, "{remaining}");
+    assert_eq!(
+        remaining["data"]["local_owned_base"], "0.0000803",
+        "{remaining}"
+    );
+    assert_eq!(
+        remaining["data"]["financial_complete"], false,
+        "{remaining}"
+    );
     assert_eq!(remaining["data"]["central_release"]["state"], "blocked");
     assert_eq!(
-        remaining["data"]["reason_code"],
-        "SPOT_STOP_OWNED_BELOW_MINIMUM",
+        remaining["data"]["reason_code"], "SPOT_STOP_OWNED_BELOW_MINIMUM",
         "{remaining}"
     );
     assert_eq!(remaining["data"]["protection"]["state"], "pending");
