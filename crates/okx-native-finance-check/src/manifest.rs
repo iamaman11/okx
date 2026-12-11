@@ -359,6 +359,10 @@ const LIFECYCLE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
 };
+const SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
+};
 const STOP_CLOSE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_stop_after_fill_blocks_open_but_closes_and_releases",
@@ -796,7 +800,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_execute_status_close_release_reopen",
-        witnesses: &[LIFECYCLE, DATED_SPEC_PUBLIC],
+        witnesses: &[LIFECYCLE, SHORT_LIFECYCLE, DATED_SPEC_PUBLIC],
         missing: None,
     },
     Contract {
