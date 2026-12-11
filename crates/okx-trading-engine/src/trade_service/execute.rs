@@ -1049,6 +1049,25 @@ impl TradeService {
         // after our read cannot be double-posted: only the holder may
         // prepare/reserve/BEGIN_POST, and other calls must replay on retry.
         let _capacity = capacity.ok_or("ACCOUNT_MUTATION_BUSY")?;
+        // Replace may have durably bound this public key before its original
+        // Cancel reaches a terminal state, while no replacement intent exists.
+        // Check the existing journal under the same account mutation lease
+        // used by Replace's binding. Only that exact bound request can resume.
+        let replacement_binding = crate::execution_store::OperationId::new(format!(
+            "replace-request:{}",
+            digest(idempotency_key)?
+        ))
+        .map_err(err)?;
+        if let Some(binding) = r
+            .execution
+            .store
+            .operation(until, replacement_binding)
+            .await
+            .map_err(err)?
+            && (binding.kind != "replace_request" || binding.request_hash != body_hash)
+        {
+            return Err("IDEMPOTENCY_CONFLICT".into());
+        }
         // 100 cold same-key Execute requests must not all evaluate separate
         // new-risk plans and contend on one native SQL/financial source.
         // A dedicated per-account *risk-increase* lane admits one planner;

@@ -239,6 +239,30 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
             .unwrap_err(),
         "IDEMPOTENCY_CONFLICT"
     );
+    // A normal Execute with the same key cannot overtake the still
+    // pending Replace before its new intent exists. No extra HTTP or
+    // financial reservation is allowed, even with valid new-risk authority.
+    let mut conflicting_open = replacement.clone();
+    if let TradeRequest::Execute {
+        operation, order, ..
+    } = &mut conflicting_open
+    {
+        *operation = okx_ipc_contracts::trading::TradeOperation::Open;
+        order.reference = None;
+    }
+    assert!(conflicting_open.valid());
+    assert_eq!(
+        fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &conflicting_open,
+                Some(&fixture.authority),
+            )
+            .await
+            .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
     let unchanged = original_intent(&fixture).await;
     assert_eq!(unchanged.state, saved.state);
     assert_eq!(unchanged.revision, saved.revision);

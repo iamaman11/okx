@@ -22,11 +22,15 @@ impl TradeService {
         };
         let begun = Instant::now();
         let hash = digest(&(r.configuration.account_key.wire(), request))?;
+        // Use the same account mutation fence as Execute while binding
+        // the key. A competing Execute cannot prepare an intent between
+        // this lookup and the durable Replace request receipt.
+        let capacity = r.mutation_capacity.try_acquire().ok();
         let key = idempotency_key.clone();
         if let Some(old) = r
             .execution
             .store
-            .lookup_intent(
+            .lookup_product_intent(
                 deadline(),
                 crate::execution_store::IntentLookup::new(
                     okx_trade_execution::TradeIntentLookup::IdempotencyKey(key),
@@ -36,13 +40,15 @@ impl TradeService {
             .await
             .map_err(err)?
         {
+            let okx_trade_execution::TradeIntentReadback::Contract(old) = old else {
+                return Err("IDEMPOTENCY_CONFLICT".into());
+            };
             if old.request_hash != hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            return self
-                .replay_bound_intent(r, &old.intent_id, r.mutation_capacity.try_acquire().ok())
-                .await;
+            return self.replay_bound_intent(r, &old.intent_id, capacity).await;
         }
+        let binding_capacity = capacity.ok_or("ACCOUNT_MUTATION_BUSY")?;
         let reference = order
             .reference
             .as_ref()
@@ -81,6 +87,7 @@ impl TradeService {
             )
             .await
             .map_err(err)?;
+        drop(binding_capacity); // Cancel acquires its own original mutation lease.
         let cancel_key = format!("replace_cancel_{}", &hash[..40]);
         let cancel = TradeRequest::Cancel {
             idempotency_key: cancel_key.clone(),
