@@ -64,6 +64,10 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_execute_safety_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_crash_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_multiaccount_reserve_contract_tests.rs",
     ];
     FILES.iter().copied().find(|file| *file == path)
 }
@@ -89,6 +93,7 @@ fn known_opening_reason(reason: &str) -> Option<&'static str> {
         "ENTRY_CENSUS_SOURCE_DEADLINE",
         "COHORT_ACCOUNT_SOURCE_STALE",
         "COHORT_FINANCIAL_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_INCOMPLETE",
         "COHORT_EVIDENCE_STALE",
         "COHORT_ALGO_SOURCE_STALE",
         "COHORT_EVIDENCE_INCOMPLETE",
@@ -698,6 +703,12 @@ mod tests {
             let output = format!("{heading}production captured-source opening failed: {unknown}\n");
             assert!(opening_failure_reason(&output, test).is_none());
         }
+        let incomplete =
+            format!("{heading}production captured-source opening failed: COHORT_FINANCIAL_SOURCE_INCOMPLETE\n");
+        assert_eq!(
+            opening_failure_reason(&incomplete, test),
+            Some("COHORT_FINANCIAL_SOURCE_INCOMPLETE")
+        );
         let conflicting =
             format!("{output}production captured-source opening failed: COMMAND_EXPIRED\n");
         assert!(opening_failure_reason(&conflicting, test).is_none());
