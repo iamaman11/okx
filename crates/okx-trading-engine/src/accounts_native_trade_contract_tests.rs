@@ -327,6 +327,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         _ => "99.9803",
     };
     let terminal_state = if partial { "canceled" } else { "filled" };
+    let entry_cancel_posts = usize::from(partial);
     // All clients are finite recorded transports, not actual OKX credentials.
     // The per-instance test-only switch leaves every financial check intact.
     let mut fixture = cash_fixture().await;
@@ -507,17 +508,34 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             balance,
         ) > 0
     );
-    fixture.feed.expect_get(RecordedGet {
-        access_key: "fixture-executor-a".into(),
-        path: "/api/v5/trade/order".into(),
-        required_query: vec![("instId".into(), "BTC-USDT".into())],
-        raw_response: envelope(json!([{
-            "instId":"BTC-USDT","ordId":"native-cash-buy-001",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
-            "tdMode":"cash","ordType":"limit","px":"1000","sz":requested,
-            "accFillSz":gross,"avgPx":"1000","state":terminal_state,"cTime":at,"uTime":filled_at
-        }])),
-    });
+    let record_buy_state = |state: &str, updated_at: &str| {
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order".into(),
+            required_query: vec![("instId".into(), "BTC-USDT".into())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","ordId":"native-cash-buy-001",
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
+                "tdMode":"cash","ordType":"limit","px":"1000","sz":requested,
+                "accFillSz":gross,"avgPx":"1000","state":state,"cTime":at,"uTime":updated_at
+            }])),
+        });
+    };
+    if partial {
+        record_buy_state("partially_filled", &filled_at);
+        record_buy_state("partially_filled", &filled_at);
+        fixture.feed.expect_current_public_clock();
+        fixture.feed.expect_post(RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/cancel-order".into(),
+            expected_body: json!({"instId":"BTC-USDT","clOrdId":saved.client_order_id}),
+            raw_response: envelope(json!([{
+                "ordId":"native-cash-buy-001","clOrdId":saved.client_order_id,"sCode":"0"
+            }])),
+        });
+    } else {
+        record_buy_state(terminal_state, &filled_at);
+    }
     let fill = json!([{
         "instType":"SPOT","instId":"BTC-USDT","ordId":"native-cash-buy-001",
         "clOrdId":"__REQUEST_CL_ORD_ID__","tradeId":"cash-buy-trade-001",
@@ -548,7 +566,63 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             "balChg":owned,"fee":buy_fee,"pnl":"","ts":filled_at
         }])),
     });
-    // A filled buy owns net base only. Its independent stop is sized
+    let terminal_at = if partial {
+        let pending = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: reference.clone(),
+                },
+                Some(&fixture.authority),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            pending["data"]["partial_entry_cancel_reason"],
+            "SAFETY_CANCEL_READBACK_PENDING_NO_RESUBMIT",
+            "{pending}"
+        );
+        assert_eq!(
+            pending["data"]["reason_code"],
+            "SPOT_PARTIAL_ENTRY_CANCEL_PENDING"
+        );
+        assert_eq!(pending["data"]["local_owned_base"], owned, "{pending}");
+        assert_eq!(pending["data"]["financial_complete"], false, "{pending}");
+        assert_eq!(pending["data"]["protection"]["state"], "pending");
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        // A second signed live observation after ACK is read-only at the
+        // venue. The durable claim denies a repeat before rate admission.
+        record_buy_state("partially_filled", &filled_at);
+        filled_fixture::history(&fixture.feed, None);
+        let repeated = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: reference.clone(),
+                },
+                Some(&fixture.authority),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated["data"]["partial_entry_cancel_reason"],
+            "SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT",
+            "{repeated}"
+        );
+        assert_eq!(repeated["data"]["local_owned_base"], owned, "{repeated}");
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        let terminal_at = jiff::Timestamp::now().as_millisecond().to_string();
+        record_buy_state(terminal_state, &terminal_at);
+        filled_fixture::history(&fixture.feed, None);
+        terminal_at
+    } else {
+        filled_at.clone()
+    };
+    // A terminal buy owns net base only. Its independent stop is sized
     // conservatively for a possible base fee and the venue lot increment.
     let stop_client = okx_trade_execution::finance::cash_spot_stop_client_id(
         (
@@ -609,6 +683,25 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         data["protection"]["state"], "live_order_verified",
         "{settled}"
     );
+    if partial {
+        let receipt = fixture
+            ._account
+            .execution
+            .store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!(
+                    "safety_cancel_{}",
+                    saved.client_order_id
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("original partial entry cancellation receipt");
+        assert_eq!(receipt.kind, "safety_cancel");
+        assert_eq!(receipt.result_ref, "TERMINAL_VERIFIED");
+    }
     assert_eq!(
         data["protection"]["receipt"]["algo_id"], "123456789",
         "{settled}"
@@ -618,7 +711,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         data["protection"]["modeled_owned_remainder"], residual,
         "{settled}"
     );
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        2 + entry_cancel_posts
+    );
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
@@ -649,7 +745,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
                 "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"net",
                 "tdMode":"cash","ordType":"limit","px":"1000","sz":requested,
                 "accFillSz":gross,"avgPx":"1000","state":terminal_state,
-                "cTime":at,"uTime":filled_at
+                "cTime":at,"uTime":terminal_at
             }])),
         });
     };
@@ -672,7 +768,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         repeated["data"]["protection"]["state"],
         "live_order_verified"
     );
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        2 + entry_cancel_posts
+    );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
 
     // The signed cancel ACK is deliberately followed by a still-live
@@ -699,7 +798,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         blocked.unwrap_err(),
         "SPOT_STOP_CANCEL_READBACK_PENDING_NO_RESUBMIT"
     );
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        3 + entry_cancel_posts
+    );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
 
     // A separate terminal venue event, not the cancel ACK, now clears
@@ -740,7 +842,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         .expect_trade_reason(&sale, "EXCHANGE_POST_OUTCOME_UNKNOWN")
         .await;
     assert!(fixture.feed.lost_create_ack_was_consumed());
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        4 + entry_cancel_posts
+    );
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
@@ -863,7 +968,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         unbilled["data"]["local_reserve_released"], false,
         "{unbilled}"
     );
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        4 + entry_cancel_posts
+    );
 
     // The independently signed fee bill is a distinct source event.
     let billed_at = jiff::Timestamp::now().as_millisecond().to_string();
@@ -950,7 +1058,10 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         );
         assert_eq!(remaining["data"]["protection"]["state"], "pending");
     }
-    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 4);
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        4 + entry_cancel_posts
+    );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
     drop(capture_lease);
