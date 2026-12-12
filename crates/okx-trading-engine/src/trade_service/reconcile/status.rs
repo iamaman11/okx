@@ -460,14 +460,8 @@ impl TradeService {
             }
         };
         if let Some(o) = &order {
-            let state = match o.state.as_str() {
-                "live" => IntentState::Acknowledged,
-                "partially_filled" => IntentState::PartiallyFilled,
-                "filled" => IntentState::Filled,
-                "canceled" | "mmp_canceled" => IntentState::Cancelled,
-                _ => return Err("EXCHANGE_ORDER_STATE_UNKNOWN".into()),
-            };
             let filled = verified_order_readback(&i, o)?;
+            let state = verified_contract_order_state(&i, o, filled)?;
             verify_real_short_order_terms(r.configuration.account_key.environment, &i, o)?;
             let id = i.intent_id.clone();
             let order_id = o.order_id.clone();
@@ -1431,7 +1425,14 @@ impl TradeService {
         let original_id = i.intent_id.clone();
         let (observed_intent, order) = match self.observe_intent_order(r, i).await {
             Ok(observed) => observed,
-            Err(reason) if reason == "SHORT_ENTRY_ORDER_TERMS_MISMATCH" => {
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
+                        | "ORDER_READBACK_STATE_QUANTITY_MISMATCH"
+                        | "ORDER_READBACK_TERMINAL_STATE_CONFLICT"
+                ) =>
+            {
                 // A contradictory order cannot prove a terminal transition,
                 // replacement or release. It also must not suppress the
                 // independent signed fill/bill and position capture: actual
@@ -1447,8 +1448,8 @@ impl TradeService {
                 tracing::warn!(
                     intent_id = %original_id,
                     financial_capture_complete = financial.is_ok(),
-                    reason_code = "SHORT_ENTRY_ORDER_TERMS_MISMATCH",
-                    "short entry reconciliation remains pending"
+                    reason_code = %reason,
+                    "contract order reconciliation remains pending"
                 );
                 return Ok((
                     uncertain(&original_id, &reason),
