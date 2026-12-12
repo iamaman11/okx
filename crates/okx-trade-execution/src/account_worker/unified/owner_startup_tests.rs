@@ -44,6 +44,13 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
     let owner = UnifiedFinanceHandle::initialize_new(root.clone(), r.clone())
         .await
         .unwrap();
+    let active_limit = owner
+        .submit(|db| {
+            Ok(db.pragma_query_value(None, "journal_size_limit", |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active_limit, -1, "active commits must reuse WAL allocation");
     let initial = owner.installation_receipt(deadline()).await.unwrap();
     assert_eq!(initial.installation_id, r.installation_id);
     assert_eq!(initial.schema_version, 8);

@@ -227,10 +227,10 @@ pub(super) fn open(
         if observed != 1 {
             return Err(StoreError::Invalid("FINANCE_PERSISTENT_WAL_UNVERIFIED"));
         }
-        // SQLite truncates a successfully checkpointed persistent WAL on
-        // close with a nonnegative journal size limit. It must not retain
-        // an unbounded allocation; incomplete checkpoints preserve the WAL.
-        db.pragma_update(None, "journal_size_limit", 0_i64)?;
+        // Keep SQLite's normal WAL allocation reuse during active writes.
+        // A zero limit here truncates on the first commit after a WAL reset,
+        // forcing later growth. Only the shutdown owner requests truncation.
+        db.pragma_update(None, "journal_size_limit", -1_i64)?;
     }
     Ok((db, writer, mode_lease))
 }
