@@ -718,45 +718,16 @@ impl TradeService {
         let budget = summary
             .budget
             .ok_or("ENTRY_OPENING_CENTRAL_BUDGET_MISSING")?;
-        if let Some(entry) = budget.entry_budget {
-            let origin = budget
-                .campaign_origin
-                .ok_or("ENTRY_CAMPAIGN_ORIGIN_UNPROVEN")?;
-            if origin.installation_id != self.accounts.installation_id()
-                || origin.campaign_id != entry.campaign_id
-                || origin.campaign_id != state.state.campaign_id
-                || origin.started_at_ms > entry.opening_as_of_ms
-            {
-                return Err("ENTRY_CAMPAIGN_ORIGIN_MISMATCH".into());
-            }
-            let from =
-                i64::try_from(origin.started_at_ms).map_err(|_| "ENTRY_CAMPAIGN_ORIGIN_INVALID")?;
-            let through = now().saturating_sub(2_000);
-            for account in state.state.accounts.iter().filter(|a| {
-                a.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real
-            }) {
-                if Instant::now() >= until {
-                    return Err("COMMAND_EXPIRED".into());
-                }
-                let resource = self.resources(&account.account_key).await?;
-                if !resource.source_identity_ready().await {
-                    return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
-                }
-                let campaign = origin.campaign_id.clone();
-                resource
-                    .execution
-                    .store
-                    .refresh_campaign_entry_readiness(until, campaign, from, through)
-                    .await
-                    .map_err(err)?;
-            }
-            return Ok(());
-        }
         let origin = budget
             .campaign_origin
             .ok_or("ENTRY_CAMPAIGN_ORIGIN_UNPROVEN")?;
+        let refresh = budget.entry_budget.is_some();
         if origin.installation_id != self.accounts.installation_id()
             || origin.campaign_id != state.state.campaign_id
+            || budget.entry_budget.as_ref().is_some_and(|entry| {
+                origin.campaign_id != entry.campaign_id
+                    || origin.started_at_ms > entry.opening_as_of_ms
+            })
         {
             return Err("ENTRY_CAMPAIGN_ORIGIN_MISMATCH".into());
         }
@@ -778,11 +749,10 @@ impl TradeService {
         if !self.accounts.failures().await.is_empty() {
             return Err("ENTRY_OPENING_COHORT_UNAVAILABLE".into());
         }
-        // Select a single already-completed common cutoff, not a moving
-        // wall-clock target that may be ahead of an independently scheduled
-        // source capture. Keep the existing 2s completion lag and 5s age
-        // fence. Each account SQL seal and the final RiskBook transaction
-        // still verify all original economic, generation and census facts.
+        // Initial opening and subsequent maintenance use the SAME completed
+        // cohort cutoff. A moving wall-clock target can outrun an independently
+        // scheduled capture. Keep the 2s completion lag and 5s age fence;
+        // the original SQL owner still verifies each economic/source fact.
         let mut through = now().saturating_sub(2_000);
         if through <= from {
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
@@ -826,6 +796,15 @@ impl TradeService {
                 return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
             }
             let campaign = origin.campaign_id.clone();
+            if refresh {
+                resource
+                    .execution
+                    .store
+                    .refresh_campaign_entry_readiness(until, campaign, from, through)
+                    .await
+                    .map_err(err)?;
+                continue;
+            }
             let (spent, source_digest) = resource
                 .execution
                 .store
@@ -844,6 +823,9 @@ impl TradeService {
                 finance_provenance_sealed: true,
                 source_digest,
             });
+        }
+        if refresh {
+            return Ok(());
         }
         rows.sort_by(|a, b| a.account_key.cmp(&b.account_key));
         let consumed = rows.iter().try_fold(Decimal::ZERO, |sum, account| {
