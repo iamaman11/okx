@@ -434,11 +434,19 @@ fn verify_real_short_order_terms(
     {
         return Ok(());
     }
+    // A matching submitted price alone does not establish a fixed-price
+    // fill. For nonzero execution require the independently observed
+    // average price to agree with the admission price as well. A missing
+    // or contradictory average must not complete normal reconciliation.
+    // The Status mismatch branch still captures actual signed economics.
+    let filled = verified_order_readback(intent, order)?;
     if intent.plan.position_side != "short"
         || order.order_type != "post_only"
         || order.trade_mode != "cross"
         || !matches!(order.position_side.as_str(), "short" | "net")
         || dec(&order.price).ok() != Some(intent.plan.limit_price)
+        || (filled > Decimal::ZERO
+            && dec(&order.average_fill_price).ok() != Some(intent.plan.limit_price))
     {
         return Err("SHORT_ENTRY_ORDER_TERMS_MISMATCH".into());
     }

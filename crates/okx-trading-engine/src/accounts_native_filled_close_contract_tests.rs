@@ -209,6 +209,31 @@ async fn filled_close(
                 "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
             );
         }
+        // Even when all original order terms match, a nonzero execution
+        // with a missing or contradictory average cannot prove the price
+        // bound. Include both directions; do not treat better price as
+        // permission to consume more than the reserved entry turnover.
+        for average in ["", "1000.1", "999.9"] {
+            let mut changed = correct.clone();
+            changed["accFillSz"] = json!("0.1");
+            changed["avgPx"] = json!(average);
+            changed["state"] = json!("filled");
+            get(
+                &fixture.feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order",
+                vec![("instId", INSTRUMENT), ("clOrdId", &before.client_order_id)],
+                json!([changed]),
+            );
+            assert_eq!(
+                fixture
+                    .trade
+                    .observe_intent_order(&account, before.clone())
+                    .await
+                    .unwrap_err(),
+                "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
+            );
+        }
         let unchanged = fixture
             .owner
             .lookup_intent(
@@ -253,7 +278,7 @@ async fn filled_close(
             .await
             .unwrap()
             .unwrap();
-        // Contradictory order terms do not make real signed money disappear.
+        // A contradictory execution average does not make real signed money disappear.
         // Status must leave the order outcome pending while capturing the
         // independently signed fill, fee bill and balance queued above.
         get(
@@ -264,7 +289,7 @@ async fn filled_close(
             json!([{
                 "instId":INSTRUMENT,"ordId":OPEN_ORDER,"clOrdId":before.client_order_id,
                 "side":"sell","posSide":"short","tdMode":"cross","ordType":"post_only",
-                "px":"1000.1","sz":"0.1","accFillSz":"0.1","avgPx":"1000",
+                "px":"1000","sz":"0.1","accFillSz":"0.1","avgPx":"1000.1",
                 "state":"filled","uTime":opened_at.to_string()
             }]),
         );
