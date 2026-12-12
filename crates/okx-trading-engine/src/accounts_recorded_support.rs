@@ -2892,6 +2892,93 @@ async fn queued_cash_fee_delivery_preserves_literal_timestamp_and_samples_explic
 }
 
 #[tokio::test]
+async fn queued_contract_fee_delivery_preserves_literal_timestamp_and_exact_scope() {
+    let feed = RecordedAccountHttp::default();
+    for product in ["SWAP", "FUTURES"] {
+        for stamp in ["1793840000000", "__CONTRACT_FEE_TS_AT_DELIVERY__"] {
+            feed.expect_get(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/account/trade-fee".into(),
+                required_query: vec![
+                    ("instType".into(), product.into()),
+                    ("instFamily".into(), "BTC-USDT".into()),
+                ],
+                raw_response: serde_json::to_vec(&serde_json::json!({
+                    "code":"0","msg":"","data":[{
+                        "instType":product,"ts":stamp,
+                        "feeGroup":[{"groupId":"4","maker":"0.0005","taker":"0.0005"}]
+                    }]
+                }))
+                .unwrap(),
+            });
+        }
+        let before = jiff::Timestamp::now().as_millisecond();
+        for expected in [Some("1793840000000"), None] {
+            let request = reqwest::Client::new()
+                .get(format!(
+                    "https://www.okx.com/api/v5/account/trade-fee?instType={product}&instFamily=BTC-USDT"
+                ))
+                .header("OK-ACCESS-KEY", "fixture-observer-a")
+                .build()
+                .unwrap();
+            let response = feed
+                .send(request, Instant::now() + std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
+            let raw: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(raw["data"][0]["instType"], product);
+            assert_eq!(raw["data"][0]["feeGroup"][0]["maker"], "0.0005");
+            let timestamp = raw["data"][0]["ts"].as_str().unwrap();
+            if let Some(expected) = expected {
+                assert_eq!(timestamp, expected);
+            } else {
+                let at = timestamp.parse::<i64>().unwrap();
+                assert!(at >= before && at <= jiff::Timestamp::now().as_millisecond());
+            }
+        }
+    }
+    assert_eq!(feed.unconsumed_reads(), 0);
+    {
+        let deliveries = feed.delivered_fees.lock().unwrap();
+        assert_eq!(deliveries.len(), 4);
+        for index in [1, 3] {
+            assert_eq!(deliveries[index].1, deliveries[index].2.to_string());
+        }
+    }
+    feed.expect_get(RecordedGet {
+        access_key: "fixture-observer-a".into(),
+        path: "/api/v5/account/trade-fee".into(),
+        required_query: vec![
+            ("instType".into(), "FUTURES".into()),
+            ("instFamily".into(), "BTC-USDT".into()),
+        ],
+        raw_response: serde_json::to_vec(&serde_json::json!({
+            "code":"0","msg":"","data":[{
+                "instType":"SWAP","ts":"__CONTRACT_FEE_TS_AT_DELIVERY__",
+                "feeGroup":[{"groupId":"4","maker":"0.0005","taker":"0.0005"}]
+            }]
+        }))
+        .unwrap(),
+    });
+    let request = reqwest::Client::new()
+        .get("https://www.okx.com/api/v5/account/trade-fee?instType=FUTURES&instFamily=BTC-USDT")
+        .header("OK-ACCESS-KEY", "fixture-observer-a")
+        .build()
+        .unwrap();
+    let denial = feed
+        .send(request, Instant::now() + std::time::Duration::from_secs(2))
+        .await
+        .unwrap_err();
+    assert!(
+        denial
+            .to_string()
+            .contains("TRANSCRIPT_CURRENT_CONTRACT_FEE_SCOPE_MISMATCH")
+    );
+    assert_eq!(feed.unconsumed_reads(), 0);
+    assert_eq!(feed.delivered_fees.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn immutable_signed_phase_rejects_wrong_query_and_preserves_source() {
     let feed = RecordedAccountHttp::default();
     feed.expect_immutable_signed_phase(
@@ -4056,6 +4143,21 @@ impl HttpTransport for RecordedAccountHttp {
                         {
                             return Err(OkxError::Response(
                                 "TRANSCRIPT_CURRENT_CASH_FEE_SCOPE_MISMATCH".into(),
+                            ));
+                        }
+                        raw["data"][0]["ts"] = received_at.to_string().into();
+                        body = serde_json::to_vec(&raw)?;
+                    }
+                    if raw["data"][0]["ts"] == "__CONTRACT_FEE_TS_AT_DELIVERY__" {
+                        let product = raw["data"][0]["instType"].as_str().unwrap_or_default();
+                        if !matches!(product, "SWAP" | "FUTURES")
+                            || !request
+                                .url()
+                                .query_pairs()
+                                .any(|(k, v)| k == "instType" && v == product)
+                        {
+                            return Err(OkxError::Response(
+                                "TRANSCRIPT_CURRENT_CONTRACT_FEE_SCOPE_MISMATCH".into(),
                             ));
                         }
                         raw["data"][0]["ts"] = received_at.to_string().into();

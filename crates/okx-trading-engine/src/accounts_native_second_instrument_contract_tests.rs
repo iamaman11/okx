@@ -833,7 +833,7 @@ fn fee(spec: ContractFixture, feed: &RecordedAccountHttp) {
             ("instFamily".into(), spec.index.into()),
         ],
         raw_response: envelope(json!([{"instType":spec.product,"level":"Lv1",
-            "ts":jiff::Timestamp::now().as_millisecond().to_string(),
+            "ts":"__CONTRACT_FEE_TS_AT_DELIVERY__",
             "feeGroup":[{"groupId":"4","maker":"0.0005","taker":"0.0005"}]}])),
     });
 }

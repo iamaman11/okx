@@ -93,10 +93,11 @@ impl AccountStore {
         let contract = crate::finance::LinearUsdtContract::parse(&opening.instrument_id).ok_or(
             StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING"),
         )?;
-        let covered = Self::entry_settlement_cursor_sql(db, scope, "fills", contract.fill_partition())?
-            .ok_or(StoreError::Invalid(
-                "PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING",
-            ))?;
+        let covered =
+            Self::entry_settlement_cursor_sql(db, scope, "fills", contract.fill_partition())?
+                .ok_or(StoreError::Invalid(
+                    "PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING",
+                ))?;
         let original_fill =
             Self::intent_fill_cost_evidence_sql(db, scope, origin, covered.watermark)?;
         let original_bills =
@@ -150,8 +151,9 @@ impl AccountStore {
         // additionally checks the dated history frontier and POST identity.
         // Keep Reduce's stricter filled-state/exact-size and all-order checks.
         if contract.is_dated() {
-            let (_, count, bills, fee, proof) =
-                Self::local_terminal_close_evidence_sql(db, scope, id, order_id, venue_qty, venue_at)?;
+            let (_, count, bills, fee, proof) = Self::local_terminal_close_evidence_sql(
+                db, scope, id, order_id, venue_qty, venue_at,
+            )?;
             let attributed: i64 = db.query_row(
                 entry_read!("SELECT COUNT(*) FROM fills WHERE intent_id=?3"),
                 rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
