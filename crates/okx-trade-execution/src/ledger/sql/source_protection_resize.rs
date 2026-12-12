@@ -118,8 +118,7 @@ impl AccountStore {
         if prior_quantity < original_fill.filled_quantity {
             let prior_key = format!("protection-shrink:{origin}:{}", exact(prior_quantity));
             let ack = Self::operation_sql(db, scope, &prior_key)?;
-            let confirmation =
-                Self::operation_sql(db, scope, &format!("{prior_key}:verified"))?;
+            let confirmation = Self::operation_sql(db, scope, &format!("{prior_key}:verified"))?;
             let posted: Option<i64> = match scope {
                 Some((installation, account)) => db.query_row(
                     "SELECT begin_post_at FROM intents
