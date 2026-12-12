@@ -203,9 +203,8 @@ impl AccountStore {
                 None => "SELECT exchange_order_id,qty FROM fills WHERE intent_id=?1",
             };
             let mut query = tx.prepare(sql)?;
-            let read_fill = |r: &rusqlite::Row<'_>| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            };
+            let read_fill =
+                |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
             let rows = match scope {
                 Some((installation, account)) => {
                     query.query_map(params![installation, account, id], read_fill)?
