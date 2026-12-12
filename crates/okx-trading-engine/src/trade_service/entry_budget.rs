@@ -1285,7 +1285,10 @@ mod tests {
             )
         };
         let (dated_short, _) = assess_dated_short(&dated_rules, "post_only").unwrap();
-        assert_eq!(dated_short.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        assert_eq!(
+            dated_short.proven_upper_usd().unwrap(),
+            Some(d("10.005021"))
+        );
         assert_ne!(dated_short, dated);
         assert_eq!(
             assess_dated_short(&dated_rules, "limit").unwrap_err(),
