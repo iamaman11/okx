@@ -99,7 +99,20 @@ impl TradeService {
                 .store
                 .verify_campaign_entry_readiness(until, campaign, from, through)
                 .await
-                .map_err(err)?;
+                .map_err(|error| {
+                    if let okx_trade_execution::StoreError::CampaignReadiness(evidence) = &error {
+                        tracing::warn!(
+                            owner = "execution.unified_finance",
+                            stage = "campaign_readiness",
+                            reason = okx_trade_execution::CampaignReadinessEvidence::REASON_CODE,
+                            ?evidence,
+                            "campaign readiness refused"
+                        );
+                        #[cfg(test)]
+                        eprintln!("NATIVE_FINANCE_CAMPAIGN_READINESS {evidence:?}");
+                    }
+                    err(error)
+                })?;
         }
         Ok(CampaignOpeningDecision::VerifyNativeReadiness)
     }

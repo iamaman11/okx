@@ -207,6 +207,108 @@ pub(super) fn visible_nonzero_position_count<'a>(
 }
 
 impl TradeService {
+    // A transient source capture may be retried only inside the original
+    // admission deadline. This phase cannot prepare SQL, reserve risk or POST.
+    #[allow(clippy::too_many_arguments)] // The typed Execute fields are one admission command.
+    pub(super) async fn plan_execute_until(
+        &self,
+        r: &AccountResources,
+        control: &AccountControl,
+        operation: TradeOperation,
+        strategy_instance: &str,
+        instrument: &str,
+        side: PositionSide,
+        sizing: &Sizing,
+        order: &OrderConstraints,
+        protection: Option<&Protection>,
+        until: Instant,
+    ) -> Result<IntentPlan, String> {
+        let mut last_capture_failure: Option<String> = None;
+        let mut last_capture_succeeded = false;
+        let mut capture_attempts = 0_u32;
+        loop {
+            match self
+                .plan(
+                    r,
+                    control,
+                    operation,
+                    strategy_instance,
+                    instrument,
+                    side,
+                    sizing,
+                    order,
+                    protection,
+                    until,
+                    true,
+                )
+                .await
+            {
+                Ok(plan) => {
+                    if capture_attempts > 0 {
+                        tracing::debug!(
+                            owner = "engine.planning",
+                            capture_attempts,
+                            last_capture_succeeded,
+                            last_capture_failure =
+                                last_capture_failure.as_deref().unwrap_or("NONE"),
+                            "plan verified after source refresh"
+                        );
+                    }
+                    return Ok(plan);
+                }
+                Err(reason)
+                    if Instant::now() + Duration::from_millis(100) < until
+                        && reason.retryable_source() =>
+                {
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    capture_attempts = capture_attempts.saturating_add(1);
+                    match tokio::time::timeout(
+                        remaining,
+                        crate::source_capture::capture_account_sources(
+                            &r.observer,
+                            &r.private_ws,
+                            &r.execution,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => last_capture_succeeded = true,
+                        Ok(Err(error)) => {
+                            last_capture_succeeded = false;
+                            last_capture_failure =
+                                Some(crate::source_capture::failure_code(&error).to_owned());
+                        }
+                        Err(_) => {
+                            last_capture_succeeded = false;
+                            last_capture_failure = Some("PLAN_SOURCE_CAPTURE_DEADLINE".to_owned());
+                        }
+                    }
+                }
+                Err(reason) => {
+                    let source_refusal = reason.retryable_source();
+                    let reason = reason.into_reason();
+                    if capture_attempts > 0 {
+                        tracing::warn!(
+                            owner = "engine.planning",
+                            stage = "source_refresh",
+                            capture_attempts,
+                            last_capture_succeeded,
+                            planning_reason = if source_refusal {
+                                reason.as_str()
+                            } else {
+                                "PLAN_OTHER_REFUSAL"
+                            },
+                            last_capture_failure =
+                                last_capture_failure.as_deref().unwrap_or("NONE"),
+                            "plan refused after source refresh"
+                        );
+                    }
+                    return Err(reason);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)] // Explicit typed command fields share one admission path.
     pub(super) async fn plan(
         &self,

@@ -1316,60 +1316,6 @@ impl TradeService {
             .await
     }
 
-    // A transient source capture may be retried only inside the original
-    // admission deadline. This phase cannot prepare SQL, reserve risk or POST.
-    #[allow(clippy::too_many_arguments)] // The typed Execute fields are one admission command.
-    async fn plan_execute_until(
-        &self,
-        r: &AccountResources,
-        control: &AccountControl,
-        operation: TradeOperation,
-        strategy_instance: &str,
-        instrument: &str,
-        side: PositionSide,
-        sizing: &Sizing,
-        order: &OrderConstraints,
-        protection: Option<&Protection>,
-        until: Instant,
-    ) -> Result<IntentPlan, String> {
-        loop {
-            match self
-                .plan(
-                    r,
-                    control,
-                    operation,
-                    strategy_instance,
-                    instrument,
-                    side,
-                    sizing,
-                    order,
-                    protection,
-                    until,
-                    true,
-                )
-                .await
-            {
-                Ok(plan) => return Ok(plan),
-                Err(reason)
-                    if Instant::now() + Duration::from_millis(100) < until
-                        && reason.retryable_source() =>
-                {
-                    let remaining = until.saturating_duration_since(Instant::now());
-                    let _ = tokio::time::timeout(
-                        remaining,
-                        crate::source_capture::capture_account_sources(
-                            &r.observer,
-                            &r.private_ws,
-                            &r.execution,
-                        ),
-                    )
-                    .await;
-                }
-                Err(reason) => return Err(reason.into_reason()),
-            }
-        }
-    }
-
     // PREPARED is already durable when this phase starts. Only native,
     // authenticated price/fee/funds sources may produce the immutable quote
     // and the corresponding verified USD reservation upper. An incomplete

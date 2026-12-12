@@ -114,6 +114,9 @@ impl From<crate::StoreError> for RiskStoreError {
             crate::StoreError::FuturesBillCutoff(_) => {
                 Self::Invalid(crate::FuturesBillCutoffEvidence::REASON_CODE)
             }
+            crate::StoreError::CampaignReadiness(_) => {
+                Self::Invalid(crate::CampaignReadinessEvidence::REASON_CODE)
+            }
         }
     }
 }

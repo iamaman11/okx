@@ -368,7 +368,12 @@ fn e1_campaign_admission_requires_cached_economic_and_capture_revision() {
     s.verify_campaign_entry_readiness(&campaign, 2, 11).unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 3_011),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(
+            crate::CampaignReadinessEvidence::CoverageAge {
+                covered_ms: 10,
+                target_ms: 3_011,
+            }
+        ))
     ));
     s.refresh_campaign_entry_readiness(&campaign, 2, 11)
         .unwrap();
@@ -388,7 +393,7 @@ fn e1_campaign_admission_requires_cached_economic_and_capture_revision() {
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     assert!(
         s.refresh_campaign_entry_readiness(&campaign, 2, 11)
@@ -453,7 +458,7 @@ fn e1_campaign_readiness_epoch_ignores_known_intent_lifecycle_but_detects_new_fi
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     assert!(matches!(
         s.refresh_campaign_entry_readiness(&campaign, 2, 10),
@@ -463,7 +468,7 @@ fn e1_campaign_readiness_epoch_ignores_known_intent_lifecycle_but_detects_new_fi
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
 }
 
@@ -507,7 +512,7 @@ fn e1_campaign_cash_flow_not_double_counted_as_entry() {
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     s.refresh_campaign_entry_readiness(&campaign, 2, 10)
         .unwrap();
@@ -573,7 +578,7 @@ fn e1_campaign_incremental_bill_review_is_bounded_and_fail_closed_until_complete
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 10),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     let reviewed: i64 = s
         .connection
@@ -649,7 +654,7 @@ fn e1_campaign_future_event_time_cannot_be_acknowledged_early() {
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 10),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     for (source, partition) in [
         ("fills", "SPOT"),
@@ -758,7 +763,7 @@ fn e1_campaign_admission_and_one_delta_stay_bounded_across_history_scales() {
         .unwrap();
         assert!(matches!(
             s.verify_campaign_entry_readiness(&campaign, 2, 11),
-            Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+            Err(StoreError::CampaignReadiness(_))
         ));
         s.refresh_campaign_entry_readiness(&campaign, 2, 10)
             .unwrap();
@@ -890,7 +895,7 @@ fn e1_terminal_event_cursor_pages_durably_without_opening_a_partial_window() {
     assert_eq!(cursor, 4096);
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     let sealed = s.seal_captured_campaign_baseline(&campaign, 2, 11).unwrap();
     assert_eq!(sealed.0, Decimal::ZERO);

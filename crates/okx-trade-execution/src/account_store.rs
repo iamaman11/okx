@@ -85,6 +85,42 @@ impl std::fmt::Display for FuturesBillCutoffEvidence {
     }
 }
 
+/// First failing boundary of the original campaign readiness receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "boundary", rename_all = "snake_case")]
+pub enum CampaignReadinessEvidence {
+    Origin {
+        recorded_ms: i64,
+        required_ms: i64,
+    },
+    CoverageAhead {
+        covered_ms: i64,
+        target_ms: i64,
+    },
+    CoverageAge {
+        covered_ms: i64,
+        target_ms: i64,
+    },
+    EconomicRevision {
+        recorded: i64,
+        current: i64,
+    },
+    /// Fixed source order: SPOT, MARGIN, SWAP, FUTURES, OPTION, bills.
+    /// None means the persisted generation field was absent or malformed.
+    SourceGenerations {
+        recorded: [Option<i64>; 6],
+        current: [i64; 6],
+    },
+}
+impl CampaignReadinessEvidence {
+    pub const REASON_CODE: &'static str = "CAMPAIGN_READINESS_STALE";
+}
+impl std::fmt::Display for CampaignReadinessEvidence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(Self::REASON_CODE)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("ACCOUNT_STORAGE_UNAVAILABLE: {0}")]
@@ -95,6 +131,8 @@ pub enum StoreError {
     Invalid(&'static str),
     #[error("{0}")]
     FuturesBillCutoff(FuturesBillCutoffEvidence),
+    #[error("{0}")]
+    CampaignReadiness(CampaignReadinessEvidence),
 }
 impl StoreError {
     /// A source refusal is not an unavailable SQL or IO owner.
@@ -102,6 +140,7 @@ impl StoreError {
         match self {
             Self::Invalid(reason) => Some(*reason),
             Self::FuturesBillCutoff(_) => Some(FuturesBillCutoffEvidence::REASON_CODE),
+            Self::CampaignReadiness(_) => Some(CampaignReadinessEvidence::REASON_CODE),
             Self::Sql(_) | Self::Io(_) => None,
         }
     }
