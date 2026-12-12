@@ -80,6 +80,7 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_partial_protection_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_crash_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_second_instrument_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_reserve_contract_tests.rs",
         "crates/okx-trade-execution/src/account_worker/unified/owner_workload_tests.rs",
@@ -361,7 +362,8 @@ fn timeout_phase(section: &str) -> TimeoutPhase {
             "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())" => {
                 TimeoutPhase::SourceIdentity
             }
-            "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())" => {
+            "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())"
+            | "six real captured source frontiers cover the opening interval: Elapsed(())" => {
                 TimeoutPhase::CampaignOpening
             }
             "NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE: Elapsed(())" => {
@@ -732,6 +734,10 @@ mod tests {
                 "TEST_CAMPAIGN_OPENING_TIMEOUT",
             ),
             (
+                "six real captured source frontiers cover the opening interval: Elapsed(())",
+                "TEST_CAMPAIGN_OPENING_TIMEOUT",
+            ),
+            (
                 "NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY: Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING: Elapsed(())",
                 "TEST_TIMEOUT_PHASE_UNKNOWN",
             ),
@@ -865,6 +871,10 @@ mod tests {
             let forged = format!("{heading}thread '{test}' panicked at {location}\n");
             assert!(panic_site(&forged, test).is_none());
         }
+        let second_instrument =
+            "crates/okx-trading-engine/src/accounts_native_second_instrument_contract_tests.rs";
+        let output = format!("{heading}thread '{test}' panicked at {second_instrument}:543:10:\n");
+        assert_eq!(panic_site(&output, test), Some((second_instrument, 543, 10)));
         let foreign = format!("{heading}thread 'another::witness' panicked at {file}:543:10:\n");
         assert!(panic_site(&foreign, test).is_none());
         let conflicting = format!(
