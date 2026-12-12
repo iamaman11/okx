@@ -112,7 +112,9 @@ async fn native_order_observation_requires_exact_plan_and_replays_terminal_once(
     let mut partial = row.clone();
     partial["state"] = json!("partially_filled");
     partial["accFillSz"] = json!("0.06");
-    fixture.feed.expect_get(source("0", json!([partial.clone()])));
+    fixture
+        .feed
+        .expect_get(source("0", json!([partial.clone()])));
     let (observed_partial, _) = fixture
         .trade
         .observe_intent_order(&account, before)

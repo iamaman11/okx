@@ -194,23 +194,26 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid(regression));
         }
-        let (sql, args): (&str, Vec<rusqlite::types::Value>) = match scope {
-            Some((installation, account)) => (
-                "SELECT exchange_order_id,qty FROM fills
-                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
-                vec![installation.into(), account.into(), id.into()],
-            ),
-            None => (
-                "SELECT exchange_order_id,qty FROM fills WHERE intent_id=?1",
-                vec![id.into()],
-            ),
-        };
         {
+            let sql = match scope {
+                Some(_) => {
+                    "SELECT exchange_order_id,qty FROM fills
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3"
+                }
+                None => "SELECT exchange_order_id,qty FROM fills WHERE intent_id=?1",
+            };
             let mut query = tx.prepare(sql)?;
-            let mut captured = Decimal::ZERO;
-            for row in query.query_map(rusqlite::params_from_iter(args), |r| {
+            let read_fill = |r: &rusqlite::Row<'_>| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })? {
+            };
+            let rows = match scope {
+                Some((installation, account)) => {
+                    query.query_map(params![installation, account, id], read_fill)?
+                }
+                None => query.query_map([id], read_fill)?,
+            };
+            let mut captured = Decimal::ZERO;
+            for row in rows {
                 let (fill_order, qty) = row?;
                 if fill_order != order_id {
                     return Err(StoreError::Invalid(fill_identity_conflict));
