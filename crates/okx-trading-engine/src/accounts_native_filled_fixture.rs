@@ -606,6 +606,17 @@ pub(super) fn history_amount_for_side(
     fee: &str,
     direction: LifecycleSide,
 ) {
+    history_amount_for_contract(feed, INSTRUMENT, execution, size, fee, direction);
+}
+
+pub(super) fn history_amount_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+    size: &str,
+    fee: &str,
+    direction: LifecycleSide,
+) {
     history_amount_sources(
         feed,
         execution,
@@ -613,7 +624,7 @@ pub(super) fn history_amount_for_side(
         fee,
         true,
         "__REQUEST_CL_ORD_ID__",
-        INSTRUMENT,
+        instrument,
         direction,
     );
 }

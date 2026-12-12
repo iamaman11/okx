@@ -39,8 +39,14 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     let (market_stop, market_task, socket, public, instrument, swap_reference, dated_reference) =
         if dated {
             let (stop, task, socket, public, reference, instrument) =
-                super::native_second_instrument::opened_dated_add_market(&mut fixture, direction)
-                    .await;
+                super::native_second_instrument::opened_dated_operation_market(
+                    &mut fixture,
+                    direction,
+                    2,
+                    "0.05",
+                    "0.10",
+                )
+                .await;
             (
                 stop,
                 task,
@@ -637,7 +643,7 @@ async fn refresh_closed_entry_readiness(
 // The original FUTURES fill/bill replay requires a verified venue order
 // ID, not merely a matching client ID in the signed history. Model the
 // independent order readback after the lost ACK, before the next fill.
-async fn recover_dated_ack(
+pub(super) async fn recover_dated_ack(
     fixture: &NativeFixture,
     intent: &okx_trade_execution::StoredIntent,
     order_id: &str,
@@ -659,12 +665,15 @@ async fn recover_dated_ack(
         .observe_intent_order(&fixture._account, intent.clone())
         .await
         .unwrap();
-    assert_eq!(observed.state, okx_trade_execution::IntentState::Acknowledged);
+    assert_eq!(
+        observed.state,
+        okx_trade_execution::IntentState::Acknowledged
+    );
     assert_eq!(observed.exchange_order_id.as_deref(), Some(order_id));
     assert_consumed(fixture);
 }
 
-async fn create_entry(
+pub(super) async fn create_entry(
     fixture: &NativeFixture,
     instrument: &str,
     direction: LifecycleSide,

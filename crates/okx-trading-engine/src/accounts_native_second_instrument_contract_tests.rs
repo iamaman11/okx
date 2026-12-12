@@ -158,6 +158,8 @@ async fn opened_contract_market(
     fixture: &mut NativeFixture,
     spec: ContractFixture,
     reference_reads: usize,
+    lot: &str,
+    minimum: &str,
 ) -> (
     watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
@@ -170,7 +172,7 @@ async fn opened_contract_market(
     // start only the market owner for the contract under test.
     install_fixture_opening(fixture).await;
 
-    let (market, public, socket, reference_http) = second_market(spec, reference_reads).await;
+    let (market, public, socket, reference_http) = second_market(spec, reference_reads, lot, minimum).await;
     let mut updates = public.subscribe_market_updates();
     let (stop, stopped) = watch::channel(false);
     let market_task = tokio::spawn(async move { market.run(stopped).await.unwrap() });
@@ -209,9 +211,12 @@ async fn opened_contract_market(
     (stop, market_task, socket, public, reference_http)
 }
 
-pub(super) async fn opened_dated_add_market(
+pub(super) async fn opened_dated_operation_market(
     fixture: &mut NativeFixture,
     direction: LifecycleSide,
+    reference_reads: usize,
+    lot: &str,
+    minimum: &str,
 ) -> (
     watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
@@ -221,7 +226,8 @@ pub(super) async fn opened_dated_add_market(
     &'static str,
 ) {
     let spec = dated_spec(direction);
-    let (stop, task, socket, public, reference) = opened_contract_market(fixture, spec, 2).await;
+    let (stop, task, socket, public, reference) =
+        opened_contract_market(fixture, spec, reference_reads, lot, minimum).await;
     fixture.authority.state.revision += 1;
     fixture.authority.state.accounts[0].policy_revision = fixture.authority.state.revision;
     fixture.authority.state.accounts[0]
@@ -246,7 +252,7 @@ pub(super) async fn opened_dated_add_market(
 async fn verify_contract(spec: ContractFixture) {
     let mut fixture = fixture().await;
     let (stop, market_task, socket, public, reference_http) =
-        opened_contract_market(&mut fixture, spec, 1).await;
+        opened_contract_market(&mut fixture, spec, 1, "0.05", "0.10").await;
 
     // The same supported product is still forbidden unless this account's
     // actual governance explicitly permits its different instrument ID.
@@ -884,6 +890,8 @@ impl HttpTransport for SecondReferenceHttp {
 async fn second_market(
     spec: ContractFixture,
     reference_reads: usize,
+    lot: &str,
+    minimum: &str,
 ) -> (
     okx_market_runtime::PublicWsCoordinator,
     okx_market_runtime::PublicWsHandle,
@@ -892,7 +900,7 @@ async fn second_market(
 ) {
     let mut instrument = json!({"instType":spec.product,"instId":spec.instrument,"instFamily":spec.index,"uly":spec.index,
         "state":"live","ruleType":"normal","settleCcy":"USDT","tickSz":spec.tick,
-        "lotSz":"0.05","minSz":"0.10","maxLmtSz":"1000","maxMktSz":"1000",
+        "lotSz":lot,"minSz":minimum,"maxLmtSz":"1000","maxMktSz":"1000",
         "ctType":"linear","ctVal":spec.contract_value,"ctValCcy":spec.base,"groupId":"4","lever":"20"});
     if let Some(expiry) = spec.expiry {
         instrument["expTime"] = json!(expiry.to_string());
