@@ -359,7 +359,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         (stop, task, socket, public, INSTRUMENT, None)
     };
     let entry = if dated {
-        capture(&fixture).await;
+        capture_at(&fixture, "reduce_flat").await;
         fixture
             .market_boundary
             .market_updates_expected
@@ -388,7 +388,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         Some((OPEN_ORDER, "resize-entry", direction.entry(), opened_at)),
         direction,
     );
-    capture(&fixture).await;
+    capture_at(&fixture, "reduce_open_fill").await;
     order_for_side(
         &fixture.feed,
         instrument,
@@ -493,7 +493,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         "-0.0002",
         direction,
     );
-    capture(&fixture).await;
+    capture_at(&fixture, "reduce_close_fill").await;
     reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
     status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
     live_stop_for_contract(

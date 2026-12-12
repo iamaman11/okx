@@ -833,13 +833,26 @@ pub(super) fn protection_for_side(
 }
 
 pub(crate) async fn capture(fixture: &NativeFixture) {
-    crate::source_capture::capture_account_sources_measured(
+    capture_at(fixture, "ordinary").await;
+}
+
+pub(super) async fn capture_at(fixture: &NativeFixture, phase: &'static str) {
+    if let Err(error) = crate::source_capture::capture_account_sources_measured(
         &fixture._account.observer,
         &fixture._account.private_ws,
         &fixture._account.execution,
     )
     .await
-    .expect("original signed history ingestion, lot projection and account NAV");
+    {
+        let reason = match &error {
+            crate::AgentError::Store(okx_trade_execution::StoreError::Invalid(reason)) => *reason,
+            crate::AgentError::Store(_) => "ACCOUNT_STORAGE_UNAVAILABLE",
+            crate::AgentError::FinancialCaptureTask(reason) => reason.as_str(),
+            crate::AgentError::Okx(_) => "ACCOUNT_API_UNAVAILABLE",
+            _ => "CAPTURE_OTHER_ERROR",
+        };
+        panic!("NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason={reason}");
+    }
     let (risk, stops) = fixture
         .owner
         .financial_readiness(

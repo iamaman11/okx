@@ -40,10 +40,14 @@ pub(super) fn record_failures(
             "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"});
         if let Some((file, line, column)) = panic_site(text, test) {
             row["panic_site"] = json!({"file":file,"line":line,"column":column});
-            if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
-                && let Some(reason) = opening_failure_reason(text, test)
-            {
-                row["opening_reason"] = json!(reason);
+            if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs" {
+                if let Some(reason) = opening_failure_reason(text, test) {
+                    row["opening_reason"] = json!(reason);
+                }
+                if let Some((phase, reason)) = capture_failure(text, test) {
+                    row["capture_phase"] = json!(phase);
+                    row["capture_reason"] = json!(reason);
+                }
             }
             if file
                 == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
@@ -121,6 +125,89 @@ fn opening_failure_reason(output: &str, test: &str) -> Option<&'static str> {
         .filter_map(|line| line.strip_prefix("production captured-source opening failed: "));
     let reason = known_opening_reason(reasons.next()?)?;
     reasons.all(|other| other == reason).then_some(reason)
+}
+
+// Capture diagnostics publish only explicitly recognized phases and reason codes.
+fn known_capture_phase(phase: &str) -> Option<&'static str> {
+    [
+        "ordinary",
+        "reduce_flat",
+        "reduce_open_fill",
+        "reduce_close_fill",
+    ]
+    .into_iter()
+    .find(|known| *known == phase)
+}
+
+fn known_capture_reason(reason: &str) -> Option<&'static str> {
+    const REASONS: &[&str] = &[
+        "ACCOUNT_API_UNAVAILABLE",
+        "ACCOUNT_STORAGE_UNAVAILABLE",
+        "ACCOUNT_IDENTITY_MISMATCH",
+        "ACCOUNT_PERMISSION_REJECTED",
+        "ACCOUNT_SNAPSHOT_NORMALIZATION_FAILED",
+        "ACCOUNT_SOURCE_DEADLINE_EXCEEDED",
+        "ACCOUNT_SOURCE_CAPTURE_ADMISSION_DEADLINE",
+        "ACCOUNT_SOURCE_CAPTURE_OWNER_CLOSED",
+        "BILLS_SOURCE_UNAVAILABLE",
+        "CAPTURE_OTHER_ERROR",
+        "FINANCIAL_BACKFILL_PENDING",
+        "FILL_HISTORY_SOURCE_TYPE_MISMATCH",
+        "FUTURES_BASIS_ANCHOR_UNRECONCILED",
+        "FUTURES_BASIS_ATTRIBUTION_UNRECONCILED",
+        "FUTURES_BASIS_CLOSE_PNL_UNRECONCILED",
+        "FUTURES_BASIS_FILL_IDENTITY_OR_ORDER_INVALID",
+        "FUTURES_BASIS_FLAT_UNRECONCILED",
+        "FUTURES_BASIS_HISTORY_INVALID",
+        "FUTURES_BASIS_LOT_CONFLICT",
+        "FUTURES_BASIS_PRECISION_UNPROVEN",
+        "FUTURES_BASIS_VENUE_QUANTITY_MISMATCH",
+        "FUTURES_HISTORY_AMOUNT_CONFLICT",
+        "FUTURES_HISTORY_AMOUNT_UNPROVEN",
+        "FUTURES_HISTORY_BILL_AMBIGUOUS",
+        "FUTURES_HISTORY_BILL_OUTSIDE_COVERAGE",
+        "FUTURES_HISTORY_BOUNDARY_AMBIGUOUS",
+        "FUTURES_HISTORY_CONTRACT_VALUE_CONFLICT",
+        "FUTURES_HISTORY_CONTRACT_VALUE_UNPROVEN",
+        "FUTURES_HISTORY_COVERAGE_UNPROVEN",
+        "FUTURES_HISTORY_DIRECTION_UNPROVEN",
+        "FUTURES_HISTORY_FILL_TIME_UNPROVEN",
+        "FUTURES_HISTORY_ORDER_READBACK_REQUIRED",
+        "FUTURES_HISTORY_OWNER_CONFLICT",
+        "FUTURES_HISTORY_OWNER_UNVERIFIED",
+        "FUTURES_HISTORY_PAIR_IDENTITY_CONFLICT",
+        "FUTURES_HISTORY_PAIR_UNAVAILABLE",
+        "FUTURES_HISTORY_RESET_ANCHOR_REQUIRED",
+        "FUTURES_HISTORY_UNMATCHED_BILL",
+        "FUTURES_HISTORY_WINDOW_INVALID",
+        "FUTURES_LIFECYCLE_PROJECTION_REQUIRED",
+        "FUTURES_TERMINAL_POSITION_UNPROVEN",
+        "HISTORY_WINDOW_TIME_INVALID",
+        "IMMUTABLE_FUTURES_FILL_SOURCE_CONFLICT",
+        "PRIVATE_SOURCE_NOT_READY",
+        "SOURCE_CAPTURE_CURSOR_MISMATCH",
+        "SOURCE_CURSOR_INVALID",
+        "SOURCE_GENERATION_CHANGED",
+        "SOURCE_ORDER_IDENTITY_CONFLICT",
+        "SOURCE_PAGINATION_STALLED",
+        "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        "UNIFIED_FINANCE_QUEUE_FULL",
+        "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+    ];
+    REASONS.iter().copied().find(|known| *known == reason)
+}
+
+fn capture_failure(output: &str, test: &str) -> Option<(&'static str, &'static str)> {
+    let section = witness_section(output, test)?;
+    let mut markers = section
+        .lines()
+        .filter_map(|line| line.strip_prefix("NATIVE_FINANCE_CAPTURE_FAILED phase="));
+    let (phase, reason) = markers.next()?.split_once(" reason=")?;
+    let phase = known_capture_phase(phase)?;
+    let reason = known_capture_reason(reason)?;
+    markers
+        .all(|other| other.split_once(" reason=") == Some((phase, reason)))
+        .then_some((phase, reason))
 }
 
 // Parse only the structured assertion payload from the failed witness.
@@ -347,6 +434,21 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                         .and_then(known_opening_reason)
                 {
                     let _ = write!(diagnostic, " opening_reason={reason}");
+                }
+                if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
+                    && let (Some(phase), Some(reason)) = (
+                        failed["capture_phase"]
+                            .as_str()
+                            .and_then(known_capture_phase),
+                        failed["capture_reason"]
+                            .as_str()
+                            .and_then(known_capture_reason),
+                    )
+                {
+                    let _ = write!(
+                        diagnostic,
+                        " capture_phase={phase} capture_reason={reason}"
+                    );
                 }
                 if file
                     == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
@@ -807,6 +909,41 @@ mod tests {
         let conflicting =
             format!("{output}production captured-source opening failed: COMMAND_EXPIRED\n");
         assert!(opening_failure_reason(&conflicting, test).is_none());
+    }
+
+    #[test]
+    fn capture_failure_only_reports_known_phase_and_reason() {
+        let test = "native::witness";
+        let file = "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:842:6:\n"
+        );
+        let marker = "NATIVE_FINANCE_CAPTURE_FAILED phase=reduce_close_fill reason=FUTURES_HISTORY_PAIR_UNAVAILABLE";
+        let output = format!("{heading}{marker}\n");
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert!(diagnostic_lines(&report)[0].ends_with(
+            "capture_phase=reduce_close_fill capture_reason=FUTURES_HISTORY_PAIR_UNAVAILABLE"
+        ));
+        report["failed_witnesses"][0]["capture_reason"] = json!("SECRET_PASSWORD");
+        assert!(!diagnostic_lines(&report)[0].contains("capture_reason="));
+        for invalid in [
+            "phase=unknown reason=FUTURES_HISTORY_PAIR_UNAVAILABLE",
+            "phase=reduce_close_fill reason=SECRET_PASSWORD",
+            "phase=reduce_close_fill reason=FUTURES_HISTORY_PAIR_UNAVAILABLE secret=payload",
+        ] {
+            let output = format!("{heading}NATIVE_FINANCE_CAPTURE_FAILED {invalid}\n");
+            assert!(capture_failure(&output, test).is_none());
+        }
+        let conflicting = format!(
+            "{output}NATIVE_FINANCE_CAPTURE_FAILED phase=reduce_open_fill reason=ACCOUNT_API_UNAVAILABLE\n"
+        );
+        assert!(capture_failure(&conflicting, test).is_none());
     }
 
     #[test]
