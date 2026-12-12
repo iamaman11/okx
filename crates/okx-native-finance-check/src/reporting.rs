@@ -137,6 +137,7 @@ fn known_capture_phase(phase: &str) -> Option<&'static str> {
         "reduce_flat",
         "reduce_open_fill",
         "reduce_close_fill",
+        "reduce_repeat_fill",
         "add_flat",
         "add_open_fill",
         "add_replay",
@@ -163,6 +164,18 @@ fn known_capture_reason(reason: &str) -> Option<&'static str> {
         "CAPTURE_PROJECTION_STOP_PRESENT",
         "FINANCIAL_BACKFILL_PENDING",
         "FILL_HISTORY_SOURCE_TYPE_MISMATCH",
+        "FILL_HISTORY_SOURCE_UNAVAILABLE",
+        "FILL_FEE_SOURCE_UNAVAILABLE",
+        "FUTURES_FILLS_SOURCE_UNAVAILABLE",
+        "SWAP_FILLS_SOURCE_UNAVAILABLE",
+        "SPOT_FILLS_SOURCE_UNAVAILABLE",
+        "MARGIN_FILLS_SOURCE_UNAVAILABLE",
+        "OPTION_FILLS_SOURCE_UNAVAILABLE",
+        "FUNDING_AMOUNT_SOURCE_UNAVAILABLE",
+        "SOURCE_DECIMAL_INVALID",
+        "SOURCE_TIMESTAMP_INVALID",
+        "SOURCE_GENERATION_OVERFLOW",
+        "HISTORY_OUTSIDE_EXCHANGE_RETENTION_NOT_PROVEN",
         "FUTURES_BASIS_ANCHOR_UNRECONCILED",
         "FUTURES_BASIS_ATTRIBUTION_UNRECONCILED",
         "FUTURES_BASIS_CLOSE_PNL_UNRECONCILED",
@@ -473,8 +486,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                         | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
                 ) && let Some(reason) = failed["lifecycle_reason"]
-                        .as_str()
-                        .and_then(known_lifecycle_reason)
+                    .as_str()
+                    .and_then(known_lifecycle_reason)
                 {
                     let _ = write!(diagnostic, " lifecycle_reason={reason}");
                 }
@@ -899,9 +912,8 @@ mod tests {
         let heading = format!(
             "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:717:10:\n"
         );
-        let output = format!(
-            "{heading}NATIVE_FINANCE_ENTRY_FAILED reason=ENTRY_FEE_EXCHANGE_TIME_STALE\n"
-        );
+        let output =
+            format!("{heading}NATIVE_FINANCE_ENTRY_FAILED reason=ENTRY_FEE_EXCHANGE_TIME_STALE\n");
         let mut report = json!({"overall":"FAIL"});
         record_failures(
             &mut report,
@@ -910,7 +922,8 @@ mod tests {
             &BTreeSet::from([test.to_owned()]),
         );
         assert!(
-            diagnostic_lines(&report)[0].ends_with("lifecycle_reason=ENTRY_FEE_EXCHANGE_TIME_STALE")
+            diagnostic_lines(&report)[0]
+                .ends_with("lifecycle_reason=ENTRY_FEE_EXCHANGE_TIME_STALE")
         );
         for reason in [
             "SECRET_PASSWORD",

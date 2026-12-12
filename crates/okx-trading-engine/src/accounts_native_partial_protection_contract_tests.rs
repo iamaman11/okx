@@ -629,6 +629,19 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
             1
         );
     }
+    if !dated && direction == LifecycleSide::Long {
+        close_market_for_instrument(&socket, &public, 4, instrument).await;
+        repeat_partial_reduce(&fixture, &entry, &stop_client, direction).await;
+        assert_eq!(
+            fixture
+                .owner
+                .campaign_summary(fixture.campaign.clone())
+                .await
+                .unwrap(),
+            before,
+            "a second verified reduction retains the original entry reservation"
+        );
+    }
     assert_transcript_consumed(&fixture);
     if let Some(reference) = reference {
         reference.assert_consumed(2);
@@ -641,6 +654,121 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     drop(timer_capture);
     drop(account);
     fixture.finish().await;
+}
+
+// Exercise a second independent public reduction using the first verified
+// amendment as its baseline. No fixture-side SQL mutation or synthetic ACK.
+async fn repeat_partial_reduce(
+    fixture: &NativeFixture,
+    entry: &str,
+    stop_client: &str,
+    direction: LifecycleSide,
+) {
+    const SECOND_ORDER: &str = "native-second-reduce";
+    fixture.feed.expect_current_public_clock();
+    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9993", "0.06", direction);
+    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9993", "0.06", direction);
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),
+            "posSide":direction.position(),"ordType":"ioc","sz":"0.02",
+            "px":direction.exit_price()}),
+        raw_response: envelope(json!([{"ordId":SECOND_ORDER,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    let reduce: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_second_reduce_resize",
+        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
+        "side":direction.position(),"sizing":{"contracts":"0.02"},
+        "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
+        "expires_in_ms":10000
+    }))
+    .unwrap();
+    let sent = fixture
+        .trade
+        .trade(&fixture.config.alias, &reduce, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{sent}"
+    );
+    let reduction = sent["intent_id"].as_str().unwrap();
+    let reducing = intent(fixture, reduction).await;
+    let at = jiff::Timestamp::now().as_millisecond();
+    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9992", "0.04", direction);
+    history_amount_for_contract(
+        &fixture.feed,
+        INSTRUMENT,
+        Some((SECOND_ORDER, "resize-reduce-second", direction.exit(), at)),
+        "0.02",
+        "-0.0001",
+        direction,
+    );
+    capture_at(fixture, "reduce_repeat_fill").await;
+    fixture.feed.expect_current_public_clock();
+    fixture.feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/amend-algos".into(),
+        expected_body: json!({"instId":INSTRUMENT,"algoId":STOP,
+            "reqId":reducing.client_order_id,"newSz":"0.04","cxlOnFail":false}),
+        raw_response: envelope(json!([{"algoId":STOP,
+            "reqId":reducing.client_order_id,"sCode":"0"}])),
+    });
+    for (size, expected, durable_size) in [
+        ("0.06", "ack_source_pending", Decimal::new(6, 2)),
+        ("0.06", "ack_source_pending", Decimal::new(6, 2)),
+        ("0.04", "verified", Decimal::new(4, 2)),
+        ("0.04", "verified", Decimal::new(4, 2)),
+    ] {
+        reduce_order_for_size(
+            &fixture.feed,
+            INSTRUMENT,
+            SECOND_ORDER,
+            "0.02",
+            at,
+            direction,
+        );
+        status_finance_for_contract(&fixture.feed, INSTRUMENT, "99.9992", "0.04", direction);
+        live_stop_for_contract(
+            &fixture.feed,
+            INSTRUMENT,
+            stop_client,
+            size,
+            "live",
+            direction,
+        );
+        let readback = status(fixture, reduction).await;
+        assert_eq!(
+            readback["data"]["protection_adjustment"]["state"], expected,
+            "{readback}"
+        );
+        assert_eq!(
+            fixture
+                ._account
+                .execution
+                .store
+                .protection(Instant::now() + Duration::from_secs(3), entry.into())
+                .await
+                .unwrap()
+                .unwrap()
+                .quantity,
+            durable_size
+        );
+    }
+    assert_reserved_contract_lot(fixture, INSTRUMENT, entry, Decimal::new(4, 2)).await;
+    let posts = fixture.feed.outbound_posts.lock().unwrap();
+    assert_eq!(posts.len(), 5);
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|(_, path, _)| path == "/api/v5/trade/amend-algos")
+            .count(),
+        2
+    );
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
@@ -790,14 +918,25 @@ fn reduce_order_for_contract(
     at: i64,
     direction: LifecycleSide,
 ) {
+    reduce_order_for_size(feed, instrument, CLOSE_ORDER, "0.04", at, direction);
+}
+
+fn reduce_order_for_size(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    order: &str,
+    quantity: &str,
+    at: i64,
+    direction: LifecycleSide,
+) {
     get(
         feed,
         "fixture-executor-a",
         "/api/v5/trade/order",
         vec![("instId", instrument)],
-        json!([{"instId":instrument,"ordId":CLOSE_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__",
+        json!([{"instId":instrument,"ordId":order,"clOrdId":"__REQUEST_CL_ORD_ID__",
             "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross","ordType":"ioc",
-            "px":direction.exit_price(),"sz":"0.04","accFillSz":"0.04","avgPx":"1000",
+            "px":direction.exit_price(),"sz":quantity,"accFillSz":quantity,"avgPx":"1000",
             "state":"filled","cTime":at.to_string(),"uTime":at.to_string()}]),
     );
 }

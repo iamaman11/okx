@@ -102,22 +102,61 @@ impl AccountStore {
             Self::intent_fill_cost_evidence_sql(db, scope, origin, covered.watermark)?;
         let original_bills =
             Self::intent_fee_bill_evidence_sql(db, scope, origin, covered.watermark)?;
+        let prior_quantity = position_qty
+            .checked_add(filled)
+            .ok_or(StoreError::Invalid("PROTECTION_SHRINK_QUANTITY_OVERFLOW"))?;
         if original_bills.linked_bill_count != original_fill.fill_count
-            || original_fill.filled_quantity
-                != position_qty
-                    .checked_add(filled)
-                    .ok_or(StoreError::Invalid("PROTECTION_SHRINK_QUANTITY_OVERFLOW"))?
+            || prior_quantity > original_fill.filled_quantity
         {
             return Err(StoreError::Invalid(
                 "PROTECTION_SHRINK_GROSS_NET_QUANTITY_UNVERIFIED",
             ));
         }
+        // A later reduction starts from the last independently confirmed
+        // stop size, not the immutable gross opening fill. Both receipts
+        // must predate this reduction's original local POST claim.
+        if prior_quantity < original_fill.filled_quantity {
+            let prior_key = format!("protection-shrink:{origin}:{}", exact(prior_quantity));
+            let ack = Self::operation_sql(db, scope, &prior_key)?;
+            let confirmation =
+                Self::operation_sql(db, scope, &format!("{prior_key}:verified"))?;
+            let posted: Option<i64> = match scope {
+                Some((installation, account)) => db.query_row(
+                    "SELECT begin_post_at FROM intents
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
+                    params![installation, account, id],
+                    |r| r.get(0),
+                )?,
+                None => db.query_row(
+                    "SELECT begin_post_at FROM intents WHERE intent_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )?,
+            };
+            let valid = match (ack, confirmation, posted) {
+                (Some(ack), Some(confirmed), Some(posted)) => {
+                    ack.kind == "protection_shrink"
+                        && ack.result_ref == "ACK_SOURCE_PENDING"
+                        && confirmed.kind == "protection_shrink_verified"
+                        && confirmed.result_ref == "VERIFIED"
+                        && !ack.request_hash.is_empty()
+                        && ack.request_hash == confirmed.request_hash
+                        && ack.committed_at > 0
+                        && ack.committed_at <= confirmed.committed_at
+                        && confirmed.committed_at <= posted
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(StoreError::Invalid(
+                    "PROTECTION_SHRINK_PRIOR_VERIFICATION_MISSING",
+                ));
+            }
+        }
         let key = format!("protection-shrink:{origin}:{}", exact(position_qty));
         let operation = Self::operation_sql(db, scope, &key)?;
         let verified = Self::operation_sql(db, scope, &format!("{key}:verified"))?;
-        if old.quantity != original_fill.filled_quantity
-            && (old.quantity != position_qty || verified.is_none())
-        {
+        if old.quantity != prior_quantity && (old.quantity != position_qty || verified.is_none()) {
             return Err(StoreError::Invalid("PROTECTION_SHRINK_STOP_VOLUME_CHANGED"));
         }
         Ok((opening, old, key, operation, verified))
