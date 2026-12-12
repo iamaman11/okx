@@ -354,6 +354,51 @@ pub(in crate::trade_service) struct CashSpotStatus {
     reason_code: &'static str,
 }
 
+// Facts obtained from the original owner, not inferred from response quality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CashSaleProof {
+    Unproven,
+    NoReserve,
+    Unsent,
+    UnsentReleased,
+    RejectionReleased,
+    OrderVerified,
+    OrderReleased,
+}
+
+impl CashSaleProof {
+    fn no_send(self) -> bool {
+        matches!(self, Self::NoReserve | Self::Unsent | Self::UnsentReleased)
+    }
+
+    fn reserve_released(self) -> bool {
+        matches!(
+            self,
+            Self::UnsentReleased | Self::RejectionReleased | Self::OrderReleased
+        )
+    }
+
+    fn complete(self, inventory_verified: bool) -> bool {
+        matches!(
+            self,
+            Self::NoReserve | Self::UnsentReleased | Self::RejectionReleased
+        ) || (self == Self::OrderReleased && inventory_verified)
+    }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CashSalePendingStage {
+    AwaitingSend,
+    UnsentRelease,
+    RejectionReceipts,
+    OrderReadback,
+    SourceCapture,
+    TerminalRelease,
+    InventoryReadback,
+    OrderNotTerminal,
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotSaleStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
@@ -361,6 +406,8 @@ pub(in crate::trade_service) struct CashSpotSaleStatus {
     venue_order: Option<okx_api::TradeOrderDetails>,
     venue_rejection_code: Option<String>,
     reason_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_stage: Option<CashSalePendingStage>,
     financial_complete: bool,
     local_owned_base: Option<String>,
     local_reserve_released: bool,
@@ -1096,8 +1143,8 @@ impl TradeService {
         let (owner, account) = r.execution.store.scope();
         let mut order = None;
         let mut reason = "SPOT_SALE_AWAITING_SEND".to_owned();
-        let mut complete = false;
-        let mut released = false;
+        let mut proof = CashSaleProof::Unproven;
+        let mut stage = CashSalePendingStage::AwaitingSend;
         let mut owned = None;
         let mut venue_rejection_code = None;
         if intent.state == IntentState::Rejected {
@@ -1107,7 +1154,7 @@ impl TradeService {
                 .await
                 .map_err(err)?
             {
-                complete = true;
+                proof = CashSaleProof::NoReserve;
                 reason = "SPOT_SALE_NO_SEND".into();
             } else if r
                 .execution
@@ -1117,10 +1164,11 @@ impl TradeService {
                 .map_err(err)?
                 .is_some()
             {
+                proof = CashSaleProof::Unsent;
+                stage = CashSalePendingStage::UnsentRelease;
                 match self.release_unsent(r, &*intent).await {
                     Ok(unsent_release::UnsentReleaseOutcome::LocalAcknowledged) => {
-                        complete = true;
-                        released = true;
+                        proof = CashSaleProof::UnsentReleased;
                         reason = "SPOT_SALE_UNSENT_RELEASED".into();
                     }
                     Ok(_) => reason = "SPOT_SALE_RELEASE_UNPROVEN".into(),
@@ -1128,6 +1176,7 @@ impl TradeService {
                 }
             } else {
                 let store = &r.execution.store;
+                stage = CashSalePendingStage::RejectionReceipts;
                 let operation_id = |key| crate::execution_store::OperationId::new(key).map_err(err);
                 let terminal = store
                     .operation(deadline(), operation_id(format!("terminal:{id}"))?)
@@ -1152,14 +1201,14 @@ impl TradeService {
                     && okx_trade_execution::finance::cash_sale_definitive_rejection(code)
                 {
                     venue_rejection_code = Some(code.to_owned());
-                    complete = true;
-                    released = true;
+                    proof = CashSaleProof::RejectionReleased;
                     reason = "SPOT_SALE_EXCHANGE_REJECTED_RELEASED".into();
                 } else {
                     reason = "SPOT_SALE_REJECTION_RECONCILIATION_PENDING".into();
                 }
             }
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
+            stage = CashSalePendingStage::OrderReadback;
             let observed = self
                 .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
                 .await;
@@ -1168,15 +1217,18 @@ impl TradeService {
                 Ok((read, state, filled)) => {
                     intent = reload().await?;
                     order = Some(read);
+                    proof = CashSaleProof::OrderVerified;
                     let reconcile = async {
+                        stage = CashSalePendingStage::SourceCapture;
                         crate::source_capture::capture_account_sources(
                             &r.observer,
                             &r.private_ws,
                             &r.execution,
                         )
                         .await
-                        .map_err(err)?;
+                        .map_err(|error| crate::source_capture::failure_code(&error).to_owned())?;
                         if state.terminal() {
+                            stage = CashSalePendingStage::TerminalRelease;
                             let read = order.as_ref().ok_or("SPOT_SALE_ORDER_MISSING")?;
                             let at = terminal_order_update_time(Some(read))?
                                 .ok_or("TERMINAL_ORDER_UPDATE_TIME_INVALID")?;
@@ -1191,7 +1243,11 @@ impl TradeService {
                                 )
                                 .await
                                 .map_err(err)?;
+                            // The committed release remains a fact even if
+                            // the subsequent inventory read cannot complete.
+                            proof = CashSaleProof::OrderReleased;
                         }
+                        stage = CashSalePendingStage::InventoryReadback;
                         let lots = r
                             .execution
                             .store
@@ -1209,11 +1265,10 @@ impl TradeService {
                     match reconcile {
                         Ok(quantity) => {
                             owned = Some(exact(quantity));
-                            complete = state.terminal();
-                            released = complete;
-                            reason = if complete {
+                            reason = if state.terminal() {
                                 "SPOT_SALE_TERMINAL_VERIFIED"
                             } else {
+                                stage = CashSalePendingStage::OrderNotTerminal;
                                 "SPOT_SALE_OPEN"
                             }
                             .into();
@@ -1223,9 +1278,10 @@ impl TradeService {
                 }
             }
         }
+        let complete = proof.complete(owned.is_some());
         let execution_quality = if order.is_some() || venue_rejection_code.is_some() {
             "verified"
-        } else if complete {
+        } else if proof.no_send() {
             "not_started"
         } else {
             "not_evaluated"
@@ -1239,7 +1295,7 @@ impl TradeService {
         };
         let send_state = cash_send_state(
             &intent.state,
-            complete && order.is_none() && venue_rejection_code.is_none(),
+            proof.no_send(),
             order.is_some(),
             venue_rejection_code.is_some(),
         );
@@ -1251,9 +1307,10 @@ impl TradeService {
                     venue_order: order,
                     venue_rejection_code,
                     reason_code: reason,
+                    pending_stage: (!complete).then_some(stage),
                     financial_complete: complete,
                     local_owned_base: owned,
-                    local_reserve_released: released,
+                    local_reserve_released: proof.reserve_released(),
                 },
                 StatusQuality {
                     execution: execution_quality,
@@ -2549,6 +2606,26 @@ mod wire_tests {
             unresolved_terminal_or_compensation(&IntentState::Filled, &verified, None),
             None
         );
+    }
+
+    #[test]
+    fn cash_sale_preserves_unsent_and_release_proofs_independently_of_completion() {
+        let unsent = CashSaleProof::Unsent;
+        assert!(!unsent.complete(false));
+        assert!(!unsent.reserve_released());
+        assert_eq!(
+            cash_send_state(&IntentState::Rejected, unsent.no_send(), false, false),
+            "NOT_STARTED"
+        );
+        let released = CashSaleProof::OrderReleased;
+        assert!(released.reserve_released());
+        assert!(!released.complete(false));
+        assert!(released.complete(true));
+        assert!(!CashSaleProof::OrderVerified.complete(true));
+        assert!(CashSaleProof::NoReserve.complete(false));
+        assert!(!CashSaleProof::NoReserve.reserve_released());
+        assert!(CashSaleProof::UnsentReleased.complete(false));
+        assert!(CashSaleProof::RejectionReleased.complete(false));
     }
 
     #[test]

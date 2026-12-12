@@ -1225,6 +1225,21 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         .unwrap();
     assert_eq!(unbilled["data"]["send_state"], "VENUE_ORDER_VERIFIED");
     assert_eq!(unbilled["data"]["financial_complete"], false, "{unbilled}");
+    // The source owner may refuse capture before the terminal proof is
+    // reached. Either way Status must identify the actual reached boundary.
+    assert!(
+        matches!(
+            unbilled["data"]["pending_stage"].as_str(),
+            Some("source_capture" | "terminal_release")
+        ),
+        "{unbilled}"
+    );
+    assert!(
+        unbilled["data"]["reason_code"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "{unbilled}"
+    );
     assert_eq!(
         unbilled["data"]["local_reserve_released"], false,
         "{unbilled}"
@@ -1255,6 +1270,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         "{settled_sale}"
     );
     assert_eq!(settled_sale["data"]["local_reserve_released"], true);
+    assert!(settled_sale["data"].get("pending_stage").is_none());
     assert_eq!(settled_sale["data"]["local_owned_base"], residual);
 
     // Replayed signed history must not debit the remaining lot again.

@@ -331,7 +331,7 @@ impl AccountStore {
             verify(&fill)?;
             let source_bill =
                 Self::verified_spot_fill_bill_id_sql(db, Some(scope), &fill, Some(client))?
-                    .ok_or_else(invalid)?;
+                    .ok_or(StoreError::Invalid("SPOT_SALE_FILL_BILL_UNVERIFIED"))?;
             let (bill, bill_at) =
                 Self::cash_sale_fee_bill_sql(db, scope, &fill, &source_bill, bill_through)?;
             if !bills.insert(bill.clone()) {
@@ -344,7 +344,7 @@ impl AccountStore {
             proof_rows.push((fill, bill, bill_at));
         }
         if total != filled {
-            return Err(invalid());
+            return Err(StoreError::Invalid("SPOT_SALE_FILL_TOTAL_MISMATCH"));
         }
         // Additional money events for this order, including late arrivals,
         // must not be silently excluded from the fixed terminal receipt.
