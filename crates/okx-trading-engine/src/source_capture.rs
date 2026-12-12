@@ -235,7 +235,7 @@ struct CaptureTurn {
 
 // An account-local permit may span I/O to preserve monotonic cursor
 // ownership. Queue admission consumes the original financial source budget.
-async fn capture_source_permit_until(
+pub(crate) async fn capture_source_permit_until(
     serial: &tokio::sync::Semaphore,
     until: Instant,
 ) -> AgentResult<tokio::sync::SemaphorePermit<'_>> {

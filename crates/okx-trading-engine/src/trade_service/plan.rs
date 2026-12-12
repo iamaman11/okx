@@ -16,6 +16,7 @@ pub(super) enum PlanningSourceFailure {
     AccountGenerationUnverified,
     AccountEvidenceExpired,
     FinancialIncompleteOrStale,
+    InstanceNavIncomplete,
     PrivateGenerationChanged,
     PublicGenerationChanged,
 }
@@ -38,6 +39,7 @@ impl PlanningError {
                 PlanningSourceFailure::FinancialIncompleteOrStale => {
                     "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE"
                 }
+                PlanningSourceFailure::InstanceNavIncomplete => "INSTANCE_NAV_INCOMPLETE",
                 PlanningSourceFailure::PrivateGenerationChanged => {
                     "PRIVATE_SOURCE_GENERATION_CHANGED"
                 }
@@ -67,6 +69,9 @@ fn financial_admission_error(error: okx_trade_execution::StoreError) -> Planning
     match error {
         okx_trade_execution::StoreError::Invalid("FINANCIAL_SOURCE_INCOMPLETE_OR_STALE") => {
             PlanningError::Source(PlanningSourceFailure::FinancialIncompleteOrStale)
+        }
+        okx_trade_execution::StoreError::Invalid("INSTANCE_NAV_INCOMPLETE") => {
+            PlanningError::Source(PlanningSourceFailure::InstanceNavIncomplete)
         }
         other => PlanningError::Other(err(other)),
     }
@@ -515,8 +520,9 @@ impl TradeService {
             Decimal::ZERO
         };
         if increase {
-            self.financial_admission(r, c, instance, &snap, loss, record_risk_state)
-                .await?;
+            let request =
+                Self::financial_admission_request(c, instance, &snap, loss, record_risk_state)?;
+            Self::financial_admission(r, request, until).await?;
         }
         if increase && qty * per_contract > dec(&c.limits.max_order_loss_usdt)? {
             return Err("MAX_ORDER_LOSS_EXCEEDED".into());
@@ -589,26 +595,32 @@ impl TradeService {
         })
     }
     async fn financial_admission(
-        &self,
         r: &AccountResources,
-        control: &AccountControl,
-        instance: &str,
-        snapshot: &okx_observation::AccountSnapshot,
-        candidate: Decimal,
-        record_risk_state: bool,
+        request: okx_trade_execution::FinancialAdmissionRequest,
+        until: Instant,
     ) -> Result<(), PlanningError> {
-        let request = Self::financial_admission_request(
-            control,
-            instance,
-            snapshot,
-            candidate,
-            record_risk_state,
-        )?;
+        let until = until.min(deadline());
+        // A named strategy needs both the account NAV and its matching
+        // strategy projection. Do not inspect a source turn halfway through
+        // those original SQL commits. Release the existing capture permit
+        // before any outer planning retry or exchange operation.
+        let _capture = if request.record_risk_state && request.strategy_instance != "manual" {
+            Some(
+                crate::source_capture::capture_source_permit_until(
+                    &r.execution.source_capture_serial,
+                    until,
+                )
+                .await
+                .map_err(err)?,
+            )
+        } else {
+            None
+        };
         let decision = {
             let (owner, account) = r.execution.store.scope();
 
             owner
-                .check_financial_admission(deadline(), account.to_owned(), request)
+                .check_financial_admission(until, account.to_owned(), request)
                 .await
                 .map_err(financial_admission_error)?
         };
@@ -729,6 +741,7 @@ mod tests {
                 Source::FinancialIncompleteOrStale,
                 "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
             ),
+            (Source::InstanceNavIncomplete, "INSTANCE_NAV_INCOMPLETE"),
             (
                 Source::PrivateGenerationChanged,
                 "PRIVATE_SOURCE_GENERATION_CHANGED",
@@ -753,10 +766,21 @@ mod tests {
         ));
         assert!(error.retryable_source());
         assert_eq!(error.into_reason(), "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE");
-        let reason = "unrelated: FINANCIAL_SOURCE_INCOMPLETE_OR_STALE";
-        let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(reason));
-        assert!(!error.retryable_source());
-        assert_eq!(error.into_reason(), reason);
+        let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(
+            "INSTANCE_NAV_INCOMPLETE",
+        ));
+        assert!(error.retryable_source());
+        assert_eq!(error.into_reason(), "INSTANCE_NAV_INCOMPLETE");
+        for reason in [
+            "unrelated: FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
+            "unrelated: INSTANCE_NAV_INCOMPLETE",
+            "STRATEGY_RISK_NAV_PROJECTION_CONFLICT",
+            "STRATEGY_RISK_LIMITS_UNCONFIGURED",
+        ] {
+            let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(reason));
+            assert!(!error.retryable_source());
+            assert_eq!(error.into_reason(), reason);
+        }
     }
 
     #[test]

@@ -2542,12 +2542,31 @@ impl TradeService {
                 )
             };
             let packet = ProducedPost::from_production(command, strategy_finance)?;
-            match self
-                .risk
-                .post_produced(packet)
-                .await
-                .map_err(|failure| failure.into_reason().to_owned())?
-            {
+            // The final named-strategy SQL fence must see the same coherent
+            // source-turn boundary as planning. Wait only within the
+            // original after-HELD deadline; never replay a committed POST.
+            let admission = {
+                let _capture = if intent.plan.strategy_instance != "manual" {
+                    Some(
+                        crate::source_capture::capture_source_permit_until(
+                            &fx.owner.execution.source_capture_serial,
+                            until,
+                        )
+                        .await
+                        .map_err(err)?,
+                    )
+                } else {
+                    None
+                };
+                if Instant::now() >= until {
+                    return Err("COMMAND_EXPIRED".into());
+                }
+                self.risk
+                    .post_produced(packet)
+                    .await
+                    .map_err(|failure| failure.into_reason().to_owned())?
+            };
+            match admission {
                 crate::native_finance_admission::PostAdmission::Authorized { result: v, claim } => {
                     if !post_receipt_bound(&v, &key, state.state.revision, sequence) {
                         return Err("POST_FENCE_RECEIPT_BINDING_MISMATCH".into());
