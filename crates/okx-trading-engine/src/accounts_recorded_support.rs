@@ -4049,9 +4049,10 @@ impl HttpTransport for RecordedAccountHttp {
                     // and immutable signed phases retain their original age.
                     if raw["data"][0]["ts"] == "__CASH_FEE_TS_AT_DELIVERY__" {
                         if raw["data"][0]["instType"] != "SPOT"
-                            || !request.url().query_pairs().any(|(k, v)| {
-                                k == "instType" && v == "SPOT"
-                            })
+                            || !request
+                                .url()
+                                .query_pairs()
+                                .any(|(k, v)| k == "instType" && v == "SPOT")
                         {
                             return Err(OkxError::Response(
                                 "TRANSCRIPT_CURRENT_CASH_FEE_SCOPE_MISMATCH".into(),
