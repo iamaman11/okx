@@ -90,9 +90,14 @@ impl AccountStore {
         let old = Self::protection_sql(db, scope, origin)?.ok_or(StoreError::Invalid(
             "PROTECTION_SHRINK_ORIGINAL_STOP_MISSING",
         ))?;
-        let covered = Self::entry_settlement_cursor_sql(db, scope, "fills", "SWAP")?.ok_or(
+        let contract = crate::finance::LinearUsdtContract::parse(&opening.instrument_id).ok_or(
             StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING"),
         )?;
+        let covered =
+            Self::entry_settlement_cursor_sql(db, scope, "fills", contract.fill_partition())?
+                .ok_or(StoreError::Invalid(
+                    "PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING",
+                ))?;
         let original_fill =
             Self::intent_fill_cost_evidence_sql(db, scope, origin, covered.watermark)?;
         let original_bills =
@@ -129,6 +134,8 @@ impl AccountStore {
         let meta = Self::entry_settlement_identity_sql(db, scope)?;
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_REDUCE_INTENT_MISSING"))?;
+        let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+            .ok_or(StoreError::Invalid("LOCAL_REDUCE_TERMINAL_PROOF_INVALID"))?;
         if intent.risk_increase
             || intent.plan.operation != "reduce"
             || intent.state != IntentState::Filled
@@ -136,9 +143,28 @@ impl AccountStore {
             || venue_qty <= Decimal::ZERO
             || venue_qty != intent.plan.quantity
             || venue_at <= 0
-            || !intent.instrument_id.ends_with("-USDT-SWAP")
         {
             return Err(StoreError::Invalid("LOCAL_REDUCE_TERMINAL_PROOF_INVALID"));
+        }
+        // A dated reduction is an ordinary reducing fill, exactly as for
+        // terminal Close. Reuse its original signed fill/bill proof, which
+        // additionally checks the dated history frontier and POST identity.
+        // Keep Reduce's stricter filled-state/exact-size and all-order checks.
+        if contract.is_dated() {
+            let (_, count, bills, fee, proof) = Self::local_terminal_close_evidence_sql(
+                db, scope, id, order_id, venue_qty, venue_at,
+            )?;
+            let attributed: i64 = db.query_row(
+                entry_read!("SELECT COUNT(*) FROM fills WHERE intent_id=?3"),
+                rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
+                |r| r.get(0),
+            )?;
+            if count != bills || attributed != count as i64 {
+                return Err(StoreError::Invalid(
+                    "LOCAL_REDUCE_OTHER_ORDER_FILLS_UNVERIFIED",
+                ));
+            }
+            return Ok((fee, count, proof));
         }
         let local = Self::reservation_receipt_sql(db, scope, id, CentralReceiptView::Retained)?
             .ok_or(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISSING"))?;

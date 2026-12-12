@@ -111,9 +111,21 @@ const SECOND_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_second_instrument_spec_precision_and_permission",
 };
+const ETH_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle",
+};
+const LTC_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_ltc_maker_short_full_lifecycle",
+};
 const DATED_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+};
+const DATED_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_dated_maker_short_full_lifecycle",
 };
 const DATED_CLOSE_AFTER_RESET: Witness = Witness {
     package: "okx-trade-execution",
@@ -122,6 +134,10 @@ const DATED_CLOSE_AFTER_RESET: Witness = Witness {
 const DATED_DELIVERY: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_account_source_scope_tests::native_futures_sequence_commits_daily_resets_then_delivery_exactly_once",
+};
+const DATED_SHORT_DELIVERY: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_short_sequence_commits_daily_resets_then_delivery_exactly_once",
 };
 const ACCOUNT_SOURCE_SCOPE: Witness = Witness {
     package: "okx-trade-execution",
@@ -255,6 +271,14 @@ const BOUND_REJECTION: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
 };
+const SHORT_FIXED_MAKER_SEND: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_fixed_maker_short_reserves_and_sends_once",
+};
+const SHORT_NO_PRICE_UPPER: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
+};
 const FAILED_ENVELOPE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_all_failed_envelope_preserves_bound_rejection",
@@ -286,6 +310,18 @@ const PARTIAL_STOP: Witness = Witness {
 const REDUCE_STOP: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readback_and_sends_once",
+};
+const SHORT_REDUCE_STOP: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback",
+};
+const DATED_LONG_REDUCE_STOP: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_long_reduce_resizes_stop_once_after_signed_readback",
+};
+const DATED_SHORT_REDUCE_STOP: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_short_reduce_resizes_stop_once_after_signed_readback",
 };
 const MULTI_CLOSE: Witness = Witness {
     package: "okx-trading-engine",
@@ -351,6 +387,14 @@ const LIFECYCLE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
 };
+const SWAP_FUNDING_PROJECTION: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_store::tests::funding_projection_contracts::risk_book_contract_unified_funding_projection_coverage_and_event_time",
+};
+const SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
+};
 const STOP_CLOSE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_stop_after_fill_blocks_open_but_closes_and_releases",
@@ -358,6 +402,18 @@ const STOP_CLOSE: Witness = Witness {
 const ADD_OWNED: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
+};
+const SHORT_ADD_OWNED: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
+};
+const DATED_LONG_ADD: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
+};
+const DATED_SHORT_ADD: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops",
 };
 const ADD_UNOWNED: Witness = Witness {
     package: "okx-trading-engine",
@@ -534,12 +590,20 @@ pub const CONTRACTS: &[Contract] = &[
             SETTLEMENT_INVALID,
             DATED_CLOSE_AFTER_RESET,
             DATED_DELIVERY,
+            DATED_SHORT_DELIVERY,
         ],
         missing: None,
     },
     Contract {
         id: "RB02.second_instrument_public_spec_permission_and_precision",
-        witnesses: &[SECOND_SPEC_COMPONENT, SECOND_SPEC_PUBLIC, DATED_SPEC_PUBLIC],
+        witnesses: &[
+            SECOND_SPEC_COMPONENT,
+            SECOND_SPEC_PUBLIC,
+            DATED_SPEC_PUBLIC,
+            DATED_SHORT_LIFECYCLE,
+            ETH_SHORT_LIFECYCLE,
+            LTC_SHORT_LIFECYCLE,
+        ],
         missing: None,
     },
     Contract {
@@ -608,6 +672,16 @@ pub const CONTRACTS: &[Contract] = &[
         missing: None,
     },
     Contract {
+        id: "RB05.fixed_maker_short_reserves_and_sends_once",
+        witnesses: &[SHORT_FIXED_MAKER_SEND],
+        missing: None,
+    },
+    Contract {
+        id: "RB05.short_without_price_upper_is_durably_unsent",
+        witnesses: &[SHORT_NO_PRICE_UPPER],
+        missing: None,
+    },
+    Contract {
         id: "RB05.same_identity_recovery_after_possible_venue_send",
         witnesses: &[VENUE_CRASH],
         missing: None,
@@ -624,7 +698,12 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB06.reduced_stop_needs_independent_readback",
-        witnesses: &[REDUCE_STOP],
+        witnesses: &[
+            REDUCE_STOP,
+            SHORT_REDUCE_STOP,
+            DATED_LONG_REDUCE_STOP,
+            DATED_SHORT_REDUCE_STOP,
+        ],
         missing: None,
     },
     Contract {
@@ -645,6 +724,11 @@ pub const CONTRACTS: &[Contract] = &[
             TERMINAL_CONFIG_FRONTIER,
             STOP_POSITION_RECOVERY,
         ],
+        missing: None,
+    },
+    Contract {
+        id: "RB06.swap_funding_attribution_event_time_scope_and_reopen",
+        witnesses: &[SWAP_FUNDING_PROJECTION],
         missing: None,
     },
     Contract {
@@ -778,12 +862,19 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_execute_status_close_release_reopen",
-        witnesses: &[LIFECYCLE, DATED_SPEC_PUBLIC],
+        witnesses: &[
+            LIFECYCLE,
+            SHORT_LIFECYCLE,
+            DATED_SPEC_PUBLIC,
+            DATED_SHORT_LIFECYCLE,
+            ETH_SHORT_LIFECYCLE,
+            LTC_SHORT_LIFECYCLE,
+        ],
         missing: None,
     },
     Contract {
         id: "RB12.public_add_preserves_owned_original_and_increment",
-        witnesses: &[ADD_OWNED],
+        witnesses: &[ADD_OWNED, SHORT_ADD_OWNED, DATED_LONG_ADD, DATED_SHORT_ADD],
         missing: None,
     },
     Contract {

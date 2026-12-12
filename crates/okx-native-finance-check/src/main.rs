@@ -33,19 +33,35 @@ const PACKAGES: [&str; 4] = [
 // Real-clock fixtures can expire under unrelated concurrent OS/SQL work;
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
-const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
+// The full 36-witness clock group reached 171.693s with two workers
+// (Ready 48895624608); all witnesses passed, but the unchanged 180s
+// aggregate budget failed at 204.619s. Try three independent fixtures,
+// still below the ordinary four-way schedule. All real source deadlines,
+// exact witness membership, internal concurrency and resource limits stay.
+const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 42] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback",
+    "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_long_reduce_resizes_stop_once_after_signed_readback",
+    "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_short_reduce_resizes_stop_once_after_signed_readback",
     "accounts::native_trade_contracts::native_changed_source::risk_book_contract_native_changed_post_held_fee_releases_unsent_and_replans",
     "accounts::native_trade_contracts::native_diagnostics::risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_network_or_resend",
     "accounts::native_trade_contracts::native_fee_correction::risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutable_revisions",
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation",
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
     "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_stop_after_fill_blocks_open_but_closes_and_releases",
+    // The new Short witnesses share the original real-clock admission and
+    // capture boundaries. Keep them in the same bounded concurrency group.
+    "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_fixed_maker_short_reserves_and_sends_once",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_foreign_rejection_remains_unknown",
     "accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal",
@@ -71,6 +87,9 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
     // actual exchange timestamps and bounded 3s/8s SQL/task deadlines.
     "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only",
     "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
+    "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_dated_maker_short_full_lifecycle",
+    "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle",
+    "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_ltc_maker_short_full_lifecycle",
     // CI 48776590839: these fixtures also depend on real source ages,
     // SQL admission deadlines and (for crash recovery) a real child process.
     // Preserve all internal concurrency, deadlines and mandatory assertions.
@@ -81,6 +100,11 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 28] = [
     "accounts::native_trade_contracts::native_multiaccount::risk_book_contract_native_two_accounts_share_budget_and_isolate_public_capital_receipts",
     "accounts::native_trade_contracts::native_multiaccount_reserve::risk_book_contract_native_two_accounts_concurrent_owner_reserves_share_entry_cap",
     "accounts::native_trade_contracts::native_observation::native_order_observation_requires_exact_plan_and_replays_terminal_once",
+    // Ready run 48883561728: the four-way group expired before the
+    // assertions under test, at actual SQLite close and six-source opening.
+    // Keep the original real deadlines and exact witness membership.
+    "cloudflare_transport::session_tests::native_session_rejects_foreign_session_and_generation",
+    "trade_service::submission::native_contract_tests::deadline_expires_after_commit_before_gateway_send_preserves_durable_no_send",
 ];
 struct LibtestGroup {
     label: &'static str,
@@ -567,7 +591,7 @@ mod timing_tests {
     #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
-        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 2);
+        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 3);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())
@@ -639,8 +663,8 @@ mod timing_tests {
         let opening = "accounts::native_trade_contracts::risk_book_contract_native_maintenance_installs_original_opening_before_market_admission";
         assert!(!actual[0].names.contains(opening));
         assert!(actual[1].names.contains(opening));
-        assert_eq!(actual[0].names.len(), 39);
-        assert_eq!(actual[1].names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
+        // The reviewed manifest owns the exact roster. Its partition is
+        // checked by set equality above, not a second fixed parallel count.
         // No other package may silently acquire a relaxed schedule.
         for package in [
             "okx-trade-execution",

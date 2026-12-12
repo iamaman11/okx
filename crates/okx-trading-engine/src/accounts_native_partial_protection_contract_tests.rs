@@ -188,6 +188,7 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
     // A real failed stop creates a durable incident. The emergency readback
     // discovers a late fill before finance has ingested its additional 0.06.
     // Venue 0.1 versus SQL 0.04 cannot authorize a guessed safety Close.
+    // The entire 0.1 order has filled, so OKX reports filled, not canceled.
     let late_at = jiff::Timestamp::now().as_millisecond();
     order_cumulative(
         &fixture.feed,
@@ -199,7 +200,7 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
     );
     live_stop(&fixture.feed, &stop_client, "0.04", "canceled");
     snapshot(&fixture.feed, "99.9998", "0.04");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     let failed = status(&fixture, &entry).await;
     assert_failure_fence(&failed);
     assert_eq!(
@@ -240,9 +241,9 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
         .unwrap();
     assert_eq!(later.state, "live");
     assert_eq!(later.size, "0.04");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     snapshot(&fixture.feed, "99.9995", "0.1");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     let replay = status(&fixture, &entry).await;
     assert_failure_fence(&replay);
     assert_eq!(
@@ -322,24 +323,89 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
 #[tokio::test]
 async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readback_and_sends_once()
 {
+    partial_reduce(LifecycleSide::Long, false).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback() {
+    partial_reduce(LifecycleSide::Short, false).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_dated_long_reduce_resizes_stop_once_after_signed_readback() {
+    partial_reduce(LifecycleSide::Long, true).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_dated_short_reduce_resizes_stop_once_after_signed_readback() {
+    partial_reduce(LifecycleSide::Short, true).await;
+}
+
+async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     let mut fixture = fixture().await;
-    let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
-    let entry = create_entry(&fixture).await;
+    let (market_stop, market_task, socket, public, instrument, reference) = if dated {
+        let (stop, task, socket, public, reference, instrument) =
+            super::native_second_instrument::opened_dated_operation_market(
+                &mut fixture,
+                direction,
+                1,
+                "0.01",
+                "0.01",
+            )
+            .await;
+        (stop, task, socket, public, instrument, Some(reference))
+    } else {
+        let (stop, task, socket, public) = opened_market(&mut fixture).await;
+        (stop, task, socket, public, INSTRUMENT, None)
+    };
+    let entry = if dated {
+        capture(&fixture).await;
+        fixture
+            .market_boundary
+            .market_updates_expected
+            .store(3, Ordering::SeqCst);
+        fixture
+            .market_boundary
+            .publish_market_observation(Instant::now() + Duration::from_secs(3))
+            .await;
+        super::native_add::create_entry(&fixture, instrument, direction).await
+    } else {
+        create_entry_for_side(&fixture, direction).await
+    };
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;
     let original = intent(&fixture, &entry).await;
+    if dated {
+        super::native_add::recover_dated_ack(&fixture, &original, OPEN_ORDER, direction).await;
+    }
     let stop_client = format!("s{}", &original.client_order_id[..31]);
     let opened_at = jiff::Timestamp::now().as_millisecond();
-    snapshot(&fixture.feed, "99.9995", "0.1");
-    history(
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
+    history_for_side(
         &fixture.feed,
-        Some((OPEN_ORDER, "resize-entry", "buy", opened_at)),
+        instrument,
+        Some((OPEN_ORDER, "resize-entry", direction.entry(), opened_at)),
+        direction,
     );
     capture(&fixture).await;
-    order(&fixture.feed, OPEN_ORDER, "buy", opened_at);
-    live_stop(&fixture.feed, &stop_client, "0.1", "live");
-    status_finance(&fixture.feed, "99.9995", "0.1");
+    order_for_side(
+        &fixture.feed,
+        instrument,
+        OPEN_ORDER,
+        direction.entry(),
+        opened_at,
+        direction,
+    );
+    live_stop_for_contract(
+        &fixture.feed,
+        instrument,
+        &stop_client,
+        "0.1",
+        "live",
+        direction,
+    );
+    status_finance_for_contract(&fixture.feed, instrument, "99.9995", "0.1", direction);
     let opened = status(&fixture, &entry).await;
     assert_eq!(opened["data"]["protection"]["quantity"], "0.1", "{opened}");
     let before = fixture
@@ -348,26 +414,26 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         .await
         .unwrap();
 
-    close_market_after_recorded_updates(&socket, &public, 3).await;
+    close_market_for_instrument(&socket, &public, 3, instrument).await;
     // The verified clock is sampled when the reduce request reaches the
     // exchange boundary, after planning and SQL source observations.
     fixture.feed.expect_current_public_clock();
-    snapshot(&fixture.feed, "99.9995", "0.1"); // reduction plan
-    snapshot(&fixture.feed, "99.9995", "0.1"); // final signed position
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // reduction plan
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // final signed position
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
-        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"sell","posSide":"long",
-            "ordType":"ioc","sz":"0.04","px":"999"}),
+        expected_body: json!({"instId":instrument,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),"posSide":direction.position(),
+            "ordType":"ioc","sz":"0.04","px":direction.exit_price()}),
         raw_response: envelope(json!([{"ordId":CLOSE_ORDER,
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     fixture.feed.arm_lost_next_create_ack();
     let reduce: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_partial_reduce_resize",
-        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
-        "side":"long","sizing":{"contracts":"0.04"},
+        "operation":"reduce","strategy_instance":"manual","instrument":instrument,
+        "side":direction.position(),"sizing":{"contracts":"0.04"},
         "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
         "expires_in_ms":10000}))
     .unwrap();
@@ -382,24 +448,68 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
     );
     let reduction = sent["intent_id"].as_str().unwrap();
     let reducing = intent(&fixture, reduction).await;
+    // The reduction has an uncertain original create ACK. A Replace must
+    // refuse this non-entry target before canceling or submitting anything.
+    assert!(!reducing.risk_increase);
+    let replace_reduction: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_replace_reduce_refused",
+        "operation":"replace","strategy_instance":"manual","instrument":instrument,
+        "side":direction.position(),"sizing":{"contracts":"0.04"},
+        "order":{"type":direction.entry_type(),"limit_price":"1000","reference":reduction,
+            "max_slippage_bps":10},
+        "protection":{"stop_price":direction.stop()},"expires_in_ms":10000
+    }))
+    .unwrap();
+    assert!(replace_reduction.valid());
+    assert_eq!(
+        fixture
+            .trade
+            .trade(&fixture.config.alias, &replace_reduction, None)
+            .await,
+        Err("REPLACE_REQUIRES_ENTRY_INTENT".into())
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    let unchanged = intent(&fixture, reduction).await;
+    assert_eq!(unchanged.state, reducing.state);
+    assert_eq!(unchanged.revision, reducing.revision);
     let reduced_at = jiff::Timestamp::now().as_millisecond();
-    snapshot(&fixture.feed, "99.9993", "0.06");
-    history_amount(
+    if dated {
+        // Dated history requires the independently verified order identity.
+        reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
+        let (observed, _) = fixture
+            .trade
+            .observe_intent_order(&fixture._account, reducing.clone())
+            .await
+            .unwrap();
+        assert_eq!(observed.exchange_order_id.as_deref(), Some(CLOSE_ORDER));
+        assert_eq!(observed.state, okx_trade_execution::IntentState::Filled);
+    }
+    snapshot_for_side(&fixture.feed, instrument, "99.9993", "0.06", direction);
+    history_amount_for_contract(
         &fixture.feed,
-        Some((CLOSE_ORDER, "resize-reduce", "sell", reduced_at)),
+        instrument,
+        Some((CLOSE_ORDER, "resize-reduce", direction.exit(), reduced_at)),
         "0.04",
         "-0.0002",
+        direction,
     );
     capture(&fixture).await;
-    reduce_order(&fixture.feed, reduced_at);
-    status_finance(&fixture.feed, "99.9993", "0.06");
-    live_stop(&fixture.feed, &stop_client, "0.1", "live");
+    reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
+    status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
+    live_stop_for_contract(
+        &fixture.feed,
+        instrument,
+        &stop_client,
+        "0.1",
+        "live",
+        direction,
+    );
     // Stop resize has its own fresh signed time witness after fill capture.
     fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/amend-algos".into(),
-        expected_body: json!({"instId":INSTRUMENT,"algoId":STOP,
+        expected_body: json!({"instId":instrument,"algoId":STOP,
             "reqId":reducing.client_order_id,"newSz":"0.06","cxlOnFail":false}),
         raw_response: envelope(json!([{"algoId":STOP,
             "reqId":reducing.client_order_id,"sCode":"0"}])),
@@ -429,9 +539,16 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         ("0.06", "verified"),
         ("0.06", "verified"),
     ] {
-        reduce_order(&fixture.feed, reduced_at);
-        status_finance(&fixture.feed, "99.9993", "0.06");
-        live_stop(&fixture.feed, &stop_client, size, "live");
+        reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
+        status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
+        live_stop_for_contract(
+            &fixture.feed,
+            instrument,
+            &stop_client,
+            size,
+            "live",
+            direction,
+        );
         let readback = status(&fixture, reduction).await;
         assert_eq!(
             readback["data"]["protection_adjustment"]["state"], expected,
@@ -456,17 +573,24 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         "fixture-executor-a",
         "/api/v5/trade/order",
         vec![
-            ("instId", INSTRUMENT),
+            ("instId", instrument),
             ("clOrdId", &original.client_order_id),
         ],
-        json!([{"instId":INSTRUMENT,"ordId":OPEN_ORDER,
-            "clOrdId":original.client_order_id,"side":"buy","posSide":"long",
-            "tdMode":"cross","ordType":"limit","px":"1000","sz":"0.1",
+        json!([{"instId":instrument,"ordId":OPEN_ORDER,
+            "clOrdId":original.client_order_id,"side":direction.entry(),"posSide":direction.position(),
+            "tdMode":"cross","ordType":direction.entry_type(),"px":"1000","sz":"0.1",
             "accFillSz":"0.1","avgPx":"1000","state":"filled",
             "cTime":opened_at.to_string(),"uTime":opened_at.to_string()}]),
     );
-    live_stop(&fixture.feed, &stop_client, "0.06", "live");
-    status_finance(&fixture.feed, "99.9993", "0.06");
+    live_stop_for_contract(
+        &fixture.feed,
+        instrument,
+        &stop_client,
+        "0.06",
+        "live",
+        direction,
+    );
+    status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
     let remaining = status(&fixture, &entry).await;
     assert_eq!(
         remaining["data"]["protection"]["quantity"], "0.06",
@@ -480,7 +604,7 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         remaining["data"]["central_release"]["reason_code"], "INTENT_EXPOSURE_REMAINS",
         "{remaining}"
     );
-    assert_reserved_lot(&fixture, &entry, Decimal::new(6, 2)).await;
+    assert_reserved_contract_lot(&fixture, instrument, &entry, Decimal::new(6, 2)).await;
     assert_eq!(
         fixture
             .owner
@@ -506,6 +630,9 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         );
     }
     assert_transcript_consumed(&fixture);
+    if let Some(reference) = reference {
+        reference.assert_consumed(2);
+    }
     market_stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(3), market_task)
         .await
@@ -517,6 +644,10 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
+    create_entry_for_side(fixture, LifecycleSide::Long).await
+}
+
+async fn create_entry_for_side(fixture: &NativeFixture, direction: LifecycleSide) -> String {
     // The fixture already obtained a verified private connection generation
     // and an installed opening. This named capture owns the original finite
     // source feed while refreshing readiness, rather than contending with a
@@ -544,18 +675,32 @@ async fn create_entry(fixture: &NativeFixture) -> String {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
         expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-            "ordType":"limit","sz":"0.1","px":"1000",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.entry(),"posSide":direction.position(),
+            "ordType":direction.entry_type(),"sz":"0.1","px":"1000",
             "attachAlgoOrds":[{"attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
-                "tpTriggerPxType":"mark","slTriggerPx":"900",
+                "tpTriggerPxType":"mark","slTriggerPx":direction.stop(),
                 "slTriggerPxType":"mark","slOrdPx":"-1"}]}),
         raw_response: envelope(json!([{"ordId":OPEN_ORDER,
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     fixture.feed.arm_lost_next_create_ack();
     let mut request = execute();
-    if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
+    if let TradeRequest::Execute {
+        expires_in_ms,
+        side,
+        order,
+        protection,
+        ..
+    } = &mut request
+    {
         *expires_in_ms = 10_000;
+        if direction == LifecycleSide::Short {
+            *side = okx_ipc_contracts::trading::PositionSide::Short;
+            order.order_type = direction.entry_type().into();
+            *protection = Some(okx_ipc_contracts::trading::Protection::Price {
+                stop_price: direction.stop().into(),
+            });
+        }
     }
     let sent = fixture
         .trade
@@ -605,36 +750,81 @@ async fn status(fixture: &NativeFixture, entry: &str) -> Value {
 }
 
 fn live_stop(feed: &RecordedAccountHttp, client: &str, quantity: &str, state: &str) {
+    live_stop_for_side(feed, client, quantity, state, LifecycleSide::Long);
+}
+
+fn live_stop_for_side(
+    feed: &RecordedAccountHttp,
+    client: &str,
+    quantity: &str,
+    state: &str,
+    direction: LifecycleSide,
+) {
+    live_stop_for_contract(feed, INSTRUMENT, client, quantity, state, direction);
+}
+
+fn live_stop_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    client: &str,
+    quantity: &str,
+    state: &str,
+    direction: LifecycleSide,
+) {
     get(
         feed,
         "fixture-executor-a",
         "/api/v5/trade/order-algo",
         vec![("algoClOrdId", client)],
         json!([{
-            "instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":client,"state":state,
-            "sz":quantity,"side":"sell","posSide":"long","tdMode":"cross",
-            "ordType":"conditional","slTriggerPx":"900",
+            "instId":instrument,"algoId":STOP,"algoClOrdId":client,"state":state,
+            "sz":quantity,"side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+            "ordType":"conditional","slTriggerPx":direction.stop(),
             "slTriggerPxType":"mark","slOrdPx":"-1"}]),
     );
 }
 
-fn reduce_order(feed: &RecordedAccountHttp, at: i64) {
+fn reduce_order_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    at: i64,
+    direction: LifecycleSide,
+) {
     get(
         feed,
         "fixture-executor-a",
         "/api/v5/trade/order",
-        vec![("instId", INSTRUMENT)],
-        json!([{"instId":INSTRUMENT,"ordId":CLOSE_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__",
-            "side":"sell","posSide":"long","tdMode":"cross","ordType":"ioc",
-            "px":"999","sz":"0.04","accFillSz":"0.04","avgPx":"1000",
+        vec![("instId", instrument)],
+        json!([{"instId":instrument,"ordId":CLOSE_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__",
+            "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross","ordType":"ioc",
+            "px":direction.exit_price(),"sz":"0.04","accFillSz":"0.04","avgPx":"1000",
             "state":"filled","cTime":at.to_string(),"uTime":at.to_string()}]),
     );
 }
 
 fn status_finance(feed: &RecordedAccountHttp, equity: &str, quantity: &str) {
-    snapshot(feed, equity, quantity); // authenticated exposure assessment
-    snapshot(feed, equity, quantity); // original monetary capture turn
-    history(feed, None);
+    status_finance_for_side(feed, equity, quantity, LifecycleSide::Long);
+}
+
+fn status_finance_for_side(
+    feed: &RecordedAccountHttp,
+    equity: &str,
+    quantity: &str,
+    direction: LifecycleSide,
+) {
+    status_finance_for_contract(feed, INSTRUMENT, equity, quantity, direction);
+}
+
+fn status_finance_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    equity: &str,
+    quantity: &str,
+    direction: LifecycleSide,
+) {
+    snapshot_for_side(feed, instrument, equity, quantity, direction); // authenticated exposure
+    snapshot_for_side(feed, instrument, equity, quantity, direction); // monetary capture
+    history_for_side(feed, instrument, None, direction);
 }
 
 fn assert_failure_fence(result: &Value) {
@@ -660,12 +850,21 @@ fn assert_failure_fence(result: &Value) {
 }
 
 async fn assert_reserved_lot(fixture: &NativeFixture, entry: &str, quantity: Decimal) {
+    assert_reserved_contract_lot(fixture, INSTRUMENT, entry, quantity).await;
+}
+
+async fn assert_reserved_contract_lot(
+    fixture: &NativeFixture,
+    instrument: &str,
+    entry: &str,
+    quantity: Decimal,
+) {
     let account = fixture.config.account_key.wire();
     let lots = fixture
         .owner
         .active_lots(
             account.clone(),
-            INSTRUMENT.into(),
+            instrument.into(),
             Instant::now() + Duration::from_secs(3),
         )
         .await

@@ -3,7 +3,7 @@ use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease, Fi
 use crate::{
     AccountStore, FinanceInstallationReceipt, NewFinanceInstallation, StoreError, StoreResult,
 };
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, DEFAULT_NAME, FileControl, OpenFlags};
 use std::io::Read;
 use std::{
     fs::{self, File, OpenOptions},
@@ -212,6 +212,25 @@ pub(super) fn open(
             }
             verify_existing(&db, installation, &mode, false)?;
         }
+    }
+    if !matches!(mode, Startup::StoppedImport { .. }) {
+        // Native SQLite keeps its own WAL and shared-memory files. The
+        // final checkpoint and FULL commit durability are unchanged.
+        // On Windows a reader that allows reads/writes but not deletion
+        // can otherwise make each final sidecar unlink retry for 1.375s
+        // (SQLite 3.54.1 VFS). The directory already permits these files.
+        // Never apply this to an unverified/foreign file or offline import.
+        let mut persist = 1;
+        db.file_control(DEFAULT_NAME, FileControl::PersistWal(&mut persist))?;
+        let mut observed = -1;
+        db.file_control(DEFAULT_NAME, FileControl::PersistWal(&mut observed))?;
+        if observed != 1 {
+            return Err(StoreError::Invalid("FINANCE_PERSISTENT_WAL_UNVERIFIED"));
+        }
+        // Keep SQLite's normal WAL allocation reuse during active writes.
+        // A zero limit here truncates on the first commit after a WAL reset,
+        // forcing later growth. Only the shutdown owner requests truncation.
+        db.pragma_update(None, "journal_size_limit", -1_i64)?;
     }
     Ok((db, writer, mode_lease))
 }

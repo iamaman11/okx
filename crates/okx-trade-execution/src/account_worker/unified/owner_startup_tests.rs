@@ -27,12 +27,11 @@ fn request() -> NewFinanceInstallation {
 async fn close(owner: UnifiedFinanceHandle) {
     let mut signal = owner.termination_signal();
     drop(owner);
-    if !*signal.borrow() {
-        tokio::time::timeout(Duration::from_secs(2), signal.changed())
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(2), signal.wait_for(|done| *done))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(*signal.borrow());
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(2)
@@ -45,6 +44,13 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
     let owner = UnifiedFinanceHandle::initialize_new(root.clone(), r.clone())
         .await
         .unwrap();
+    let active_limit = owner
+        .submit(|db| {
+            Ok(db.pragma_query_value(None, "journal_size_limit", |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active_limit, -1, "active commits must reuse WAL allocation");
     let initial = owner.installation_receipt(deadline()).await.unwrap();
     assert_eq!(initial.installation_id, r.installation_id);
     assert_eq!(initial.schema_version, 8);
@@ -58,7 +64,32 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
         second,
         Err(StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
     ));
+    // Windows permits a reader to deny deletion while allowing all
+    // normal reads and writes. The sole SQLite owner must finish its
+    // native checkpoint and release the leases without requiring unlink.
+    // These are actual OS file handles, not a simulated close or delay.
+    #[cfg(windows)]
+    let readers = {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        ["finance.sqlite-wal", "finance.sqlite-shm"].map(|name| {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .open(root.join("finance").join(name))
+                .unwrap()
+        })
+    };
     close(owner).await;
+    assert_eq!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0,
+        "clean close must checkpoint and truncate the original persistent WAL"
+    );
+    assert!(root.join("finance/finance.sqlite-shm").is_file());
+    #[cfg(windows)]
+    drop(readers);
     let replay = UnifiedFinanceHandle::initialize_new(root.clone(), r.clone())
         .await
         .unwrap();

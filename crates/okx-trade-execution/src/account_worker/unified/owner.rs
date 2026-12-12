@@ -89,6 +89,10 @@ impl UnifiedFinanceHandle {
         std::thread::Builder::new()
             .name("okx-finance-sql".into())
             .spawn(move || {
+                let native = !matches!(
+                    &startup_mode,
+                    super::owner_startup::Startup::StoppedImport { .. }
+                );
                 let startup =
                     super::owner_startup::open(&runtime_root, &startup_installation, startup_mode);
                 let (mut db, lease, mode_lease) = match startup {
@@ -105,7 +109,29 @@ impl UnifiedFinanceHandle {
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
                 phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
-                drop(db);
+                let close_started = Instant::now();
+                // Only shutdown needs to shrink a successfully checkpointed
+                // persistent WAL. Keep the existing FULL durability and
+                // SQLite's own last-close checkpoint; never force-delete.
+                if native && let Err(error) = db.pragma_update(None, "journal_size_limit", 0_i64) {
+                    eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=journal_size_limit error={error}");
+                    return;
+                }
+                let configured = close_started.elapsed();
+                if let Err((connection, error)) = db.close() {
+                    eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close error={error}");
+                    drop(connection);
+                    return;
+                }
+                let elapsed = close_started.elapsed();
+                if elapsed >= Duration::from_millis(250) {
+                    eprintln!(
+                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={}",
+                        configured.as_millis(),
+                        elapsed.saturating_sub(configured).as_millis(),
+                        elapsed.as_millis()
+                    );
+                }
                 phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
                 drop(lease);
                 phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);

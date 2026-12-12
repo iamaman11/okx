@@ -11,25 +11,71 @@ const ADD_STOP: &str = "900000003";
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment() {
-    public_add(false).await;
+    public_add(false, LifecycleSide::Long, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_rejects_fresh_unowned_venue_increment() {
-    public_add(true).await;
+    public_add(true, LifecycleSide::Long, false).await;
 }
 
-async fn public_add(external_increment: bool) {
+#[tokio::test]
+async fn risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops() {
+    public_add(false, LifecycleSide::Short, false).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops() {
+    public_add(false, LifecycleSide::Long, true).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops() {
+    public_add(false, LifecycleSide::Short, true).await;
+}
+
+async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool) {
     let mut fixture = fixture().await;
-    let reference_http = Arc::new(AddReferenceHttp::new());
-    let reference_client = okx_api::OkxPublicClient::with_http_transport(
-        OkxEnvironment::new(okx_api::Region::Global, false),
-        RateBudget::new(),
-        reference_http.clone(),
-    )
-    .unwrap();
-    let (market_stop, market_task, socket, public) =
-        opened_market_with_public_client(&mut fixture, Some(reference_client)).await;
+    let (market_stop, market_task, socket, public, instrument, swap_reference, dated_reference) =
+        if dated {
+            let (stop, task, socket, public, reference, instrument) =
+                super::native_second_instrument::opened_dated_operation_market(
+                    &mut fixture,
+                    direction,
+                    2,
+                    "0.05",
+                    "0.10",
+                )
+                .await;
+            (
+                stop,
+                task,
+                socket,
+                public,
+                instrument,
+                None,
+                Some(reference),
+            )
+        } else {
+            let reference = Arc::new(AddReferenceHttp::new());
+            let client = okx_api::OkxPublicClient::with_http_transport(
+                OkxEnvironment::new(okx_api::Region::Global, false),
+                RateBudget::new(),
+                reference.clone(),
+            )
+            .unwrap();
+            let (stop, task, socket, public) =
+                opened_market_with_public_client(&mut fixture, Some(client)).await;
+            (
+                stop,
+                task,
+                socket,
+                public,
+                INSTRUMENT,
+                Some(reference),
+                None,
+            )
+        };
     // The opening/reference setup may outlast the five-second NAV bound.
     // Re-capture the finite original flat account before the first Execute.
     capture(&fixture).await;
@@ -44,7 +90,7 @@ async fn public_add(external_increment: bool) {
         .market_boundary
         .publish_market_observation(Instant::now() + Duration::from_secs(3))
         .await;
-    let entry = create_entry(&fixture).await;
+    let entry = create_entry(&fixture, instrument, direction).await;
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     let account = fixture._account.clone();
     // Admission used the ordinary capture task. From the first external fill
@@ -52,16 +98,27 @@ async fn public_add(external_increment: bool) {
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;
     let original = lookup(&fixture, &entry).await;
+    if dated {
+        recover_dated_ack(&fixture, &original, OPEN_ORDER, direction).await;
+    }
     let original_stop_client = format!("s{}", &original.client_order_id[..31]);
     let opened_at = jiff::Timestamp::now().as_millisecond();
-    snapshot(&fixture.feed, "99.9995", "0.1");
-    history(
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
+    history_for_side(
         &fixture.feed,
-        Some((OPEN_ORDER, "public-add-original", "buy", opened_at)),
+        instrument,
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
+        direction,
     );
     capture(&fixture).await;
     entry_status(
         &fixture,
+        instrument,
         &entry,
         OPEN_ORDER,
         STOP,
@@ -70,12 +127,13 @@ async fn public_add(external_increment: bool) {
         "99.9995",
         "0.1",
         None,
+        direction,
     )
     .await;
     let settlement_completed_at = jiff::Timestamp::now().as_millisecond();
-    let old_lots = lots(&fixture).await;
+    let old_lots = lots(&fixture, instrument).await;
     assert_eq!(old_lots.len(), 1);
-    assert_owned_lot(&old_lots[0], &entry);
+    assert_owned_lot(&old_lots[0], instrument, &entry, direction);
     let before = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())
@@ -105,7 +163,7 @@ async fn public_add(external_increment: bool) {
     // money AFTER both cutoffs so this wait cannot age the new NAV evidence.
     let reference_at = jiff::Timestamp::from_str(
         &public
-            .instrument_rules(INSTRUMENT)
+            .instrument_rules(instrument)
             .await
             .unwrap()
             .source_received_at,
@@ -123,10 +181,17 @@ async fn public_add(external_increment: bool) {
         .await;
     }
     assert!(jiff::Timestamp::now().as_millisecond() >= reference_expires_at);
-    snapshot(&fixture.feed, "99.9995", "0.1");
-    history(
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
+    history_for_side(
         &fixture.feed,
-        Some((OPEN_ORDER, "public-add-original", "buy", opened_at)),
+        instrument,
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
+        direction,
     );
     capture(&fixture).await;
     let campaign_started_at = i64::try_from(before.campaign_started_at_ms.unwrap()).unwrap();
@@ -141,7 +206,7 @@ async fn public_add(external_increment: bool) {
         "closed-window replay/readiness cannot debit the original entry twice"
     );
     assert_eq!(
-        serde_json::to_value(lots(&fixture).await).unwrap(),
+        serde_json::to_value(lots(&fixture, instrument).await).unwrap(),
         serde_json::to_value(&old_lots).unwrap(),
         "replaying the same immutable fill cannot duplicate or rewrite its lot"
     );
@@ -153,10 +218,17 @@ async fn public_add(external_increment: bool) {
     // capture of the same settled position, not the aging earlier NAV.
     // The timer capture remains excluded by its existing lease. Reuse the
     // actual immutable fill and bill; do not fabricate a new settlement.
-    snapshot(&fixture.feed, "99.9995", "0.1");
-    history(
+    snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
+    history_for_side(
         &fixture.feed,
-        Some((OPEN_ORDER, "public-add-original", "buy", opened_at)),
+        instrument,
+        Some((
+            OPEN_ORDER,
+            "public-add-original",
+            direction.entry(),
+            opened_at,
+        )),
+        direction,
     );
     capture(&fixture).await;
     refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
@@ -174,7 +246,7 @@ async fn public_add(external_increment: bool) {
         .publish_market_observation(Instant::now() + Duration::from_secs(2))
         .await;
 
-    let request = add_request();
+    let request = add_request(instrument, direction);
     assert!(request.valid());
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     // Negative Add stops before the mutation clock read. Positive Add
@@ -194,22 +266,50 @@ async fn public_add(external_increment: bool) {
         .iter()
         .filter(|request| request.as_str() == "public:/api/v5/public/time")
         .count();
-    record_fee(&fixture.feed, &now); // plan
-    record_leverage(&fixture.feed); // plan
-    record_leverage(&fixture.feed); // immutable quote
-    record_fee(&fixture.feed, &now); // immutable quote
+    record_contract_fee(&fixture.feed, instrument, &now); // plan
+    record_contract_leverage(&fixture.feed, instrument); // plan
+    record_contract_leverage(&fixture.feed, instrument); // immutable quote
+    record_contract_fee(&fixture.feed, instrument, &now); // immutable quote
     let observed_position = if external_increment { "0.15" } else { "0.1" };
-    snapshot(&fixture.feed, "99.9995", observed_position); // plan
-    snapshot(&fixture.feed, "99.9995", observed_position); // entry quote
-    inventory(&fixture.feed, &[(STOP, &original_stop_client)]); // pre-reserve census
-    snapshot(&fixture.feed, "99.9995", observed_position); // pre-reserve census
+    snapshot_for_side(
+        &fixture.feed,
+        instrument,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // plan
+    snapshot_for_side(
+        &fixture.feed,
+        instrument,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // entry quote
+    inventory_for_side(
+        &fixture.feed,
+        instrument,
+        &[(STOP, &original_stop_client)],
+        direction,
+    ); // pre-reserve census
+    snapshot_for_side(
+        &fixture.feed,
+        instrument,
+        "99.9995",
+        observed_position,
+        direction,
+    ); // pre-reserve census
     if !external_increment {
-        snapshot(&fixture.feed, "99.9995", "0.1"); // reserve conversion
-        snapshot(&fixture.feed, "99.9995", "0.1"); // post-HELD selected read
-        record_fee(&fixture.feed, &now); // post-HELD reassessment
-        record_leverage(&fixture.feed); // post-HELD reassessment
-        inventory(&fixture.feed, &[(STOP, &original_stop_client)]); // BEGIN_POST census
-        create_post(&fixture.feed, ADD_ORDER);
+        snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // reserve conversion
+        snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // post-HELD selected read
+        record_contract_fee(&fixture.feed, instrument, &now); // post-HELD reassessment
+        record_contract_leverage(&fixture.feed, instrument); // post-HELD reassessment
+        inventory_for_side(
+            &fixture.feed,
+            instrument,
+            &[(STOP, &original_stop_client)],
+            direction,
+        ); // BEGIN_POST census
+        create_post(&fixture.feed, instrument, ADD_ORDER, direction);
         fixture.feed.arm_lost_next_create_ack();
     }
     let add = fixture
@@ -255,7 +355,7 @@ async fn public_add(external_increment: bool) {
             "an unmatched signed 0.05 cannot reserve, consume or release money"
         );
         assert_eq!(
-            serde_json::to_value(lots(&fixture).await).unwrap(),
+            serde_json::to_value(lots(&fixture, instrument).await).unwrap(),
             serde_json::to_value(&old_lots).unwrap(),
             "the external position cannot create or rewrite an attributed lot"
         );
@@ -303,15 +403,25 @@ async fn public_add(external_increment: bool) {
         assert_eq!(added.plan.operation, "add");
         assert_eq!(added.plan.strategy_instance, "manual");
         assert_eq!(added.plan.quantity, Decimal::new(1, 1));
+        if dated {
+            recover_dated_ack(&fixture, &added, ADD_ORDER, direction).await;
+        }
         let add_stop_client = format!("s{}", &added.client_order_id[..31]);
         assert_ne!(add_stop_client, original_stop_client);
         let added_at = jiff::Timestamp::now().as_millisecond();
         // Independent cashflow: each 0.1 * 0.01 BTC * 1000 entry costs
         // 1 USDT notional + 0.0005 fee. Total equity loses only the two fees.
-        snapshot(&fixture.feed, "99.999", "0.2");
-        history(
+        snapshot_for_side(&fixture.feed, instrument, "99.999", "0.2", direction);
+        history_for_side(
             &fixture.feed,
-            Some((ADD_ORDER, "public-add-increment", "buy", added_at)),
+            instrument,
+            Some((
+                ADD_ORDER,
+                "public-add-increment",
+                direction.entry(),
+                added_at,
+            )),
+            direction,
         );
         capture(&fixture).await;
         let stops = [
@@ -320,6 +430,7 @@ async fn public_add(external_increment: bool) {
         ];
         let filled_add = entry_status(
             &fixture,
+            instrument,
             &increment,
             ADD_ORDER,
             ADD_STOP,
@@ -328,10 +439,11 @@ async fn public_add(external_increment: bool) {
             "99.999",
             "0.2",
             Some(&stops),
+            direction,
         )
         .await;
         assert_eq!(filled_add["data"]["protection"]["algo_id"], ADD_STOP);
-        let both_lots = lots(&fixture).await;
+        let both_lots = lots(&fixture, instrument).await;
         assert_eq!(both_lots.len(), 2);
         let preserved = both_lots
             .iter()
@@ -345,7 +457,7 @@ async fn public_add(external_increment: bool) {
             .iter()
             .find(|lot| lot.intent_id.as_deref() == Some(&increment))
             .unwrap();
-        assert_owned_lot(new_lot, &increment);
+        assert_owned_lot(new_lot, instrument, &increment, direction);
         assert_ne!(new_lot.lot_id, preserved.lot_id);
         assert_ne!(new_lot.fill_id, preserved.fill_id);
         assert_eq!(
@@ -369,6 +481,7 @@ async fn public_add(external_increment: bool) {
         // position, using the same complete independently signed two-stop census.
         let original_status = entry_status(
             &fixture,
+            instrument,
             &entry,
             OPEN_ORDER,
             STOP,
@@ -377,6 +490,7 @@ async fn public_add(external_increment: bool) {
             "99.999",
             "0.2",
             Some(&stops),
+            direction,
         )
         .await;
         assert_eq!(original_status["data"]["protection"]["algo_id"], STOP);
@@ -395,12 +509,17 @@ async fn public_add(external_increment: bool) {
         );
     }
     assert_consumed(&fixture);
-    assert_eq!(
-        reference_http.delivered.load(Ordering::SeqCst),
-        2,
-        "stale full reference uses exactly one actual SWAP and FUTURES REST read"
-    );
-    assert!(reference_http.pages.lock().unwrap().is_empty());
+    if let Some(reference) = swap_reference {
+        assert_eq!(
+            reference.delivered.load(Ordering::SeqCst),
+            2,
+            "stale full reference uses exactly one actual SWAP and FUTURES REST read"
+        );
+        assert!(reference.pages.lock().unwrap().is_empty());
+    }
+    if let Some(reference) = dated_reference {
+        reference.assert_consumed(4);
+    }
     market_stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(3), market_task)
         .await
@@ -521,22 +640,75 @@ async fn refresh_closed_entry_readiness(
         );
 }
 
-async fn create_entry(fixture: &NativeFixture) -> String {
+// The original FUTURES fill/bill replay requires a verified venue order
+// ID, not merely a matching client ID in the signed history. Model the
+// independent order readback after the lost ACK, before the next fill.
+pub(super) async fn recover_dated_ack(
+    fixture: &NativeFixture,
+    intent: &okx_trade_execution::StoredIntent,
+    order_id: &str,
+    direction: LifecycleSide,
+) {
+    assert_eq!(intent.state, okx_trade_execution::IntentState::Unknown);
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![("instId".into(), intent.instrument_id.clone())],
+        raw_response: envelope(json!([{"instId":intent.instrument_id,
+            "ordId":order_id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.entry(),
+            "posSide":direction.position(),"tdMode":"cross","ordType":direction.entry_type(),
+            "px":"1000","sz":"0.1","accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at}])),
+    });
+    let (observed, _) = fixture
+        .trade
+        .observe_intent_order(&fixture._account, intent.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        observed.state,
+        okx_trade_execution::IntentState::Acknowledged
+    );
+    assert_eq!(observed.exchange_order_id.as_deref(), Some(order_id));
+    assert_consumed(fixture);
+}
+
+pub(super) async fn create_entry(
+    fixture: &NativeFixture,
+    instrument: &str,
+    direction: LifecycleSide,
+) -> String {
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     // Emit venue time at HTTP delivery, not before slow Windows RiskBook work:
     // the production mutation clock still enforces its strict 5s offset budget.
     fixture.feed.expect_current_public_clock();
-    record_fee(&fixture.feed, &now);
-    record_leverage(&fixture.feed);
-    record_leverage(&fixture.feed);
-    record_fee(&fixture.feed, &now);
-    record_fee(&fixture.feed, &now);
-    record_leverage(&fixture.feed);
-    create_post(&fixture.feed, OPEN_ORDER);
+    record_contract_fee(&fixture.feed, instrument, &now);
+    record_contract_leverage(&fixture.feed, instrument);
+    record_contract_leverage(&fixture.feed, instrument);
+    record_contract_fee(&fixture.feed, instrument, &now);
+    record_contract_fee(&fixture.feed, instrument, &now);
+    record_contract_leverage(&fixture.feed, instrument);
+    create_post(&fixture.feed, instrument, OPEN_ORDER, direction);
     fixture.feed.arm_lost_next_create_ack();
     let mut request = execute();
-    if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
+    if let TradeRequest::Execute {
+        expires_in_ms,
+        instrument: requested_instrument,
+        side,
+        order,
+        protection,
+        ..
+    } = &mut request
+    {
         *expires_in_ms = 10_000;
+        *requested_instrument = instrument.into();
+        if direction == LifecycleSide::Short {
+            *side = okx_ipc_contracts::trading::PositionSide::Short;
+            order.order_type = direction.entry_type().into();
+            *protection = Some(okx_ipc_contracts::trading::Protection::Price {
+                stop_price: direction.stop().into(),
+            });
+        }
     }
     let result = fixture
         .trade
@@ -550,32 +722,49 @@ async fn create_entry(fixture: &NativeFixture) -> String {
     result["intent_id"].as_str().unwrap().to_owned()
 }
 
-fn add_request() -> TradeRequest {
+fn add_request(instrument: &str, direction: LifecycleSide) -> TradeRequest {
     serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_public_add_002",
-        "operation":"add","strategy_instance":"manual","instrument":INSTRUMENT,
-        "side":"long","sizing":{"contracts":"0.10"},
-        "order":{"type":"limit","limit_price":"1000","max_entry_usd":"10","max_slippage_bps":0},
-        "protection":{"stop_price":"900"},"expires_in_ms":10000
+        "operation":"add","strategy_instance":"manual","instrument":instrument,
+        "side":direction.position(),"sizing":{"contracts":"0.10"},
+        "order":{"type":direction.entry_type(),"limit_price":"1000","max_entry_usd":"10","max_slippage_bps":0},
+        "protection":{"stop_price":direction.stop()},"expires_in_ms":10000
     }))
     .unwrap()
 }
 
-fn create_post(feed: &RecordedAccountHttp, order_id: &str) {
+fn create_post(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    order_id: &str,
+    direction: LifecycleSide,
+) {
     feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
-        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
-            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
-            "ordType":"limit","sz":"0.1","px":"1000",
+        expected_body: json!({"instId":instrument,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.entry(),"posSide":direction.position(),
+            "ordType":direction.entry_type(),"sz":"0.1","px":"1000",
             "attachAlgoOrds":[{"attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
-                "tpTriggerPxType":"mark","slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]}),
+                "tpTriggerPxType":"mark","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}]}),
         raw_response: envelope(json!([{"ordId":order_id,"clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
 }
 
 // Exactly one complete production scan, not spare copies for arbitrary retries.
 pub(super) fn inventory(feed: &RecordedAccountHttp, stops: &[(&str, &str)]) {
+    inventory_for_side(feed, INSTRUMENT, stops, LifecycleSide::Long);
+}
+
+fn inventory_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    stops: &[(&str, &str)],
+    direction: LifecycleSide,
+) {
+    let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .fill_partition();
     for kind in ["SWAP", "FUTURES"] {
         for order_type in [
             "conditional",
@@ -587,11 +776,11 @@ pub(super) fn inventory(feed: &RecordedAccountHttp, stops: &[(&str, &str)]) {
             "twap",
             "smart_iceberg",
         ] {
-            let data = if kind == "SWAP" && order_type == "conditional" {
+            let data = if kind == product && order_type == "conditional" {
                 Value::Array(stops.iter().map(|(id, client)| json!({
-                    "instType":"SWAP","instId":INSTRUMENT,"algoId":id,"algoClOrdId":client,
-                    "ordType":"conditional","state":"live","side":"sell","posSide":"long","tdMode":"cross",
-                    "sz":"0.1","slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"
+                    "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
+                    "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                    "sz":"0.1","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
                 })).collect())
             } else {
                 json!([])
@@ -614,6 +803,7 @@ pub(super) fn inventory(feed: &RecordedAccountHttp, stops: &[(&str, &str)]) {
 #[allow(clippy::too_many_arguments)] // Two concrete source-backed entry Status phases.
 async fn entry_status(
     fixture: &NativeFixture,
+    instrument: &str,
     intent: &str,
     order_id: &str,
     stop_id: &str,
@@ -622,26 +812,34 @@ async fn entry_status(
     equity: &str,
     position: &str,
     aggregate: Option<&[(&str, &str)]>,
+    direction: LifecycleSide,
 ) -> Value {
-    order(&fixture.feed, order_id, "buy", at);
-    snapshot(&fixture.feed, equity, position); // initial signed exposure
+    order_for_side(
+        &fixture.feed,
+        instrument,
+        order_id,
+        direction.entry(),
+        at,
+        direction,
+    );
+    snapshot_for_side(&fixture.feed, instrument, equity, position, direction); // initial signed exposure
     get(
         &fixture.feed,
         "fixture-executor-a",
         "/api/v5/trade/order-algo",
         vec![("algoClOrdId", stop_client)],
         json!([{
-            "instId":INSTRUMENT,"algoId":stop_id,"algoClOrdId":stop_client,"state":"live","sz":"0.1",
-            "side":"sell","posSide":"long","tdMode":"cross","ordType":"conditional",
-            "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"
+            "instId":instrument,"algoId":stop_id,"algoClOrdId":stop_client,"state":"live","sz":"0.1",
+            "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross","ordType":"conditional",
+            "slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
         }]),
     );
     if let Some(stops) = aggregate {
-        inventory(&fixture.feed, stops);
-        snapshot(&fixture.feed, equity, position); // original full-cohort protection census
+        inventory_for_side(&fixture.feed, instrument, stops, direction);
+        snapshot_for_side(&fixture.feed, instrument, equity, position, direction); // original full-cohort protection census
     }
-    snapshot(&fixture.feed, equity, position); // original financial capture
-    history(&fixture.feed, None);
+    snapshot_for_side(&fixture.feed, instrument, equity, position, direction); // original financial capture
+    history_for_side(&fixture.feed, instrument, None, direction);
     let status = fixture
         .trade
         .trade(
@@ -697,23 +895,28 @@ async fn lookup(fixture: &NativeFixture, intent: &str) -> okx_trade_execution::S
         .unwrap()
 }
 
-async fn lots(fixture: &NativeFixture) -> Vec<okx_trade_execution::StoredLot> {
+async fn lots(fixture: &NativeFixture, instrument: &str) -> Vec<okx_trade_execution::StoredLot> {
     fixture
         .owner
         .active_lots(
             fixture.config.account_key.wire(),
-            INSTRUMENT.into(),
+            instrument.into(),
             Instant::now() + Duration::from_secs(3),
         )
         .await
         .unwrap()
 }
 
-fn assert_owned_lot(lot: &okx_trade_execution::StoredLot, intent: &str) {
+fn assert_owned_lot(
+    lot: &okx_trade_execution::StoredLot,
+    instrument: &str,
+    intent: &str,
+    direction: LifecycleSide,
+) {
     assert_eq!(lot.intent_id.as_deref(), Some(intent));
     assert_eq!(lot.instance_id.as_deref(), Some("manual"));
-    assert_eq!(lot.instrument_id, INSTRUMENT);
-    assert_eq!(lot.side, "long");
+    assert_eq!(lot.instrument_id, instrument);
+    assert_eq!(lot.side, direction.position());
     assert_eq!(lot.remaining_qty, Decimal::new(1, 1));
     assert_eq!(lot.cost, Decimal::from(1000));
     assert!(lot.fill_id.is_some());

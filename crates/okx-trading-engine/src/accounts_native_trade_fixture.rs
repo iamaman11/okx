@@ -270,29 +270,40 @@ pub(crate) fn envelope(data: Value) -> Vec<u8> {
 }
 
 pub(crate) fn record_fee(feed: &RecordedAccountHttp, observed_at: &str) {
+    record_contract_fee(feed, "BTC-USDT-SWAP", observed_at);
+}
+
+pub(super) fn record_contract_fee(feed: &RecordedAccountHttp, instrument: &str, observed_at: &str) {
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument).unwrap();
+    let product = contract.fill_partition();
+    let family = format!("{}-USDT", contract.base_asset());
     feed.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/account/trade-fee".into(),
         required_query: vec![
-            ("instType".into(), "SWAP".into()),
-            ("instFamily".into(), "BTC-USDT".into()),
+            ("instType".into(), product.into()),
+            ("instFamily".into(), family),
         ],
-        raw_response: envelope(json!([{"instType":"SWAP","level":"Lv1","ts":observed_at,
+        raw_response: envelope(json!([{"instType":product,"level":"Lv1","ts":observed_at,
             "feeGroup":[{"groupId":"4","maker":"0.0005","taker":"0.0005"}]}])),
     });
 }
 
 pub(crate) fn record_leverage(feed: &RecordedAccountHttp) {
+    record_contract_leverage(feed, "BTC-USDT-SWAP");
+}
+
+pub(super) fn record_contract_leverage(feed: &RecordedAccountHttp, instrument: &str) {
     feed.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/account/leverage-info".into(),
         required_query: vec![
-            ("instId".into(), "BTC-USDT-SWAP".into()),
+            ("instId".into(), instrument.into()),
             ("mgnMode".into(), "cross".into()),
         ],
         raw_response: envelope(json!([
-            {"instId":"BTC-USDT-SWAP","mgnMode":"cross","posSide":"long","lever":"2"},
-            {"instId":"BTC-USDT-SWAP","mgnMode":"cross","posSide":"short","lever":"2"}])),
+            {"instId":instrument,"mgnMode":"cross","posSide":"long","lever":"2"},
+            {"instId":instrument,"mgnMode":"cross","posSide":"short","lever":"2"}])),
     });
 }
 

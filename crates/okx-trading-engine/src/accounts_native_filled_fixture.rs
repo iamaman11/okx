@@ -6,6 +6,67 @@ pub(crate) const OPEN_ORDER: &str = "native-filled-open-001";
 pub(super) const CLOSE_ORDER: &str = "native-filled-close-001";
 pub(crate) const STOP: &str = "900000002";
 
+/// Direction of the existing recorded derivative lifecycle, not another executor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LifecycleSide {
+    Long,
+    Short,
+}
+
+impl LifecycleSide {
+    pub(super) fn position(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Short => "short",
+        }
+    }
+
+    pub(super) fn entry(self) -> &'static str {
+        match self {
+            Self::Long => "buy",
+            Self::Short => "sell",
+        }
+    }
+
+    pub(super) fn exit(self) -> &'static str {
+        match self {
+            Self::Long => "sell",
+            Self::Short => "buy",
+        }
+    }
+
+    pub(super) fn entry_type(self) -> &'static str {
+        match self {
+            Self::Long => "limit",
+            Self::Short => "post_only",
+        }
+    }
+
+    pub(super) fn stop(self) -> &'static str {
+        match self {
+            Self::Long => "900",
+            Self::Short => "1100",
+        }
+    }
+
+    pub(super) fn exit_price(self) -> &'static str {
+        match self {
+            Self::Long => "999",
+            Self::Short => "1001",
+        }
+    }
+
+    fn subtype(self, side: &str) -> &'static str {
+        match (self, side) {
+            (Self::Long, "buy") => "3",
+            (Self::Short, "sell") => "4",
+            (Self::Long, "sell") => "5",
+            (Self::Short, "buy") => "6",
+            _ => panic!("invalid recorded execution direction"),
+        }
+    }
+}
+
 /// Test-only phase observations for the four serialized financial lifecycle
 /// witnesses. A typed identity fixes both the receipt filename and the exact
 /// libtest witness; no caller-controlled path or account data is written.
@@ -457,6 +518,16 @@ pub(super) fn snapshot_for_instrument(
     equity: &str,
     quantity: &str,
 ) {
+    snapshot_for_side(feed, instrument, equity, quantity, LifecycleSide::Long);
+}
+
+pub(super) fn snapshot_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    equity: &str,
+    quantity: &str,
+    direction: LifecycleSide,
+) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
@@ -474,7 +545,7 @@ pub(super) fn snapshot_for_instrument(
         json!([])
     } else {
         json!([{
-        "instType":product,"instId":instrument,"posSide":"long","pos":quantity,
+        "instType":product,"instId":instrument,"posSide":direction.position(),"pos":quantity,
         "mgnMode":"cross","avgPx":"1000","markPx":"1000","uTime":at}])
     };
     get(
@@ -498,6 +569,15 @@ pub(super) fn history_for_instrument(
     instrument: &str,
     execution: Option<(&str, &str, &str, i64)>,
 ) {
+    history_for_side(feed, instrument, execution, LifecycleSide::Long);
+}
+
+pub(super) fn history_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+    direction: LifecycleSide,
+) {
     history_amount_sources(
         feed,
         execution,
@@ -506,6 +586,7 @@ pub(super) fn history_for_instrument(
         true,
         "__REQUEST_CL_ORD_ID__",
         instrument,
+        direction,
     );
 }
 
@@ -515,6 +596,27 @@ pub(super) fn history_amount(
     size: &str,
     fee: &str,
 ) {
+    history_amount_for_side(feed, execution, size, fee, LifecycleSide::Long);
+}
+
+pub(super) fn history_amount_for_side(
+    feed: &RecordedAccountHttp,
+    execution: Option<(&str, &str, &str, i64)>,
+    size: &str,
+    fee: &str,
+    direction: LifecycleSide,
+) {
+    history_amount_for_contract(feed, INSTRUMENT, execution, size, fee, direction);
+}
+
+pub(super) fn history_amount_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+    size: &str,
+    fee: &str,
+    direction: LifecycleSide,
+) {
     history_amount_sources(
         feed,
         execution,
@@ -522,7 +624,8 @@ pub(super) fn history_amount(
         fee,
         true,
         "__REQUEST_CL_ORD_ID__",
-        INSTRUMENT,
+        instrument,
+        direction,
     );
 }
 
@@ -541,6 +644,7 @@ pub(super) fn history_unbilled_amount(
         false,
         "__REQUEST_CL_ORD_ID__",
         INSTRUMENT,
+        LifecycleSide::Long,
     );
 }
 
@@ -553,9 +657,19 @@ pub(super) fn history_amount_for_client(
     fee: &str,
     client: &str,
 ) {
-    history_amount_sources(feed, Some(execution), size, fee, true, client, INSTRUMENT);
+    history_amount_sources(
+        feed,
+        Some(execution),
+        size,
+        fee,
+        true,
+        client,
+        INSTRUMENT,
+        LifecycleSide::Long,
+    );
 }
 
+#[allow(clippy::too_many_arguments)] // One exact external execution and its independently billed fee.
 fn history_amount_sources(
     feed: &RecordedAccountHttp,
     execution: Option<(&str, &str, &str, i64)>,
@@ -564,17 +678,18 @@ fn history_amount_sources(
     bill_available: bool,
     client: &str,
     instrument: &str,
+    direction: LifecycleSide,
 ) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
     let (fills, mut bills) = match execution {
         Some((order, event, side, at)) => {
-            let subtype = if side == "buy" { "3" } else { "5" };
+            let subtype = direction.subtype(side);
             (
                 json!([{"instType":product,"instId":instrument,
                 "tradeId":format!("{event}-trade"),"ordId":order,"clOrdId":client,
-                "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":"long",
+                "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":direction.position(),
                 "fillPx":"1000","fillSz":size,"fillPnl":"0","fee":fee,"feeCcy":"USDT",
                 "ts":at.to_string(),"fillTime":at.to_string()}]),
                 if bill_available {
@@ -629,7 +744,18 @@ pub(super) fn order_for_instrument(
     side: &str,
     at: i64,
 ) {
-    order_cumulative_for_instrument(feed, instrument, id, side, at, "filled", "0.1");
+    order_for_side(feed, instrument, id, side, at, LifecycleSide::Long);
+}
+
+pub(super) fn order_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    id: &str,
+    side: &str,
+    at: i64,
+    direction: LifecycleSide,
+) {
+    order_cumulative_for_instrument(feed, instrument, id, side, at, "filled", "0.1", direction);
 }
 
 pub(super) fn order_cumulative(
@@ -640,9 +766,19 @@ pub(super) fn order_cumulative(
     state: &str,
     cumulative_size: &str,
 ) {
-    order_cumulative_for_instrument(feed, INSTRUMENT, id, side, at, state, cumulative_size);
+    order_cumulative_for_instrument(
+        feed,
+        INSTRUMENT,
+        id,
+        side,
+        at,
+        state,
+        cumulative_size,
+        LifecycleSide::Long,
+    );
 }
 
+#[allow(clippy::too_many_arguments)] // Exact recorded venue order fields.
 fn order_cumulative_for_instrument(
     feed: &RecordedAccountHttp,
     instrument: &str,
@@ -651,6 +787,7 @@ fn order_cumulative_for_instrument(
     at: i64,
     state: &str,
     cumulative_size: &str,
+    direction: LifecycleSide,
 ) {
     get(
         feed,
@@ -659,8 +796,8 @@ fn order_cumulative_for_instrument(
         vec![("instId", instrument)],
         json!([{
         "instId":instrument,"ordId":id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":side,
-        "posSide":"long","tdMode":"cross","ordType":if side == "buy" {"limit"} else {"ioc"},
-        "px":if side == "buy" {"1000"} else {"999"},"sz":"0.1","accFillSz":cumulative_size,
+        "posSide":direction.position(),"tdMode":"cross","ordType":if side == direction.entry() {direction.entry_type()} else {"ioc"},
+        "px":if side == direction.entry() {"1000"} else {direction.exit_price()},"sz":"0.1","accFillSz":cumulative_size,
         "avgPx":"1000","state":state,"cTime":at.to_string(),"uTime":at.to_string()}]),
     );
 }
@@ -674,6 +811,15 @@ pub(super) fn protection_for_instrument(
     instrument: &str,
     client: &str,
 ) {
+    protection_for_side(feed, instrument, client, LifecycleSide::Long);
+}
+
+pub(super) fn protection_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    client: &str,
+    direction: LifecycleSide,
+) {
     get(
         feed,
         "fixture-executor-a",
@@ -681,8 +827,8 @@ pub(super) fn protection_for_instrument(
         vec![("algoClOrdId", client)],
         json!([{
         "instId":instrument,"algoId":STOP,"algoClOrdId":client,"state":"live","sz":"0.1",
-        "side":"sell","posSide":"long","tdMode":"cross","ordType":"conditional",
-        "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]),
+        "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross","ordType":"conditional",
+        "slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}]),
     );
 }
 
@@ -886,6 +1032,15 @@ pub(super) fn cleanup_for_instrument(
     stop_client: &str,
     instrument: &str,
 ) {
+    cleanup_for_side(feed, stop_client, instrument, LifecycleSide::Long);
+}
+
+pub(super) fn cleanup_for_side(
+    feed: &RecordedAccountHttp,
+    stop_client: &str,
+    instrument: &str,
+    direction: LifecycleSide,
+) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
@@ -915,8 +1070,8 @@ pub(super) fn cleanup_for_instrument(
             };
             before.push(page(if kind == product && order_type == "conditional" {json!([{
                 "instType":product,"instId":instrument,"algoId":STOP,"algoClOrdId":stop_client,
-                "ordType":"conditional","state":"live","side":"sell","posSide":"long","tdMode":"cross",
-                "sz":"0.1","slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
+                "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "sz":"0.1","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
             after.push(page(json!([])));
         }
     }

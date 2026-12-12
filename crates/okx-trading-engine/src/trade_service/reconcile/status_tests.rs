@@ -557,6 +557,46 @@ fn e1_native_fills_require_independent_exact_venue_quantity_and_time() {
     assert!(verify_venue_fill_coverage(&intent, &source, &order).is_ok());
     assert_eq!(verified_order_readback(&intent, &order), Ok(Decimal::ONE));
     assert_eq!(
+        verified_contract_order_state(&intent, &order, Decimal::ONE),
+        Ok(IntentState::Filled)
+    );
+    let mut pending = intent.clone();
+    pending.state = IntentState::Unknown;
+    for (state, quantity) in [
+        ("filled", Decimal::ZERO),
+        ("filled", Decimal::new(9, 1)),
+        ("live", Decimal::new(1, 1)),
+        ("partially_filled", Decimal::ZERO),
+        ("partially_filled", Decimal::ONE),
+        ("canceled", Decimal::ONE),
+    ] {
+        let mut contradictory = order.clone();
+        contradictory.state = state.into();
+        contradictory.accumulated_fill_size = quantity.to_string();
+        let filled = verified_order_readback(&pending, &contradictory).unwrap();
+        assert_eq!(
+            verified_contract_order_state(&pending, &contradictory, filled),
+            Err("ORDER_READBACK_STATE_QUANTITY_MISMATCH".into())
+        );
+    }
+    let mut canceled = order.clone();
+    canceled.state = "canceled".into();
+    canceled.accumulated_fill_size = "0.5".into();
+    assert_eq!(
+        verified_contract_order_state(&pending, &canceled, Decimal::new(5, 1)),
+        Ok(IntentState::Cancelled)
+    );
+    assert_eq!(
+        verified_terminal_order_update_time(&intent, Some(&canceled)),
+        Err("ORDER_READBACK_TERMINAL_STATE_CONFLICT".into())
+    );
+    let mut zero_fill = order.clone();
+    zero_fill.accumulated_fill_size = "0".into();
+    assert_eq!(
+        verified_terminal_order_update_time(&intent, Some(&zero_fill)),
+        Err("ORDER_READBACK_STATE_QUANTITY_MISMATCH".into())
+    );
+    assert_eq!(
         verified_terminal_order_update_time(&intent, Some(&order)),
         Ok(10)
     );

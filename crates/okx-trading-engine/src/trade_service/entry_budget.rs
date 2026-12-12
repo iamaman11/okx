@@ -259,8 +259,9 @@ impl EntryCostProof {
 
     /// A narrow source-backed first production lane: authenticated 2-level
     /// OKX linear USDT-settled contract, no auto-borrow/liabilities,
-    /// buy with an exchange-enforced maximum price. It never applies to
-    /// short sells, market-without-price-cap, portfolio margin or other models.
+    /// buy with an exchange-enforced maximum price, or ordinary linear
+    /// USDT SWAP/FUTURES short with an immutable maker-only resting price. It never
+    /// applies to immediately executable sells or other unproved models.
     /// We require enough own *available* USDT for the full notional + fee;
     /// this deliberately over-collateralizes compared with leverage, rather
     /// than treating small margin as permission to open large turnover.
@@ -278,8 +279,31 @@ impl EntryCostProof {
     ) -> Result<Self, String> {
         // A priced FOK buy has the same maximum execution price as a
         // limit buy; cancellation cannot increase the entry upper bound.
-        // Market orders and sells still lack this specific upper proof.
-        if !matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy" {
+        // A sell limit is a minimum price, not a maximum executed notional.
+        // Ordinary Post Only is different: OKX cancels a crossing order
+        // instead of matching it as taker; the resting maker sets the price.
+        // The typed PlaceOrderRequest sends post_only, with the documented
+        // default pxAmendType=0 and no automatic repricing or RPI access.
+        // Require the original ordinary contract family and underlying.
+        // The shared entry rules below independently verify exact instrument,
+        // expiry, settlement, contract units and price/size quantization.
+        let dated = rules.instrument.instrument_type == okx_observation::InstrumentType::Futures;
+        let fixed_maker_sell = plan.side == "sell"
+            && plan.position_side == "short"
+            && order_type == "post_only"
+            && (dated || rules.instrument.instrument_type == okx_observation::InstrumentType::Swap)
+            && instrument.rsplit_once('-').is_some_and(|(family, _)| {
+                rules.instrument.instrument_family.as_deref() == Some(family)
+                    && rules.instrument.underlying.as_deref() == Some(family)
+            })
+            && rules.instrument.rule_type.as_deref() == Some("normal")
+            && rules.instrument.upcoming_rule_changes.is_empty();
+        if plan.side == "sell" && !fixed_maker_sell {
+            return Err("ENTRY_SELL_PRICE_UPPER_UNPROVEN".into());
+        }
+        if !fixed_maker_sell
+            && (!matches!(order_type, "limit" | "post_only" | "fok") || plan.side != "buy")
+        {
             return Err("ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED".into());
         }
         super::plan::verify_entry_rules_match(rules, instrument, plan)?;
@@ -295,19 +319,20 @@ impl EntryCostProof {
         {
             return Err("ENTRY_ACCOUNT_MODE_SOURCE_UNSUPPORTED".into());
         }
-        // The dated lifecycle currently reconciles one owned side only.
-        // Do not admit an opening against a short or ambiguous venue side.
-        if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures
+        // Dated contracts retain the independently verified one-side scope
+        // in hedge mode. Both directions use the same owned-lot lifecycle.
+        if dated
             && (account.position_mode != "long_short_mode"
+                || !matches!(plan.position_side.as_str(), "long" | "short")
                 || snapshot.positions.iter().any(|position| {
                     position.instrument_id == instrument
                         && (dec(&position.position).is_err()
-                            || (position.position_side != "long"
+                            || (position.position_side != plan.position_side
                                 && dec(&position.position).ok() != Some(Decimal::ZERO)))
                 })
                 || snapshot.pending_orders.iter().any(|order| {
                     order.instrument_id == instrument
-                        && order.position_side.as_deref() != Some("long")
+                        && order.position_side.as_deref() != Some(plan.position_side.as_str())
                 }))
         {
             return Err("ENTRY_FUTURES_POSITION_SCOPE_UNSUPPORTED".into());
@@ -378,8 +403,31 @@ impl EntryCostProof {
             available,
             leverage,
         ))?;
+        // Bind the exceptional sell proof to the exact resting price and
+        // request semantics, not just to the common fee/account sources.
+        let source_digest = if fixed_maker_sell {
+            digest(&(
+                if dated {
+                    "okx.linear-usdt-futures-fixed-maker-sell/v1"
+                } else {
+                    "okx.linear-usdt-swap-fixed-maker-sell/v1"
+                },
+                source_digest,
+                order_type,
+                &plan.side,
+                &plan.position_side,
+                plan.quantity,
+                plan.limit_price,
+            ))?
+        } else {
+            source_digest
+        };
         self.extra_immediate_fees = EntryCostEvidence::NotApplicable {
-            basis: if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
+            basis: if fixed_maker_sell && dated {
+                "linear-usdt-futures:fixed-maker-sell-fee-covered-by-quote"
+            } else if fixed_maker_sell {
+                "linear-usdt-swap:fixed-maker-sell-fee-covered-by-quote"
+            } else if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
                 "linear-usdt-futures:maker-taker-fee-covered-by-quote"
             } else {
                 "linear-usdt-swap:maker-taker-fee-covered-by-quote"
@@ -1098,7 +1146,46 @@ mod tests {
                     dec("2").unwrap(),
                 )
                 .unwrap_err(),
-            "ENTRY_PRODUCT_OR_PRICE_CAP_UNSUPPORTED"
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        let mut maker_rules = rules.clone();
+        maker_rules.instrument.rule_type = Some("normal".into());
+        maker_rules.instrument.instrument_family = Some("BTC-USDT".into());
+        maker_rules.instrument.underlying = Some("BTC-USDT".into());
+        let maker_short = applicant
+            .clone()
+            .attest_linear_usdt_sources(
+                &short,
+                "post_only",
+                "BTC-USDT-SWAP",
+                &maker_rules,
+                &live_fees,
+                &config,
+                &snap,
+                dec("2").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            maker_short.proven_upper_usd().unwrap(),
+            Some(known.total_usd)
+        );
+        assert_ne!(maker_short, assessed);
+        // Missing ordinary-contract evidence must not authorize the same sell.
+        assert_eq!(
+            applicant
+                .clone()
+                .attest_linear_usdt_sources(
+                    &short,
+                    "post_only",
+                    "BTC-USDT-SWAP",
+                    &rules,
+                    &live_fees,
+                    &config,
+                    &snap,
+                    dec("2").unwrap(),
+                )
+                .unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
         );
         // r4 extension gate: the *production* source assessor, not a
         // ticker-specific quote helper, accepts two authenticated linear
@@ -1180,10 +1267,41 @@ mod tests {
         };
         let (dated, _) = assess_dated(&dated_rules).unwrap();
         assert_eq!(dated.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        let assess_dated_short = |rules: &okx_observation::InstrumentRulesSnapshot, kind| {
+            assess_order(
+                &short,
+                EntryAssessmentSources {
+                    instrument: &dated_id,
+                    order_type: kind,
+                    rules,
+                    fees: &dated_fees,
+                    account: &config,
+                    snapshot: &snap,
+                    conversion: &current_fx,
+                    leverage: d("2"),
+                    verified_uid: &uid,
+                    observed_at_ms: at.as_millisecond(),
+                },
+            )
+        };
+        let (dated_short, _) = assess_dated_short(&dated_rules, "post_only").unwrap();
+        assert_eq!(
+            dated_short.proven_upper_usd().unwrap(),
+            Some(d("10.005021"))
+        );
+        assert_ne!(dated_short, dated);
+        assert_eq!(
+            assess_dated_short(&dated_rules, "limit").unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
         let mut invalid = dated_rules.clone();
         invalid.instrument.expiry_time_ms = Some((expiry + 86_400_000).to_string());
         assert_eq!(
             assess_dated(&invalid).unwrap_err(),
+            "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
+        );
+        assert_eq!(
+            assess_dated_short(&invalid, "post_only").unwrap_err(),
             "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
         );
         invalid = dated_rules.clone();
@@ -1249,6 +1367,54 @@ mod tests {
         .unwrap();
         assert_eq!(alt_cost.quote.notional_usdt, d("1"));
         assert_eq!(alt_cost.proven_upper_usd().unwrap(), Some(d("1.0005")));
+        // The same ordinary maker proof must use the different contract
+        // units and exact authenticated family rather than a ticker allowlist.
+        let alt_short = IntentPlan {
+            side: "sell".into(),
+            position_side: "short".into(),
+            ..alt_plan.clone()
+        };
+        let assess_short = |rules: &okx_observation::InstrumentRulesSnapshot| {
+            assess_order(
+                &alt_short,
+                EntryAssessmentSources {
+                    instrument: "LTC-USDT-SWAP",
+                    order_type: "post_only",
+                    rules,
+                    fees: &alt_fees,
+                    account: &config,
+                    snapshot: &snap,
+                    conversion: &current_fx,
+                    leverage: d("2"),
+                    verified_uid: &uid,
+                    observed_at_ms: at.as_millisecond(),
+                },
+            )
+        };
+        let mut ordinary = alt_rules.clone();
+        ordinary.instrument.rule_type = Some("normal".into());
+        ordinary.instrument.instrument_family = Some("LTC-USDT".into());
+        ordinary.instrument.underlying = Some("LTC-USDT".into());
+        let (short_cost, _) = assess_short(&ordinary).unwrap();
+        assert_eq!(short_cost.proven_upper_usd().unwrap(), Some(d("1.0005")));
+        let mut foreign = ordinary.clone();
+        foreign.instrument.instrument_family = Some("BTC-USDT".into());
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        foreign = ordinary.clone();
+        foreign.instrument.underlying = None;
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        foreign = ordinary;
+        foreign.instrument.rule_type = Some("pre_market".into());
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
         assert_ne!(
             first_cost.quote.total_usdt, alt_cost.quote.total_usdt,
             "contract metadata must determine sizing and fees"

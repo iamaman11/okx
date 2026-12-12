@@ -418,6 +418,72 @@ pub(super) fn verified_order_readback(
     Ok(filled)
 }
 
+/// Interpret one contract order state only when its executed quantity is
+/// consistent with the venue state. A previously confirmed terminal state
+/// cannot be changed by a contradictory subsequent order observation.
+fn verified_contract_order_state(
+    intent: &StoredIntent,
+    order: &okx_api::TradeOrderDetails,
+    filled: Decimal,
+) -> Result<IntentState, String> {
+    let state = match order.state.as_str() {
+        "live" => IntentState::Acknowledged,
+        "partially_filled" => IntentState::PartiallyFilled,
+        "filled" => IntentState::Filled,
+        "canceled" | "mmp_canceled" => IntentState::Cancelled,
+        _ => return Err("EXCHANGE_ORDER_STATE_UNKNOWN".into()),
+    };
+    let valid = match state {
+        IntentState::Acknowledged => filled == Decimal::ZERO,
+        IntentState::PartiallyFilled => filled > Decimal::ZERO && filled < intent.plan.quantity,
+        IntentState::Filled => filled == intent.plan.quantity,
+        IntentState::Cancelled => filled < intent.plan.quantity,
+        _ => false,
+    };
+    if !valid {
+        return Err("ORDER_READBACK_STATE_QUANTITY_MISMATCH".into());
+    }
+    if intent.state.terminal() && intent.state != state {
+        return Err("ORDER_READBACK_TERMINAL_STATE_CONFLICT".into());
+    }
+    Ok(state)
+}
+
+/// The current real derivative sell admission proves a fixed maker price
+/// only for an opening Short. Keep this evidence distinct from the ordinary
+/// identity/quantity check used by protective reductions: a changed order
+/// must not establish normal completion or permit a replacement, but actual
+/// captured fills and risk-reducing remediation must not be discarded.
+fn verify_real_short_order_terms(
+    environment: okx_ipc_contracts::accounts::Environment,
+    intent: &StoredIntent,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(), String> {
+    if environment != okx_ipc_contracts::accounts::Environment::Real
+        || !intent.risk_increase
+        || intent.plan.side != "sell"
+    {
+        return Ok(());
+    }
+    // A matching submitted price alone does not establish a fixed-price
+    // fill. For nonzero execution require the independently observed
+    // average price to agree with the admission price as well. A missing
+    // or contradictory average must not complete normal reconciliation.
+    // The Status mismatch branch still captures actual signed economics.
+    let filled = verified_order_readback(intent, order)?;
+    if intent.plan.position_side != "short"
+        || order.order_type != "post_only"
+        || order.trade_mode != "cross"
+        || !matches!(order.position_side.as_str(), "short" | "net")
+        || dec(&order.price).ok() != Some(intent.plan.limit_price)
+        || (filled > Decimal::ZERO
+            && dec(&order.average_fill_price).ok() != Some(intent.plan.limit_price))
+    {
+        return Err("SHORT_ENTRY_ORDER_TERMS_MISMATCH".into());
+    }
+    Ok(())
+}
+
 /// Replace is a NEW entry, not a retry of the canceled entry. Even after
 /// a successful cancel ACK, an unavailable venue readback or ANY executed
 /// quantity must never be treated as an empty old order.
@@ -481,10 +547,12 @@ pub(super) fn verified_terminal_order_update_time(
     if intent.exchange_order_id.as_deref() != Some(o.order_id.as_str()) {
         return Err("TERMINAL_ORDER_IDENTITY_MISMATCH".into());
     }
-    verified_order_readback(intent, o).map_err(|_| "TERMINAL_ORDER_IDENTITY_OR_SIZE_UNVERIFIED")?;
+    let filled = verified_order_readback(intent, o)
+        .map_err(|_| "TERMINAL_ORDER_IDENTITY_OR_SIZE_UNVERIFIED")?;
     if !matches!(o.state.as_str(), "filled" | "canceled" | "mmp_canceled") {
         return Err("TERMINAL_ORDER_STATE_UNVERIFIED".into());
     }
+    verified_contract_order_state(intent, o, filled)?;
     terminal_order_update_time(Some(o))?.ok_or_else(|| "TERMINAL_ORDER_READBACK_MISSING".into())
 }
 
