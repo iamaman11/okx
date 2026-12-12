@@ -94,6 +94,41 @@ pub(super) enum CentralRelease {
 }
 
 impl CentralRelease {
+    /// Project the original terminal owner result without inventing a second
+    /// release decision. Preserve the product-specific proof label and trace.
+    fn from_terminal(
+        intent_id: &str,
+        proof: Option<&'static str>,
+        result: Result<(), super::super::terminal_release::TerminalReleaseError>,
+    ) -> Self {
+        let diagnostic_reference = Some(super::TerminalReleaseTrace::reference(intent_id));
+        match result {
+            Ok(()) => Self::Verified {
+                proof,
+                diagnostic_reference,
+            },
+            Err(failure) => Self::Pending {
+                reason_code: failure.reason_code.clone(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference,
+                diagnostic: Some(Box::new(failure)),
+            },
+        }
+    }
+
+    fn unsent_failure(failure: unsent_release::UnsentReleaseError) -> Self {
+        Self::Pending {
+            reason_code: failure.reason_code.clone(),
+            failure: Some(failure),
+            scope: "intent",
+            next_action: "trade.status",
+            diagnostic_reference: None,
+            diagnostic: None,
+        }
+    }
+
     pub(super) fn is_pending(&self) -> bool {
         matches!(self, Self::Pending { .. })
     }
@@ -170,12 +205,14 @@ impl RecoveryOutcome {
         }
     }
 
-    fn from_central_release(release: &CentralRelease) -> Self {
+    // This is the reservation recovery disposition, not whole-operation
+    // completion. The SQL candidate set still owns the need for another turn.
+    fn from_central_release(release: &CentralRelease, fallback: &'static str) -> Self {
         if release.is_settled() {
             Self::Settled
         } else {
             Self::Pending {
-                reason_code: release.reason_code().map(str::to_owned),
+                reason_code: Some(release.reason_code().unwrap_or(fallback).to_owned()),
             }
         }
     }
@@ -608,14 +645,7 @@ impl TradeService {
                 Ok(_) => CentralRelease::Blocked {
                     reason_code: "SPOT_NATIVE_RELEASE_UNPROVEN",
                 },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    failure: Some(failure),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    diagnostic_reference: None,
-                    diagnostic: None,
-                },
+                Err(failure) => CentralRelease::unsent_failure(failure),
             }
         } else {
             CentralRelease::NotEvaluated
@@ -817,24 +847,11 @@ impl TradeService {
             });
         let central_release = if zero_fill_proven {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
-            match self.release_cash_terminal(r, &intent, order).await {
-                Ok(()) => CentralRelease::Verified {
-                    proof: Some("SPOT_ZERO_FILL_TERMINAL"),
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
-            }
+            CentralRelease::from_terminal(
+                &intent.intent_id,
+                Some("SPOT_ZERO_FILL_TERMINAL"),
+                self.release_cash_terminal(r, &intent, order).await,
+            )
         } else {
             central_release
         };
@@ -911,24 +928,11 @@ impl TradeService {
             }
         } else if flat_candidate && self.cash_submission_accepted() {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
-            match self.release_cash_terminal(r, &intent, order).await {
-                Ok(()) => CentralRelease::Verified {
-                    proof: Some("SPOT_FULL_CLOSE_TERMINAL"),
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
-            }
+            CentralRelease::from_terminal(
+                &intent.intent_id,
+                Some("SPOT_FULL_CLOSE_TERMINAL"),
+                self.release_cash_terminal(r, &intent, order).await,
+            )
         } else {
             central_release
         };
@@ -984,7 +988,7 @@ impl TradeService {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
         };
         let recovery = if no_send || zero_fill_proven || flat_candidate {
-            RecoveryOutcome::from_central_release(&central_release)
+            RecoveryOutcome::from_central_release(&central_release, reason)
         } else {
             RecoveryOutcome::Pending {
                 reason_code: Some(match &incremental_entry {
@@ -1413,16 +1417,12 @@ impl TradeService {
                     proof: Some("SQL_NO_SEND"),
                     diagnostic_reference: None,
                 },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    failure: Some(failure),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    diagnostic_reference: None,
-                    diagnostic: None,
-                },
+                Err(failure) => CentralRelease::unsent_failure(failure),
             };
-            let recovery = RecoveryOutcome::from_central_release(&central_release);
+            let recovery = RecoveryOutcome::from_central_release(
+                &central_release,
+                "UNSENT_RELEASE_NOT_EVALUATED",
+            );
             return Ok((
                 TradeOutcome::Status(StatusOutcome::NoSend(Box::new(completed_readback(
                     NoSendStatus {
@@ -1889,27 +1889,12 @@ impl TradeService {
                 diagnostic: None,
             }
         } else if i.state.terminal() && financial {
-            match self
-                .release_terminal(r, &i, order.as_ref(), venue_flat_verified, invocation)
-                .await
-            {
-                Ok(()) => CentralRelease::Verified {
-                    proof: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &i.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &i.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
-            }
+            CentralRelease::from_terminal(
+                &i.intent_id,
+                None,
+                self.release_terminal(r, &i, order.as_ref(), venue_flat_verified, invocation)
+                    .await,
+            )
         } else {
             CentralRelease::NotEvaluated
         };
@@ -2137,7 +2122,14 @@ impl TradeService {
                 "evaluated"
             },
         };
-        let recovery = RecoveryOutcome::from_central_release(&central_release);
+        let recovery = RecoveryOutcome::from_central_release(
+            &central_release,
+            warning.unwrap_or(if i.state.terminal() {
+                "TERMINAL_RELEASE_NOT_EVALUATED"
+            } else {
+                "ORDER_NOT_TERMINAL"
+            }),
+        );
         let result = status_readback(
             ReconciledStatus {
                 intent: i,
@@ -2478,6 +2470,43 @@ mod wire_tests {
             serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
             "CENTRAL"
         );
+    }
+
+    #[test]
+    fn terminal_release_projection_preserves_owner_reason_and_trace() {
+        use super::super::super::terminal_release::{TerminalReleaseError, TerminalReleaseStage};
+        let failure = TerminalReleaseError {
+            stage: TerminalReleaseStage::FillCoverage,
+            reason_code: "TERMINAL_FILL_SOURCE_PENDING".into(),
+            account: "account-a".into(),
+            intent_id: "intent-a".into(),
+            intent_revision: 3,
+            reservation_key: None,
+        };
+        let pending = CentralRelease::from_terminal("intent-a", None, Err(failure));
+        let recovery = RecoveryOutcome::from_central_release(&pending, "FALLBACK");
+        assert!(!recovery.is_settled());
+        assert_eq!(recovery.reason_code(), Some("TERMINAL_FILL_SOURCE_PENDING"));
+        let wire = serde_json::to_value(pending).unwrap();
+        assert_eq!(wire["state"], "pending");
+        assert_eq!(wire["diagnostic"]["stage"], "fill_coverage");
+        assert_eq!(wire["diagnostic"]["intent_revision"], 3);
+        assert!(wire.get("failure").is_none());
+        let release =
+            CentralRelease::from_terminal("intent-a", Some("SPOT_ZERO_FILL_TERMINAL"), Ok(()));
+        assert!(RecoveryOutcome::from_central_release(&release, "FALLBACK").is_settled());
+        let verified = serde_json::to_value(release).unwrap();
+        assert_eq!(verified["proof"], "SPOT_ZERO_FILL_TERMINAL");
+        assert_eq!(
+            verified["diagnostic_reference"],
+            wire["diagnostic_reference"]
+        );
+        let missing = RecoveryOutcome::from_central_release(
+            &CentralRelease::NotEvaluated,
+            "FINANCIAL_BACKFILL_PENDING",
+        );
+        assert!(!missing.is_settled());
+        assert_eq!(missing.reason_code(), Some("FINANCIAL_BACKFILL_PENDING"));
     }
 
     #[test]
