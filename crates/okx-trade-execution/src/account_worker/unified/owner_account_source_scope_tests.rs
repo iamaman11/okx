@@ -1105,12 +1105,40 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
 
 #[tokio::test]
 async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once() {
+    verify_futures_settlement_sequence(crate::finance::FuturesPositionSide::Long).await;
+}
+
+#[tokio::test]
+async fn native_futures_short_sequence_commits_daily_resets_then_delivery_exactly_once() {
+    verify_futures_settlement_sequence(crate::finance::FuturesPositionSide::Short).await;
+}
+
+async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPositionSide) {
     use crate::finance::FuturesPositionSide;
     use crate::{
         AccountStore, CentralReceipt, Decision, FuturesBillSource, FuturesEventPriceKind,
         FuturesEventPriceSource, FuturesFillSource, FuturesLifecycleAddress, FuturesSourceRegion,
         IntentPlan, NewIntent,
     };
+
+    // Independent price oracle: reverse price moves for Short while
+    // retaining the exact same expected account cash and strategy PnL.
+    let (position, entry, exit, open_subtype, close_subtype, delivery_subtype, sign) = match direction
+    {
+        FuturesPositionSide::Long => ("long", "buy", "sell", "3", "5", "112", Decimal::ONE),
+        FuturesPositionSide::Short => ("short", "sell", "buy", "4", "6", "113", -Decimal::ONE),
+    };
+    let price = |long: i64, short: i64| {
+        if direction == FuturesPositionSide::Long {
+            long
+        } else {
+            short
+        }
+    };
+    let close_price = Decimal::from(price(105, 95));
+    let first_reset = price(90, 110);
+    let second_reset = price(120, 80);
+    let delivery_price = price(125, 75);
 
     let root = std::env::temp_dir().join(format!(
         "okx-futures-sequence-{}-{}",
@@ -1137,7 +1165,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     // operation and seed its terminal order identity. This is not a test of
     // live reserve/POST authorization or a real venue observation.
     owner
-        .submit(|db| {
+        .submit(move |db| {
             let tx = db.transaction()?;
             let account = key('a');
             let scope = Some((INSTALLATION, account.as_str()));
@@ -1158,10 +1186,10 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                     contract_value: Decimal::ONE,
                     inverse: false,
                     settlement_currency: "USDT".into(),
-                    position_side: "long".into(),
+                    position_side: position.into(),
                     private_source_generation: 1,
                     operation: "open".into(),
-                    side: "buy".into(),
+                    side: entry.into(),
                     quantity: Decimal::from(2),
                     limit_price: Decimal::from(100),
                     stop_price: None,
@@ -1192,9 +1220,9 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             close_intent.deadline = 155;
             close_intent.risk_increase = false;
             close_intent.plan.operation = "close".into();
-            close_intent.plan.side = "sell".into();
+            close_intent.plan.side = exit.into();
             close_intent.plan.quantity = Decimal::ONE;
-            close_intent.plan.limit_price = Decimal::from(105);
+            close_intent.plan.limit_price = close_price;
             close_intent.plan.planned_loss_usd = Decimal::ZERO;
             AccountStore::prepare_sql_transaction(&tx, scope, &close_decision, &close_intent)?;
             AccountStore::reserve_sql_transaction(
@@ -1245,6 +1273,9 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     row.fill.instrument_id = INSTRUMENT.into();
     row.fill.fill_id = format!("{INSTRUMENT}:same-trade:same-order");
     row.fill.qty = Decimal::from(2);
+    row.fill.side = entry.into();
+    row.position_side = position.into();
+    row.sub_type = open_subtype.into();
     row.futures_source = Some(FuturesFillSource {
         reported_fill_pnl: "0".into(),
         reported_fill_time_ms: "150".into(),
@@ -1257,12 +1288,12 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     close_fill.fill.trade_id = "close-trade".into();
     close_fill.fill.exchange_order_id = "close-order".into();
     close_fill.fill.qty = Decimal::ONE;
-    close_fill.fill.price = Decimal::from(105);
-    close_fill.fill.side = "sell".into();
+    close_fill.fill.price = close_price;
+    close_fill.fill.side = exit.into();
     close_fill.fill.time = 156;
     close_fill.client_order_id = "close-client".into();
     close_fill.bill_id = "close-bill".into();
-    close_fill.sub_type = "5".into();
+    close_fill.sub_type = close_subtype.into();
     close_fill.futures_source = Some(FuturesFillSource {
         reported_fill_pnl: "5".into(),
         reported_fill_time_ms: "156".into(),
@@ -1279,6 +1310,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     page.cursor.cursor.clear();
     let row = &mut page.rows[0];
     row.instrument_id = INSTRUMENT.into();
+    row.bill_sub_type = open_subtype.into();
     row.futures_source = Some(FuturesBillSource {
         instrument_type: "FUTURES".into(),
         margin_mode: "cross".into(),
@@ -1337,7 +1369,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         conversion: fx,
         venue_positions: vec![crate::ValuationPosition {
             instrument_id: INSTRUMENT.into(),
-            signed_contracts: Decimal::ONE,
+            signed_contracts: sign,
             mark_price: Decimal::from(100),
         }],
     };
@@ -1347,7 +1379,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             .await,
         Err(StoreError::Invalid("FUTURES_ACTIVE_POSITION_UNPROVEN"))
     ));
-    active.venue_positions[0].signed_contracts = Decimal::from(2);
+    active.venue_positions[0].signed_contracts = sign * Decimal::from(2);
     assert_eq!(
         owner
             .reconcile_futures_active(key('a'), active.clone())
@@ -1381,13 +1413,13 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     close_bill.client_order_id = "close-client".into();
     close_bill.order_id = "close-order".into();
     close_bill.trade_id = "close-trade".into();
-    close_bill.bill_sub_type = "5".into();
+    close_bill.bill_sub_type = close_subtype.into();
     close_bill.time = 157;
     close_bill.pnl = Some(Decimal::from(5));
     close_bill.balance_change = Some(Decimal::from(5));
     let source = close_bill.futures_source.as_mut().unwrap();
     source.reported_size = "1".into();
-    source.reported_price = "105".into();
+    source.reported_price = close_price.to_string();
     source.reported_pnl = "5".into();
     source.reported_balance_change = "5".into();
     page.rows.push(close_bill);
@@ -1436,8 +1468,8 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         conversion: fx,
         venue_positions: vec![crate::ValuationPosition {
             instrument_id: INSTRUMENT.into(),
-            signed_contracts: Decimal::ONE,
-            mark_price: Decimal::from(105),
+            signed_contracts: sign,
+            mark_price: close_price,
         }],
     };
     assert_eq!(
@@ -1471,18 +1503,24 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         (
             "daily-one",
             160,
-            90,
+            first_reset,
             -10,
             FuturesEventPriceKind::DailySettlement,
         ),
         (
             "daily-two",
             170,
-            120,
+            second_reset,
             30,
             FuturesEventPriceKind::DailySettlement,
         ),
-        ("delivery", 180, 125, 5, FuturesEventPriceKind::Delivery),
+        (
+            "delivery",
+            180,
+            delivery_price,
+            5,
+            FuturesEventPriceKind::Delivery,
+        ),
     ] {
         let pnl = Decimal::from(pnl);
         let mut row = page.rows[0].clone();
@@ -1501,7 +1539,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             }
             FuturesEventPriceKind::Delivery => {
                 row.bill_type = "3".into();
-                row.bill_sub_type = "112".into();
+                row.bill_sub_type = delivery_subtype.into();
                 serde_json::json!({"insId":INSTRUMENT,"px":price.to_string(),"type":"delivery"})
             }
         };
@@ -1585,7 +1623,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                 .unwrap()
                 .unwrap();
             assert_eq!(pending.bills.len(), addresses.len());
-            assert_eq!(pending.side, FuturesPositionSide::Long);
+            assert_eq!(pending.side, direction);
             let mut snapshot = crate::StrategyValuationEvidence {
                 account_key: key('a'),
                 account_nav_source: source,
@@ -1593,7 +1631,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                 conversion: fx,
                 venue_positions: vec![crate::ValuationPosition {
                     instrument_id: INSTRUMENT.into(),
-                    signed_contracts: Decimal::from(2),
+                    signed_contracts: sign * Decimal::from(2),
                     mark_price: Decimal::from(price),
                 }],
             };
@@ -1602,21 +1640,21 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                     .reconcile_futures_delivery(
                         key('a'),
                         FuturesSourceRegion::Global,
-                        FuturesPositionSide::Long,
+                        direction,
                         addresses.clone(),
                         snapshot.clone(),
                     )
                     .await,
                 Err(StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))
             ));
-            snapshot.venue_positions[0].signed_contracts = Decimal::ONE;
+            snapshot.venue_positions[0].signed_contracts = sign;
             for _ in 0..2 {
                 assert_eq!(
                     owner
                         .reconcile_futures_delivery(
                             key('a'),
                             FuturesSourceRegion::Global,
-                            FuturesPositionSide::Long,
+                            direction,
                             addresses.clone(),
                             snapshot.clone(),
                         )
@@ -1660,7 +1698,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         owner.futures_lifecycle_sequence_candidate(
             key('a'),
             FuturesSourceRegion::Global,
-            FuturesPositionSide::Long,
+            direction,
             addresses.clone(),
             deadline(),
         )
@@ -1722,7 +1760,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         .unwrap()
         .unwrap();
     assert_eq!(pending.instrument_id, INSTRUMENT);
-    assert_eq!(pending.side, FuturesPositionSide::Long);
+    assert_eq!(pending.side, direction);
     assert_eq!(pending.bills.len(), 3);
     assert_eq!(pending.bills[0].0, "daily-one");
     assert_eq!(pending.bills[2].0, "delivery");
@@ -1730,7 +1768,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     assert_eq!(results.events.len(), 3);
     assert_eq!(results.projected_lots.len(), 1);
     assert_eq!(results.projected_lots[0].remaining_qty, Decimal::ZERO);
-    assert_eq!(results.projected_lots[0].cost, Decimal::from(120));
+    assert_eq!(results.projected_lots[0].cost, Decimal::from(second_reset));
     assert_eq!(results.projected_fill_ids.len(), 2);
     assert_eq!(results.strategy_attribution.len(), 4);
     assert_eq!(results.strategy_entries.len(), 4);
@@ -1838,7 +1876,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         assert_eq!(lot.instance_id.as_deref(), Some("manual"));
         assert_eq!(lot.intent_id.as_deref(), Some("sequence-intent"));
         assert_eq!(lot.opened_at, 150);
-        assert_eq!(lot.cost, Decimal::from([90, 120, 120][index]));
+        assert_eq!(lot.cost, Decimal::from([first_reset, second_reset, second_reset][index]));
         assert_eq!(
             lot.remaining_qty,
             if index == 2 {
@@ -1854,11 +1892,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
         assert_eq!(result.projection.lots[0].instance_id, "manual");
         assert_eq!(
             result.projection.lots[0].remaining_signed_qty,
-            if index == 2 {
-                Decimal::ZERO
-            } else {
-                Decimal::ONE
-            }
+            if index == 2 { Decimal::ZERO } else { sign }
         );
     }
     assert_eq!(read().await.unwrap(), results);
@@ -1868,7 +1902,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
                 key('a'),
                 FuturesSourceRegion::Global,
                 "daily-two".into(),
-                FuturesPositionSide::Long,
+                direction,
                 170,
                 deadline(),
             )
@@ -1882,7 +1916,7 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
             .futures_lifecycle_sequence_candidate(
                 key('a'),
                 FuturesSourceRegion::Global,
-                FuturesPositionSide::Long,
+                direction,
                 skipped,
                 deadline(),
             )
@@ -1997,14 +2031,14 @@ async fn native_futures_sequence_commits_daily_resets_then_delivery_exactly_once
     let mut nonflat = evidence.clone();
     nonflat.venue_positions.push(crate::ValuationPosition {
         instrument_id: INSTRUMENT.into(),
-        signed_contracts: Decimal::ONE,
-        mark_price: Decimal::from(125),
+        signed_contracts: sign,
+        mark_price: Decimal::from(delivery_price),
     });
     let apply = |evidence| {
         owner.reconcile_futures_delivery(
             key('a'),
             FuturesSourceRegion::Global,
-            FuturesPositionSide::Long,
+            direction,
             addresses.clone(),
             evidence,
         )

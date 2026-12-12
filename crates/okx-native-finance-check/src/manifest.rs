@@ -135,6 +135,10 @@ const DATED_DELIVERY: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_account_source_scope_tests::native_futures_sequence_commits_daily_resets_then_delivery_exactly_once",
 };
+const DATED_SHORT_DELIVERY: Witness = Witness {
+    package: "okx-trade-execution",
+    test: "account_worker::unified::owner_account_source_scope_tests::native_futures_short_sequence_commits_daily_resets_then_delivery_exactly_once",
+};
 const ACCOUNT_SOURCE_SCOPE: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_account_source_scope_tests::risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_and_deduplicated",
@@ -570,6 +574,7 @@ pub const CONTRACTS: &[Contract] = &[
             SETTLEMENT_INVALID,
             DATED_CLOSE_AFTER_RESET,
             DATED_DELIVERY,
+            DATED_SHORT_DELIVERY,
         ],
         missing: None,
     },
