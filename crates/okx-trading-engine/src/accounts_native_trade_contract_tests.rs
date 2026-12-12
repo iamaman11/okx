@@ -109,7 +109,8 @@ fn record_cash_quote_with_lot(feed: &RecordedAccountHttp, current_ticker: bool, 
             ("instId".into(), "BTC-USDT".into()),
         ],
         raw_response: envelope(json!([{
-            "instType":"SPOT","level":"Lv1","ts":at,
+            "instType":"SPOT","level":"Lv1",
+            "ts":if current_ticker { "__CASH_FEE_TS_AT_DELIVERY__" } else { at.as_str() },
             "feeGroup":[{"groupId":"4","maker":"-0.001","taker":"-0.001"}]
         }])),
     });
