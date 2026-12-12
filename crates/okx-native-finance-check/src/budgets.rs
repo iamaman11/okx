@@ -277,15 +277,24 @@ mod tests {
         let mut duplicate = measured_report();
         duplicate["stages"][1] = duplicate["stages"][0].clone();
         assert!(verify(&mut duplicate, &Witnesses::new()).is_err());
-        let mut unisolated = measured_report();
-        let isolated_index = unisolated["stages"]
+        let isolated_index = measured_report()["stages"]
             .as_array()
             .unwrap()
             .iter()
             .position(|stage| stage["group"] == "clock_sensitive")
             .unwrap();
-        unisolated["stages"][isolated_index]["test_threads"] = json!(4);
-        assert!(verify(&mut unisolated, &Witnesses::new()).is_err());
+        for wrong_threads in [
+            0,
+            super::super::CLOCK_SENSITIVE_TEST_THREADS - 1,
+            super::super::CLOCK_SENSITIVE_TEST_THREADS + 1,
+        ] {
+            let mut wrong_schedule = measured_report();
+            wrong_schedule["stages"][isolated_index]["test_threads"] = json!(wrong_threads);
+            assert!(matches!(
+                verify(&mut wrong_schedule, &Witnesses::new()),
+                Err("RESOURCE_STAGE_IDENTITY_INVALID")
+            ));
+        }
         let mut wrong_group = measured_report();
         wrong_group["stages"][isolated_index]["group"] = json!("parallel");
         assert!(verify(&mut wrong_group, &Witnesses::new()).is_err());
