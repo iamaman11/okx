@@ -862,8 +862,14 @@ pub(super) async fn capture_at(fixture: &NativeFixture, phase: &'static str) {
         )
         .await
         .unwrap();
-    assert!(risk.nav_complete, "original NAV completeness: {risk:?}");
-    assert_eq!(stops, 0, "no source or projection stop may be hidden");
+    assert!(
+        risk.nav_complete,
+        "NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason=CAPTURE_NAV_INCOMPLETE"
+    );
+    assert!(
+        stops == 0,
+        "NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason=CAPTURE_PROJECTION_STOP_PRESENT"
+    );
 }
 
 /// Publish one finite original instruments-channel frame through the existing

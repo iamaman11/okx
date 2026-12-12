@@ -78,7 +78,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         };
     // The opening/reference setup may outlast the five-second NAV bound.
     // Re-capture the finite original flat account before the first Execute.
-    capture(&fixture).await;
+    capture_at(&fixture, "add_flat").await;
     // Capture can age the initial raw quote before the planner starts.
     // Deliver one finite external observation, then require both original
     // inventory-triggered observations during Open.
@@ -115,7 +115,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         )),
         direction,
     );
-    capture(&fixture).await;
+    capture_at(&fixture, "add_open_fill").await;
     entry_status(
         &fixture,
         instrument,
@@ -193,7 +193,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         )),
         direction,
     );
-    capture(&fixture).await;
+    capture_at(&fixture, "add_replay").await;
     let campaign_started_at = i64::try_from(before.campaign_started_at_ms.unwrap()).unwrap();
     refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
     assert_eq!(
@@ -230,7 +230,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         )),
         direction,
     );
-    capture(&fixture).await;
+    capture_at(&fixture, "add_refresh").await;
     refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
 
     // Deliver a distinct parsed market event before the Add planner. The
@@ -248,7 +248,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
 
     let request = add_request(instrument, direction);
     assert!(request.valid());
-    let now = jiff::Timestamp::now().as_millisecond().to_string();
+    let now = "__CONTRACT_FEE_TS_AT_DELIVERY__";
     // Negative Add stops before the mutation clock read. Positive Add
     // performs one signed Create with its own independent clock observation.
     if !external_increment {
@@ -266,10 +266,10 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         .iter()
         .filter(|request| request.as_str() == "public:/api/v5/public/time")
         .count();
-    record_contract_fee(&fixture.feed, instrument, &now); // plan
+    record_contract_fee(&fixture.feed, instrument, now); // plan
     record_contract_leverage(&fixture.feed, instrument); // plan
     record_contract_leverage(&fixture.feed, instrument); // immutable quote
-    record_contract_fee(&fixture.feed, instrument, &now); // immutable quote
+    record_contract_fee(&fixture.feed, instrument, now); // immutable quote
     let observed_position = if external_increment { "0.15" } else { "0.1" };
     snapshot_for_side(
         &fixture.feed,
@@ -301,7 +301,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     if !external_increment {
         snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // reserve conversion
         snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // post-HELD selected read
-        record_contract_fee(&fixture.feed, instrument, &now); // post-HELD reassessment
+        record_contract_fee(&fixture.feed, instrument, now); // post-HELD reassessment
         record_contract_leverage(&fixture.feed, instrument); // post-HELD reassessment
         inventory_for_side(
             &fixture.feed,
@@ -423,7 +423,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             )),
             direction,
         );
-        capture(&fixture).await;
+        capture_at(&fixture, "add_increment_fill").await;
         let stops = [
             (STOP, original_stop_client.as_str()),
             (ADD_STOP, add_stop_client.as_str()),
@@ -678,15 +678,15 @@ pub(super) async fn create_entry(
     instrument: &str,
     direction: LifecycleSide,
 ) -> String {
-    let now = jiff::Timestamp::now().as_millisecond().to_string();
+    let now = "__CONTRACT_FEE_TS_AT_DELIVERY__";
     // Emit venue time at HTTP delivery, not before slow Windows RiskBook work:
     // the production mutation clock still enforces its strict 5s offset budget.
     fixture.feed.expect_current_public_clock();
-    record_contract_fee(&fixture.feed, instrument, &now);
+    record_contract_fee(&fixture.feed, instrument, now);
     record_contract_leverage(&fixture.feed, instrument);
     record_contract_leverage(&fixture.feed, instrument);
-    record_contract_fee(&fixture.feed, instrument, &now);
-    record_contract_fee(&fixture.feed, instrument, &now);
+    record_contract_fee(&fixture.feed, instrument, now);
+    record_contract_fee(&fixture.feed, instrument, now);
     record_contract_leverage(&fixture.feed, instrument);
     create_post(&fixture.feed, instrument, OPEN_ORDER, direction);
     fixture.feed.arm_lost_next_create_ack();
@@ -714,10 +714,10 @@ pub(super) async fn create_entry(
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
         .await
-        .unwrap();
+        .unwrap_or_else(|reason| panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}"));
     assert_eq!(
         result["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
-        "{result}"
+        "original entry failed: {result}"
     );
     result["intent_id"].as_str().unwrap().to_owned()
 }

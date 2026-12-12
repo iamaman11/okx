@@ -49,9 +49,11 @@ pub(super) fn record_failures(
                     row["capture_reason"] = json!(reason);
                 }
             }
-            if file
-                == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
-                && let Some(reason) = lifecycle_failure_reason(text, test)
+            if matches!(
+                file,
+                "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
+            ) && let Some(reason) = lifecycle_failure_reason(text, test)
             {
                 row["lifecycle_reason"] = json!(reason);
             }
@@ -76,6 +78,7 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_observation_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_partial_protection_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_crash_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_multiaccount_reserve_contract_tests.rs",
@@ -134,6 +137,11 @@ fn known_capture_phase(phase: &str) -> Option<&'static str> {
         "reduce_flat",
         "reduce_open_fill",
         "reduce_close_fill",
+        "add_flat",
+        "add_open_fill",
+        "add_replay",
+        "add_refresh",
+        "add_increment_fill",
     ]
     .into_iter()
     .find(|known| *known == phase)
@@ -151,6 +159,8 @@ fn known_capture_reason(reason: &str) -> Option<&'static str> {
         "ACCOUNT_SOURCE_CAPTURE_OWNER_CLOSED",
         "BILLS_SOURCE_UNAVAILABLE",
         "CAPTURE_OTHER_ERROR",
+        "CAPTURE_NAV_INCOMPLETE",
+        "CAPTURE_PROJECTION_STOP_PRESENT",
         "FINANCIAL_BACKFILL_PENDING",
         "FILL_HISTORY_SOURCE_TYPE_MISMATCH",
         "FUTURES_BASIS_ANCHOR_UNRECONCILED",
@@ -214,6 +224,14 @@ fn capture_failure(output: &str, test: &str) -> Option<(&'static str, &'static s
 // Never expose arbitrary values, even when they resemble a reason code.
 fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
     const REASONS: &[&str] = &[
+        "ENTRY_FEE_SOURCE_STALE",
+        "ENTRY_FEE_EXCHANGE_TIME_STALE",
+        "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
+        "INSTANCE_NAV_INCOMPLETE",
+        "ACCOUNT_EVIDENCE_EXPIRED_DURING_PLAN",
+        "PRICE_FRESHNESS_DEADLINE",
+        "PRIVATE_SOURCE_GENERATION_CHANGED",
+        "PUBLIC_SOURCE_GENERATION_CHANGED",
         "ENTRY_REFERENCE_SOURCE_STALE",
         "ENTRY_CENSUS_SOURCE_DEADLINE",
         "ENTRY_BASELINE_CAPTURE_PENDING",
@@ -246,6 +264,9 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
 fn lifecycle_failure_reason(output: &str, test: &str) -> Option<&'static str> {
     let section = witness_section(output, test)?;
     let mut reasons = section.lines().filter_map(|line| {
+        if let Some(reason) = line.strip_prefix("NATIVE_FINANCE_ENTRY_FAILED reason=") {
+            return known_lifecycle_reason(reason);
+        }
         let (_, payload) = line.split_once(" failed: ")?;
         let value: Value = serde_json::from_str(payload).ok()?;
         let reason = value
@@ -447,9 +468,11 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                 {
                     let _ = write!(diagnostic, " capture_phase={phase} capture_reason={reason}");
                 }
-                if file
-                    == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
-                    && let Some(reason) = failed["lifecycle_reason"]
+                if matches!(
+                    file,
+                    "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
+                        | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
+                ) && let Some(reason) = failed["lifecycle_reason"]
                         .as_str()
                         .and_then(known_lifecycle_reason)
                 {
@@ -867,6 +890,35 @@ mod tests {
             json!({"reason_code":"SECRET_PASSWORD"})
         );
         assert!(lifecycle_failure_reason(&unknown, test).is_none());
+    }
+
+    #[test]
+    fn initial_entry_failure_reports_only_known_reason() {
+        let test = "native::entry";
+        let file = "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:717:10:\n"
+        );
+        let output = format!(
+            "{heading}NATIVE_FINANCE_ENTRY_FAILED reason=ENTRY_FEE_EXCHANGE_TIME_STALE\n"
+        );
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert!(
+            diagnostic_lines(&report)[0].ends_with("lifecycle_reason=ENTRY_FEE_EXCHANGE_TIME_STALE")
+        );
+        for reason in [
+            "SECRET_PASSWORD",
+            "ENTRY_FEE_EXCHANGE_TIME_STALE secret=payload",
+        ] {
+            let output = format!("{heading}NATIVE_FINANCE_ENTRY_FAILED reason={reason}\n");
+            assert!(lifecycle_failure_reason(&output, test).is_none());
+        }
     }
 
     #[test]
