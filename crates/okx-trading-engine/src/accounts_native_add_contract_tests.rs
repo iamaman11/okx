@@ -102,7 +102,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         recover_dated_ack(&fixture, &original, OPEN_ORDER, direction).await;
     }
     let original_stop_client = format!("s{}", &original.client_order_id[..31]);
-    let opened_at = jiff::Timestamp::now().as_millisecond();
+    let opened_at = recorded_fill_before_snapshot(instrument);
     snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
     history_for_side(
         &fixture.feed,
@@ -408,7 +408,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         }
         let add_stop_client = format!("s{}", &added.client_order_id[..31]);
         assert_ne!(add_stop_client, original_stop_client);
-        let added_at = jiff::Timestamp::now().as_millisecond();
+        let added_at = recorded_fill_before_snapshot(instrument);
         // Independent cashflow: each 0.1 * 0.01 BTC * 1000 entry costs
         // 1 USDT notional + 0.0005 fee. Total equity loses only the two fees.
         snapshot_for_side(&fixture.feed, instrument, "99.999", "0.2", direction);

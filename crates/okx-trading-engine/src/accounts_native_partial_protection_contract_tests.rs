@@ -380,7 +380,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         super::native_add::recover_dated_ack(&fixture, &original, OPEN_ORDER, direction).await;
     }
     let stop_client = format!("s{}", &original.client_order_id[..31]);
-    let opened_at = jiff::Timestamp::now().as_millisecond();
+    let opened_at = recorded_fill_before_snapshot(instrument);
     snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
     history_for_side(
         &fixture.feed,
@@ -472,7 +472,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     let unchanged = intent(&fixture, reduction).await;
     assert_eq!(unchanged.state, reducing.state);
     assert_eq!(unchanged.revision, reducing.revision);
-    let reduced_at = jiff::Timestamp::now().as_millisecond();
+    let reduced_at = recorded_fill_before_snapshot(instrument);
     if dated {
         // Dated history requires the independently verified order identity.
         reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);

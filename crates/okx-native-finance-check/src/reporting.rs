@@ -177,6 +177,7 @@ fn known_capture_reason(reason: &str) -> Option<&'static str> {
         "SOURCE_TIMESTAMP_INVALID",
         "SOURCE_GENERATION_OVERFLOW",
         "HISTORY_OUTSIDE_EXCHANGE_RETENTION_NOT_PROVEN",
+        "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT",
         "FUTURES_BASIS_ANCHOR_UNRECONCILED",
         "FUTURES_BASIS_ATTRIBUTION_UNRECONCILED",
         "FUTURES_BASIS_CLOSE_PNL_UNRECONCILED",
@@ -1005,6 +1006,16 @@ mod tests {
         assert!(diagnostic_lines(&report)[0].ends_with(
             "capture_phase=reduce_close_fill capture_reason=FUTURES_HISTORY_PAIR_UNAVAILABLE"
         ));
+        let opening = format!(
+            "{heading}NATIVE_FINANCE_CAPTURE_FAILED phase=reduce_open_fill reason=FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT\n"
+        );
+        assert_eq!(
+            capture_failure(&opening, test),
+            Some((
+                "reduce_open_fill",
+                "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT"
+            ))
+        );
         report["failed_witnesses"][0]["capture_reason"] = json!("SECRET_PASSWORD");
         assert!(!diagnostic_lines(&report)[0].contains("capture_reason="));
         for invalid in [

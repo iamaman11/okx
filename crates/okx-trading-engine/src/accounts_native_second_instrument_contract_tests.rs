@@ -428,7 +428,7 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     // Record the next external fill event before the independent owner
     // readback, not in the same instant as its following position snapshot.
-    let opened_at = jiff::Timestamp::now().as_millisecond();
+    let opened_at = super::filled_fixture::recorded_fill_before_snapshot(spec.instrument);
     let recovered = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())
@@ -594,7 +594,7 @@ async fn verify_contract(spec: ContractFixture) {
         let close_id = close["intent_id"].as_str().unwrap();
         assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
 
-        let closed_at = jiff::Timestamp::now().as_millisecond();
+        let closed_at = super::filled_fixture::recorded_fill_before_snapshot(spec.instrument);
         let original_close = fixture
             .owner
             .lookup_intent(

@@ -506,6 +506,22 @@ pub(super) fn get(
     });
 }
 
+/// The positive dated lifecycle transcript reports an already completed venue
+/// fill and bill before the subsequent account observation. These are distinct
+/// source milliseconds even when the real Windows clock has not ticked between
+/// constructing the two raw responses. Do not shift production clocks or
+/// explicit negative/replay event timestamps.
+pub(super) fn recorded_fill_before_snapshot(instrument: &str) -> i64 {
+    let at = jiff::Timestamp::now().as_millisecond();
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument).unwrap();
+    if contract.fill_partition() == "FUTURES" {
+        at.checked_sub(1)
+            .expect("preceding recorded venue millisecond")
+    } else {
+        at
+    }
+}
+
 /// One independently timestamped balance and position snapshot. Repetition is
 /// explicit at the caller: each item names a real production assessment.
 pub(crate) fn snapshot(feed: &RecordedAccountHttp, equity: &str, quantity: &str) {
