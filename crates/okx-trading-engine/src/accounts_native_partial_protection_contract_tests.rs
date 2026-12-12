@@ -188,6 +188,7 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
     // A real failed stop creates a durable incident. The emergency readback
     // discovers a late fill before finance has ingested its additional 0.06.
     // Venue 0.1 versus SQL 0.04 cannot authorize a guessed safety Close.
+    // The entire 0.1 order has filled, so OKX reports filled, not canceled.
     let late_at = jiff::Timestamp::now().as_millisecond();
     order_cumulative(
         &fixture.feed,
@@ -199,7 +200,7 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
     );
     live_stop(&fixture.feed, &stop_client, "0.04", "canceled");
     snapshot(&fixture.feed, "99.9998", "0.04");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     let failed = status(&fixture, &entry).await;
     assert_failure_fence(&failed);
     assert_eq!(
@@ -240,9 +241,9 @@ async fn risk_book_contract_native_partial_stop_and_late_fill_keep_durable_failu
         .unwrap();
     assert_eq!(later.state, "live");
     assert_eq!(later.size, "0.04");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     snapshot(&fixture.feed, "99.9995", "0.1");
-    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "canceled", "0.1");
+    order_cumulative(&fixture.feed, OPEN_ORDER, "buy", late_at, "filled", "0.1");
     let replay = status(&fixture, &entry).await;
     assert_failure_fence(&replay);
     assert_eq!(
