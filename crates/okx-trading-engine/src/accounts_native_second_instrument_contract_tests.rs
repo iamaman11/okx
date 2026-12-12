@@ -99,6 +99,15 @@ async fn risk_book_contract_native_ltc_maker_short_full_lifecycle() {
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_permission() {
+    verify_dated_contract(LifecycleSide::Long).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_dated_maker_short_full_lifecycle() {
+    verify_dated_contract(LifecycleSide::Short).await;
+}
+
+async fn verify_dated_contract(direction: LifecycleSide) {
     // A deterministic synthetic future expiry relative to the test clock.
     // The string has process lifetime, as do the other recorded market IDs.
     static DATED: std::sync::LazyLock<(String, i64)> = std::sync::LazyLock::new(|| {
@@ -129,7 +138,7 @@ async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_pe
         ask: "1000",
         bid: "999.9",
         tick: "0.1",
-        stop: "900",
+        stop: direction.stop(),
         contract_value: "0.01",
         expiry: Some(DATED.1),
         notional: "1",
@@ -137,7 +146,7 @@ async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_pe
         total: "1.0005",
         remaining: "8.9995",
         risk: "0.102",
-        direction: LifecycleSide::Long,
+        direction,
     })
     .await;
 }

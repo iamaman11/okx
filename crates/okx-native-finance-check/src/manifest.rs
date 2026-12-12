@@ -123,6 +123,10 @@ const DATED_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
 };
+const DATED_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_dated_maker_short_full_lifecycle",
+};
 const DATED_CLOSE_AFTER_RESET: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_account_source_scope_tests::native_futures_owned_entry_fee_uses_existing_financial_receipt",
@@ -575,6 +579,7 @@ pub const CONTRACTS: &[Contract] = &[
             SECOND_SPEC_COMPONENT,
             SECOND_SPEC_PUBLIC,
             DATED_SPEC_PUBLIC,
+            DATED_SHORT_LIFECYCLE,
             ETH_SHORT_LIFECYCLE,
             LTC_SHORT_LIFECYCLE,
         ],
@@ -835,6 +840,7 @@ pub const CONTRACTS: &[Contract] = &[
             LIFECYCLE,
             SHORT_LIFECYCLE,
             DATED_SPEC_PUBLIC,
+            DATED_SHORT_LIFECYCLE,
             ETH_SHORT_LIFECYCLE,
             LTC_SHORT_LIFECYCLE,
         ],

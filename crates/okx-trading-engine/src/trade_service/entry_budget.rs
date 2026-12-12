@@ -260,7 +260,7 @@ impl EntryCostProof {
     /// A narrow source-backed first production lane: authenticated 2-level
     /// OKX linear USDT-settled contract, no auto-borrow/liabilities,
     /// buy with an exchange-enforced maximum price, or ordinary linear
-    /// USDT SWAP short with an immutable maker-only resting price. It never
+    /// USDT SWAP/FUTURES short with an immutable maker-only resting price. It never
     /// applies to immediately executable sells or other unproved models.
     /// We require enough own *available* USDT for the full notional + fee;
     /// this deliberately over-collateralizes compared with leverage, rather
@@ -284,14 +284,15 @@ impl EntryCostProof {
         // instead of matching it as taker; the resting maker sets the price.
         // The typed PlaceOrderRequest sends post_only, with the documented
         // default pxAmendType=0 and no automatic repricing or RPI access.
-        // Require the original ordinary perpetual family and underlying.
+        // Require the original ordinary contract family and underlying.
         // The shared entry rules below independently verify exact instrument,
-        // settlement, contract units and immutable price/size quantization.
+        // expiry, settlement, contract units and price/size quantization.
+        let dated = rules.instrument.instrument_type == okx_observation::InstrumentType::Futures;
         let fixed_maker_sell = plan.side == "sell"
             && plan.position_side == "short"
             && order_type == "post_only"
-            && rules.instrument.instrument_type == okx_observation::InstrumentType::Swap
-            && instrument.strip_suffix("-SWAP").is_some_and(|family| {
+            && (dated || rules.instrument.instrument_type == okx_observation::InstrumentType::Swap)
+            && instrument.rsplit_once('-').is_some_and(|(family, _)| {
                 rules.instrument.instrument_family.as_deref() == Some(family)
                     && rules.instrument.underlying.as_deref() == Some(family)
             })
@@ -318,19 +319,20 @@ impl EntryCostProof {
         {
             return Err("ENTRY_ACCOUNT_MODE_SOURCE_UNSUPPORTED".into());
         }
-        // The dated lifecycle currently reconciles one owned side only.
-        // Do not admit an opening against a short or ambiguous venue side.
-        if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures
+        // Dated contracts retain the independently verified one-side scope
+        // in hedge mode. Both directions use the same owned-lot lifecycle.
+        if dated
             && (account.position_mode != "long_short_mode"
+                || !matches!(plan.position_side.as_str(), "long" | "short")
                 || snapshot.positions.iter().any(|position| {
                     position.instrument_id == instrument
                         && (dec(&position.position).is_err()
-                            || (position.position_side != "long"
+                            || (position.position_side != plan.position_side
                                 && dec(&position.position).ok() != Some(Decimal::ZERO)))
                 })
                 || snapshot.pending_orders.iter().any(|order| {
                     order.instrument_id == instrument
-                        && order.position_side.as_deref() != Some("long")
+                        && order.position_side.as_deref() != Some(plan.position_side.as_str())
                 }))
         {
             return Err("ENTRY_FUTURES_POSITION_SCOPE_UNSUPPORTED".into());
@@ -405,7 +407,11 @@ impl EntryCostProof {
         // request semantics, not just to the common fee/account sources.
         let source_digest = if fixed_maker_sell {
             digest(&(
-                "okx.linear-usdt-swap-fixed-maker-sell/v1",
+                if dated {
+                    "okx.linear-usdt-futures-fixed-maker-sell/v1"
+                } else {
+                    "okx.linear-usdt-swap-fixed-maker-sell/v1"
+                },
                 source_digest,
                 order_type,
                 &plan.side,
@@ -417,7 +423,9 @@ impl EntryCostProof {
             source_digest
         };
         self.extra_immediate_fees = EntryCostEvidence::NotApplicable {
-            basis: if fixed_maker_sell {
+            basis: if fixed_maker_sell && dated {
+                "linear-usdt-futures:fixed-maker-sell-fee-covered-by-quote"
+            } else if fixed_maker_sell {
                 "linear-usdt-swap:fixed-maker-sell-fee-covered-by-quote"
             } else if rules.instrument.instrument_type == okx_observation::InstrumentType::Futures {
                 "linear-usdt-futures:maker-taker-fee-covered-by-quote"
@@ -1259,10 +1267,38 @@ mod tests {
         };
         let (dated, _) = assess_dated(&dated_rules).unwrap();
         assert_eq!(dated.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        let assess_dated_short = |rules: &okx_observation::InstrumentRulesSnapshot, kind| {
+            assess_order(
+                &short,
+                EntryAssessmentSources {
+                    instrument: &dated_id,
+                    order_type: kind,
+                    rules,
+                    fees: &dated_fees,
+                    account: &config,
+                    snapshot: &snap,
+                    conversion: &current_fx,
+                    leverage: d("2"),
+                    verified_uid: &uid,
+                    observed_at_ms: at.as_millisecond(),
+                },
+            )
+        };
+        let (dated_short, _) = assess_dated_short(&dated_rules, "post_only").unwrap();
+        assert_eq!(dated_short.proven_upper_usd().unwrap(), Some(d("10.005021")));
+        assert_ne!(dated_short, dated);
+        assert_eq!(
+            assess_dated_short(&dated_rules, "limit").unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
         let mut invalid = dated_rules.clone();
         invalid.instrument.expiry_time_ms = Some((expiry + 86_400_000).to_string());
         assert_eq!(
             assess_dated(&invalid).unwrap_err(),
+            "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
+        );
+        assert_eq!(
+            assess_dated_short(&invalid, "post_only").unwrap_err(),
             "ENTRY_FUTURES_EXPIRY_UNVERIFIED"
         );
         invalid = dated_rules.clone();
