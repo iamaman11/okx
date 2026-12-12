@@ -629,19 +629,17 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
             1
         );
     }
-    if !dated && direction == LifecycleSide::Long {
-        close_market_for_instrument(&socket, &public, 4, instrument).await;
-        repeat_partial_reduce(&fixture, &entry, &stop_client, direction).await;
-        assert_eq!(
-            fixture
-                .owner
-                .campaign_summary(fixture.campaign.clone())
-                .await
-                .unwrap(),
-            before,
-            "a second verified reduction retains the original entry reservation"
-        );
-    }
+    close_market_for_instrument(&socket, &public, 4, instrument).await;
+    repeat_partial_reduce(&fixture, instrument, &entry, &stop_client, direction, dated).await;
+    assert_eq!(
+        fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap(),
+        before,
+        "a second verified reduction retains the original entry reservation"
+    );
     assert_transcript_consumed(&fixture);
     if let Some(reference) = reference {
         reference.assert_consumed(2);
@@ -660,18 +658,20 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
 // amendment as its baseline. No fixture-side SQL mutation or synthetic ACK.
 async fn repeat_partial_reduce(
     fixture: &NativeFixture,
+    instrument: &str,
     entry: &str,
     stop_client: &str,
     direction: LifecycleSide,
+    dated: bool,
 ) {
     const SECOND_ORDER: &str = "native-second-reduce";
     fixture.feed.expect_current_public_clock();
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9993", "0.06", direction);
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9993", "0.06", direction);
+    snapshot_for_side(&fixture.feed, instrument, "99.9993", "0.06", direction);
+    snapshot_for_side(&fixture.feed, instrument, "99.9993", "0.06", direction);
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
-        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+        expected_body: json!({"instId":instrument,"tdMode":"cross",
             "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),
             "posSide":direction.position(),"ordType":"ioc","sz":"0.02",
             "px":direction.exit_price()}),
@@ -681,7 +681,7 @@ async fn repeat_partial_reduce(
     fixture.feed.arm_lost_next_create_ack();
     let reduce: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_second_reduce_resize",
-        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
+        "operation":"reduce","strategy_instance":"manual","instrument":instrument,
         "side":direction.position(),"sizing":{"contracts":"0.02"},
         "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
         "expires_in_ms":10000
@@ -698,11 +698,28 @@ async fn repeat_partial_reduce(
     );
     let reduction = sent["intent_id"].as_str().unwrap();
     let reducing = intent(fixture, reduction).await;
-    let at = jiff::Timestamp::now().as_millisecond();
-    snapshot_for_side(&fixture.feed, INSTRUMENT, "99.9992", "0.04", direction);
+    let at = recorded_fill_before_snapshot(instrument);
+    if dated {
+        reduce_order_for_size(
+            &fixture.feed,
+            instrument,
+            SECOND_ORDER,
+            "0.02",
+            at,
+            direction,
+        );
+        let (observed, _) = fixture
+            .trade
+            .observe_intent_order(&fixture._account, reducing.clone())
+            .await
+            .unwrap();
+        assert_eq!(observed.exchange_order_id.as_deref(), Some(SECOND_ORDER));
+        assert_eq!(observed.state, okx_trade_execution::IntentState::Filled);
+    }
+    snapshot_for_side(&fixture.feed, instrument, "99.9992", "0.04", direction);
     history_amount_for_contract(
         &fixture.feed,
-        INSTRUMENT,
+        instrument,
         Some((SECOND_ORDER, "resize-reduce-second", direction.exit(), at)),
         "0.02",
         "-0.0001",
@@ -713,7 +730,7 @@ async fn repeat_partial_reduce(
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/amend-algos".into(),
-        expected_body: json!({"instId":INSTRUMENT,"algoId":STOP,
+        expected_body: json!({"instId":instrument,"algoId":STOP,
             "reqId":reducing.client_order_id,"newSz":"0.04","cxlOnFail":false}),
         raw_response: envelope(json!([{"algoId":STOP,
             "reqId":reducing.client_order_id,"sCode":"0"}])),
@@ -726,16 +743,16 @@ async fn repeat_partial_reduce(
     ] {
         reduce_order_for_size(
             &fixture.feed,
-            INSTRUMENT,
+            instrument,
             SECOND_ORDER,
             "0.02",
             at,
             direction,
         );
-        status_finance_for_contract(&fixture.feed, INSTRUMENT, "99.9992", "0.04", direction);
+        status_finance_for_contract(&fixture.feed, instrument, "99.9992", "0.04", direction);
         live_stop_for_contract(
             &fixture.feed,
-            INSTRUMENT,
+            instrument,
             stop_client,
             size,
             "live",
@@ -759,7 +776,7 @@ async fn repeat_partial_reduce(
             durable_size
         );
     }
-    assert_reserved_contract_lot(fixture, INSTRUMENT, entry, Decimal::new(4, 2)).await;
+    assert_reserved_contract_lot(fixture, instrument, entry, Decimal::new(4, 2)).await;
     let posts = fixture.feed.outbound_posts.lock().unwrap();
     assert_eq!(posts.len(), 5);
     assert_eq!(
