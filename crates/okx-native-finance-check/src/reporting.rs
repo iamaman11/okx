@@ -874,7 +874,10 @@ mod tests {
         let second_instrument =
             "crates/okx-trading-engine/src/accounts_native_second_instrument_contract_tests.rs";
         let output = format!("{heading}thread '{test}' panicked at {second_instrument}:543:10:\n");
-        assert_eq!(panic_site(&output, test), Some((second_instrument, 543, 10)));
+        assert_eq!(
+            panic_site(&output, test),
+            Some((second_instrument, 543, 10))
+        );
         let foreign = format!("{heading}thread 'another::witness' panicked at {file}:543:10:\n");
         assert!(panic_site(&foreign, test).is_none());
         let conflicting = format!(
