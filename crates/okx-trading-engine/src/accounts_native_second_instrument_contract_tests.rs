@@ -108,6 +108,10 @@ async fn risk_book_contract_native_dated_maker_short_full_lifecycle() {
 }
 
 async fn verify_dated_contract(direction: LifecycleSide) {
+    verify_contract(dated_spec(direction)).await;
+}
+
+fn dated_spec(direction: LifecycleSide) -> ContractFixture {
     // A deterministic synthetic future expiry relative to the test clock.
     // The string has process lifetime, as do the other recorded market IDs.
     static DATED: std::sync::LazyLock<(String, i64)> = std::sync::LazyLock::new(|| {
@@ -130,7 +134,7 @@ async fn verify_dated_contract(direction: LifecycleSide) {
             expiry,
         )
     });
-    verify_contract(ContractFixture {
+    ContractFixture {
         instrument: &DATED.0,
         index: "BTC-USDT",
         product: "FUTURES",
@@ -147,18 +151,26 @@ async fn verify_dated_contract(direction: LifecycleSide) {
         remaining: "8.9995",
         risk: "0.102",
         direction,
-    })
-    .await;
+    }
 }
 
-async fn verify_contract(spec: ContractFixture) {
-    let mut fixture = fixture().await;
+async fn opened_contract_market(
+    fixture: &mut NativeFixture,
+    spec: ContractFixture,
+    reference_reads: usize,
+) -> (
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    Arc<RecordedWsConnector>,
+    okx_market_runtime::PublicWsHandle,
+    Arc<SecondReferenceHttp>,
+) {
     // Opening is financial evidence and does not require the unrelated BTC
     // market task. Use its same production maintenance call directly, then
     // start only the market owner for the contract under test.
-    install_fixture_opening(&fixture).await;
+    install_fixture_opening(fixture).await;
 
-    let (market, public, socket, reference_http) = second_market(spec).await;
+    let (market, public, socket, reference_http) = second_market(spec, reference_reads).await;
     let mut updates = public.subscribe_market_updates();
     let (stop, stopped) = watch::channel(false);
     let market_task = tokio::spawn(async move { market.run(stopped).await.unwrap() });
@@ -193,6 +205,49 @@ async fn verify_contract(spec: ContractFixture) {
         .update_governance(&fixture.authority)
         .await
         .unwrap();
+
+    (stop, market_task, socket, public, reference_http)
+}
+
+pub(super) async fn opened_dated_add_market(
+    fixture: &mut NativeFixture,
+    direction: LifecycleSide,
+) -> (
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    Arc<RecordedWsConnector>,
+    okx_market_runtime::PublicWsHandle,
+    Arc<SecondReferenceHttp>,
+    &'static str,
+) {
+    let spec = dated_spec(direction);
+    let (stop, task, socket, public, reference) =
+        opened_contract_market(fixture, spec, 2).await;
+    fixture.authority.state.revision += 1;
+    fixture.authority.state.accounts[0].policy_revision = fixture.authority.state.revision;
+    fixture.authority.state.accounts[0]
+        .limits
+        .allowed_instruments
+        .push(spec.instrument.into());
+    fixture
+        .trade
+        .update_governance(&fixture.authority)
+        .await
+        .unwrap();
+    *fixture.market_boundary.market_quote.lock().unwrap() = Some(ExecuteMarketQuote {
+        instrument: spec.instrument,
+        index: spec.index,
+        ask: spec.ask,
+        bid: spec.bid,
+    });
+    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
+    (stop, task, socket, public, reference, spec.instrument)
+}
+
+async fn verify_contract(spec: ContractFixture) {
+    let mut fixture = fixture().await;
+    let (stop, market_task, socket, public, reference_http) =
+        opened_contract_market(&mut fixture, spec, 1).await;
 
     // The same supported product is still forbidden unless this account's
     // actual governance explicitly permits its different instrument ID.
@@ -673,8 +728,7 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert_eq!(fixture.feed.unconsumed_public_clock(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
-    assert_eq!(reference_http.reads.load(Ordering::SeqCst), 2);
-    assert!(reference_http.pages.lock().unwrap().is_empty());
+    reference_http.assert_consumed(2);
     stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(3), market_task)
         .await
@@ -791,10 +845,17 @@ fn leverage(spec: ContractFixture, feed: &RecordedAccountHttp) {
     });
 }
 
-struct SecondReferenceHttp {
+pub(super) struct SecondReferenceHttp {
     pages: Mutex<std::collections::VecDeque<(&'static str, Vec<u8>)>>,
     reads: AtomicUsize,
 }
+impl SecondReferenceHttp {
+    pub(super) fn assert_consumed(&self, reads: usize) {
+        assert_eq!(self.reads.load(Ordering::SeqCst), reads);
+        assert!(self.pages.lock().unwrap().is_empty());
+    }
+}
+
 impl HttpTransport for SecondReferenceHttp {
     fn send(&self, request: HttpRequest, _deadline: Instant) -> HttpSend<'_> {
         Box::pin(async move {
@@ -823,6 +884,7 @@ impl HttpTransport for SecondReferenceHttp {
 
 async fn second_market(
     spec: ContractFixture,
+    reference_reads: usize,
 ) -> (
     okx_market_runtime::PublicWsCoordinator,
     okx_market_runtime::PublicWsHandle,
@@ -842,7 +904,16 @@ async fn second_market(
         (json!([instrument]), json!([]))
     };
     let http = Arc::new(SecondReferenceHttp {
-        pages: Mutex::new([("SWAP", envelope(swap)), ("FUTURES", envelope(futures))].into()),
+        pages: Mutex::new(
+            (0..reference_reads)
+                .flat_map(|_| {
+                    [
+                        ("SWAP", envelope(swap.clone())),
+                        ("FUTURES", envelope(futures.clone())),
+                    ]
+                })
+                .collect(),
+        ),
         reads: AtomicUsize::new(0),
     });
     let environment = OkxEnvironment::new(okx_api::Region::Global, false);

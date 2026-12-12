@@ -1123,11 +1123,11 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
 
     // Independent price oracle: reverse price moves for Short while
     // retaining the exact same expected account cash and strategy PnL.
-    let (position, entry, exit, open_subtype, close_subtype, delivery_subtype, sign) = match direction
-    {
-        FuturesPositionSide::Long => ("long", "buy", "sell", "3", "5", "112", Decimal::ONE),
-        FuturesPositionSide::Short => ("short", "sell", "buy", "4", "6", "113", -Decimal::ONE),
-    };
+    let (position, entry, exit, open_subtype, close_subtype, delivery_subtype, sign) =
+        match direction {
+            FuturesPositionSide::Long => ("long", "buy", "sell", "3", "5", "112", Decimal::ONE),
+            FuturesPositionSide::Short => ("short", "sell", "buy", "4", "6", "113", -Decimal::ONE),
+        };
     let price = |long: i64, short: i64| {
         if direction == FuturesPositionSide::Long {
             long
@@ -1876,7 +1876,10 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         assert_eq!(lot.instance_id.as_deref(), Some("manual"));
         assert_eq!(lot.intent_id.as_deref(), Some("sequence-intent"));
         assert_eq!(lot.opened_at, 150);
-        assert_eq!(lot.cost, Decimal::from([first_reset, second_reset, second_reset][index]));
+        assert_eq!(
+            lot.cost,
+            Decimal::from([first_reset, second_reset, second_reset][index])
+        );
         assert_eq!(
             lot.remaining_qty,
             if index == 2 {

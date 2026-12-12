@@ -39,13 +39,15 @@ const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 // still below the ordinary four-way schedule. All real source deadlines,
 // exact witness membership, internal concurrency and resource limits stay.
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 38] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 40] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops",
     "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback",
     "accounts::native_trade_contracts::native_changed_source::risk_book_contract_native_changed_post_held_fee_releases_unsent_and_replans",
     "accounts::native_trade_contracts::native_diagnostics::risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_network_or_resend",
