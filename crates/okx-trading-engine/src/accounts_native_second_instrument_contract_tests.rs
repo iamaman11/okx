@@ -172,7 +172,8 @@ async fn opened_contract_market(
     // start only the market owner for the contract under test.
     install_fixture_opening(fixture).await;
 
-    let (market, public, socket, reference_http) = second_market(spec, reference_reads, lot, minimum).await;
+    let (market, public, socket, reference_http) =
+        second_market(spec, reference_reads, lot, minimum).await;
     let mut updates = public.subscribe_market_updates();
     let (stop, stopped) = watch::channel(false);
     let market_task = tokio::spawn(async move { market.run(stopped).await.unwrap() });

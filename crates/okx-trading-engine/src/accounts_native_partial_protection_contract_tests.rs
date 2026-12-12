@@ -541,7 +541,14 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     ] {
         reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
         status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
-        live_stop_for_contract(&fixture.feed, instrument, &stop_client, size, "live", direction);
+        live_stop_for_contract(
+            &fixture.feed,
+            instrument,
+            &stop_client,
+            size,
+            "live",
+            direction,
+        );
         let readback = status(&fixture, reduction).await;
         assert_eq!(
             readback["data"]["protection_adjustment"]["state"], expected,
