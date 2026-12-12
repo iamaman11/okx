@@ -221,8 +221,7 @@ pub(super) async fn opened_dated_add_market(
     &'static str,
 ) {
     let spec = dated_spec(direction);
-    let (stop, task, socket, public, reference) =
-        opened_contract_market(fixture, spec, 2).await;
+    let (stop, task, socket, public, reference) = opened_contract_market(fixture, spec, 2).await;
     fixture.authority.state.revision += 1;
     fixture.authority.state.accounts[0].policy_revision = fixture.authority.state.revision;
     fixture.authority.state.accounts[0]

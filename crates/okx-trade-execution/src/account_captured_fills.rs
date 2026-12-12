@@ -215,7 +215,7 @@ impl AccountStore {
         .ok_or(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))?;
         let operation_matches = match effect {
             crate::finance::FuturesHistoricalEffect::Open => {
-                owner.risk_increase && owner.plan.operation == "open"
+                owner.risk_increase && matches!(owner.plan.operation.as_str(), "open" | "add")
             }
             crate::finance::FuturesHistoricalEffect::Reduce { .. } => {
                 !owner.risk_increase && matches!(owner.plan.operation.as_str(), "close" | "reduce")

@@ -41,7 +41,15 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             let (stop, task, socket, public, reference, instrument) =
                 super::native_second_instrument::opened_dated_add_market(&mut fixture, direction)
                     .await;
-            (stop, task, socket, public, instrument, None, Some(reference))
+            (
+                stop,
+                task,
+                socket,
+                public,
+                instrument,
+                None,
+                Some(reference),
+            )
         } else {
             let reference = Arc::new(AddReferenceHttp::new());
             let client = okx_api::OkxPublicClient::with_http_transport(
@@ -52,7 +60,15 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             .unwrap();
             let (stop, task, socket, public) =
                 opened_market_with_public_client(&mut fixture, Some(client)).await;
-            (stop, task, socket, public, INSTRUMENT, Some(reference), None)
+            (
+                stop,
+                task,
+                socket,
+                public,
+                INSTRUMENT,
+                Some(reference),
+                None,
+            )
         };
     // The opening/reference setup may outlast the five-second NAV bound.
     // Re-capture the finite original flat account before the first Execute.
@@ -76,6 +92,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     let timer_capture = account.recorded_capture_gate.write().await;
     *fixture.market_boundary.market.lock().unwrap() = None;
     let original = lookup(&fixture, &entry).await;
+    if dated {
+        recover_dated_ack(&fixture, &original, OPEN_ORDER, direction).await;
+    }
     let original_stop_client = format!("s{}", &original.client_order_id[..31]);
     let opened_at = jiff::Timestamp::now().as_millisecond();
     snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
@@ -260,7 +279,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         observed_position,
         direction,
     ); // entry quote
-    inventory_for_side(&fixture.feed, instrument, &[(STOP, &original_stop_client)], direction); // pre-reserve census
+    inventory_for_side(
+        &fixture.feed,
+        instrument,
+        &[(STOP, &original_stop_client)],
+        direction,
+    ); // pre-reserve census
     snapshot_for_side(
         &fixture.feed,
         instrument,
@@ -273,7 +297,12 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // post-HELD selected read
         record_contract_fee(&fixture.feed, instrument, &now); // post-HELD reassessment
         record_contract_leverage(&fixture.feed, instrument); // post-HELD reassessment
-        inventory_for_side(&fixture.feed, instrument, &[(STOP, &original_stop_client)], direction); // BEGIN_POST census
+        inventory_for_side(
+            &fixture.feed,
+            instrument,
+            &[(STOP, &original_stop_client)],
+            direction,
+        ); // BEGIN_POST census
         create_post(&fixture.feed, instrument, ADD_ORDER, direction);
         fixture.feed.arm_lost_next_create_ack();
     }
@@ -368,6 +397,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         assert_eq!(added.plan.operation, "add");
         assert_eq!(added.plan.strategy_instance, "manual");
         assert_eq!(added.plan.quantity, Decimal::new(1, 1));
+        if dated {
+            recover_dated_ack(&fixture, &added, ADD_ORDER, direction).await;
+        }
         let add_stop_client = format!("s{}", &added.client_order_id[..31]);
         assert_ne!(add_stop_client, original_stop_client);
         let added_at = jiff::Timestamp::now().as_millisecond();
@@ -600,6 +632,36 @@ async fn refresh_closed_entry_readiness(
         .expect(
             "one production maintenance refresh over closed original fill/bill/settlement facts",
         );
+}
+
+// The original FUTURES fill/bill replay requires a verified venue order
+// ID, not merely a matching client ID in the signed history. Model the
+// independent order readback after the lost ACK, before the next fill.
+async fn recover_dated_ack(
+    fixture: &NativeFixture,
+    intent: &okx_trade_execution::StoredIntent,
+    order_id: &str,
+    direction: LifecycleSide,
+) {
+    assert_eq!(intent.state, okx_trade_execution::IntentState::Unknown);
+    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    fixture.feed.expect_get(RecordedGet {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        required_query: vec![("instId".into(), intent.instrument_id.clone())],
+        raw_response: envelope(json!([{"instId":intent.instrument_id,
+            "ordId":order_id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.entry(),
+            "posSide":direction.position(),"tdMode":"cross","ordType":direction.entry_type(),
+            "px":"1000","sz":"0.1","accFillSz":"0","avgPx":"","state":"live","cTime":at,"uTime":at}])),
+    });
+    let (observed, _) = fixture
+        .trade
+        .observe_intent_order(&fixture._account, intent.clone())
+        .await
+        .unwrap();
+    assert_eq!(observed.state, okx_trade_execution::IntentState::Acknowledged);
+    assert_eq!(observed.exchange_order_id.as_deref(), Some(order_id));
+    assert_consumed(fixture);
 }
 
 async fn create_entry(
