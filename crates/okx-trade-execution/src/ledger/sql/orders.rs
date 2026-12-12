@@ -117,9 +117,39 @@ impl AccountStore {
         if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
         }
+        if cash.is_some() && scope.is_none() {
+            return Err(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"));
+        }
+        let (regression, fill_identity_conflict) = if cash.is_some() {
+            (
+                "SPOT_ORDER_READBACK_FILL_REGRESSION",
+                "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
+            )
+        } else {
+            (
+                "ORDER_READBACK_FILL_REGRESSION",
+                "ORDER_READBACK_FILL_IDENTITY_CONFLICT",
+            )
+        };
+        let prior: Option<(String, String, String, String)> = match scope {
+            Some((installation, account)) => tx
+                .query_row(
+                    "SELECT intent_id,client_order_id,filled_qty,state FROM orders
+                     WHERE installation_id=?1 AND account_key=?2 AND order_id=?3",
+                    params![installation, account, order_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?,
+            None => tx
+                .query_row(
+                    "SELECT intent_id,client_order_id,filled_qty,state FROM orders
+                     WHERE order_id=?1",
+                    [order_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?,
+        };
         if let Some((original_state, exchange_order_id)) = cash {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
             if exchange_order_id
                 .as_deref()
                 .is_some_and(|id| id != order_id)
@@ -138,14 +168,6 @@ impl AccountStore {
             if !valid {
                 return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_INVALID"));
             }
-            let prior: Option<(String, String, String, String)> = tx
-                .query_row(
-                    "SELECT intent_id,client_order_id,filled_qty,state FROM orders
-                     WHERE installation_id=?1 AND account_key=?2 AND order_id=?3",
-                    params![installation, account, order_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()?;
             if original_state.terminal() {
                 // A terminal replay is evidence verification, never another
                 // lifecycle transition or an opportunity to rewrite fills.
@@ -163,33 +185,42 @@ impl AccountStore {
                 }
                 return Ok(false);
             }
-            if let Some((_, _, filled, _)) = prior
-                && cumulative_fill < decimal(filled)?
-            {
-                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
-            }
-            // Captured executions can precede an independently read order.
-            // A stale cumulative quantity cannot erase those signed facts.
-            let mut query = tx.prepare(
+        }
+        // Every ordinary order shares the same monotonic cumulative-fill
+        // rule. Neither a stale signed GET nor the same nonterminal state
+        // can erase a previously observed or independently captured fill.
+        if let Some((_, _, filled, _)) = prior
+            && cumulative_fill < decimal(filled)?
+        {
+            return Err(StoreError::Invalid(regression));
+        }
+        let (sql, args): (&str, Vec<rusqlite::types::Value>) = match scope {
+            Some((installation, account)) => (
                 "SELECT exchange_order_id,qty FROM fills
                  WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3",
-            )?;
+                vec![installation.into(), account.into(), id.into()],
+            ),
+            None => (
+                "SELECT exchange_order_id,qty FROM fills WHERE intent_id=?1",
+                vec![id.into()],
+            ),
+        };
+        {
+            let mut query = tx.prepare(sql)?;
             let mut captured = Decimal::ZERO;
-            for row in query.query_map(params![installation, account, id], |r| {
+            for row in query.query_map(rusqlite::params_from_iter(args), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })? {
                 let (fill_order, qty) = row?;
                 if fill_order != order_id {
-                    return Err(StoreError::Invalid(
-                        "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
-                    ));
+                    return Err(StoreError::Invalid(fill_identity_conflict));
                 }
                 captured = captured
                     .checked_add(decimal(qty)?)
                     .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
             }
             if cumulative_fill < captured {
-                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_REGRESSION"));
+                return Err(StoreError::Invalid(regression));
             }
         }
         let changed=match scope {
