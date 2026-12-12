@@ -73,6 +73,31 @@ async fn risk_book_contract_native_eth_maker_short_full_lifecycle() {
 }
 
 #[tokio::test]
+async fn risk_book_contract_native_ltc_maker_short_full_lifecycle() {
+    // Synthetic recorded prices isolate instrument identity; the separate
+    // entry-budget test covers different contract units and tick sizes.
+    verify_contract(ContractFixture {
+        instrument: "LTC-USDT-SWAP",
+        index: "LTC-USDT",
+        product: "SWAP",
+        base: "LTC",
+        ask: "1000",
+        bid: "999.9",
+        tick: "0.1",
+        stop: "1100",
+        contract_value: "0.01",
+        expiry: None,
+        notional: "1",
+        fee: "0.0005",
+        total: "1.0005",
+        remaining: "8.9995",
+        risk: "0.102",
+        direction: LifecycleSide::Short,
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_public_dated_instrument_spec_precision_and_permission() {
     // A deterministic synthetic future expiry relative to the test clock.
     // The string has process lifetime, as do the other recorded market IDs.

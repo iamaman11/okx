@@ -259,8 +259,8 @@ impl EntryCostProof {
 
     /// A narrow source-backed first production lane: authenticated 2-level
     /// OKX linear USDT-settled contract, no auto-borrow/liabilities,
-    /// buy with an exchange-enforced maximum price, or ordinary BTC/ETH
-    /// SWAP short with an immutable maker-only resting price. It never
+    /// buy with an exchange-enforced maximum price, or ordinary linear
+    /// USDT SWAP short with an immutable maker-only resting price. It never
     /// applies to immediately executable sells or other unproved models.
     /// We require enough own *available* USDT for the full notional + fee;
     /// this deliberately over-collateralizes compared with leverage, rather
@@ -284,12 +284,17 @@ impl EntryCostProof {
         // instead of matching it as taker; the resting maker sets the price.
         // The typed PlaceOrderRequest sends post_only, with the documented
         // default pxAmendType=0 and no automatic repricing or RPI access.
-        // Keep this first lane within ordinary crypto perpetual contracts.
+        // Require the original ordinary perpetual family and underlying.
+        // The shared entry rules below independently verify exact instrument,
+        // settlement, contract units and immutable price/size quantization.
         let fixed_maker_sell = plan.side == "sell"
             && plan.position_side == "short"
             && order_type == "post_only"
             && rules.instrument.instrument_type == okx_observation::InstrumentType::Swap
-            && matches!(instrument, "BTC-USDT-SWAP" | "ETH-USDT-SWAP")
+            && instrument.strip_suffix("-SWAP").is_some_and(|family| {
+                rules.instrument.instrument_family.as_deref() == Some(family)
+                    && rules.instrument.underlying.as_deref() == Some(family)
+            })
             && rules.instrument.rule_type.as_deref() == Some("normal")
             && rules.instrument.upcoming_rule_changes.is_empty();
         if plan.side == "sell" && !fixed_maker_sell {
@@ -1137,6 +1142,8 @@ mod tests {
         );
         let mut maker_rules = rules.clone();
         maker_rules.instrument.rule_type = Some("normal".into());
+        maker_rules.instrument.instrument_family = Some("BTC-USDT".into());
+        maker_rules.instrument.underlying = Some("BTC-USDT".into());
         let maker_short = applicant
             .clone()
             .attest_linear_usdt_sources(
@@ -1321,6 +1328,54 @@ mod tests {
         .unwrap();
         assert_eq!(alt_cost.quote.notional_usdt, d("1"));
         assert_eq!(alt_cost.proven_upper_usd().unwrap(), Some(d("1.0005")));
+        // The same ordinary maker proof must use the different contract
+        // units and exact authenticated family rather than a ticker allowlist.
+        let alt_short = IntentPlan {
+            side: "sell".into(),
+            position_side: "short".into(),
+            ..alt_plan.clone()
+        };
+        let assess_short = |rules: &okx_observation::InstrumentRulesSnapshot| {
+            assess_order(
+                &alt_short,
+                EntryAssessmentSources {
+                    instrument: "LTC-USDT-SWAP",
+                    order_type: "post_only",
+                    rules,
+                    fees: &alt_fees,
+                    account: &config,
+                    snapshot: &snap,
+                    conversion: &current_fx,
+                    leverage: d("2"),
+                    verified_uid: &uid,
+                    observed_at_ms: at.as_millisecond(),
+                },
+            )
+        };
+        let mut ordinary = alt_rules.clone();
+        ordinary.instrument.rule_type = Some("normal".into());
+        ordinary.instrument.instrument_family = Some("LTC-USDT".into());
+        ordinary.instrument.underlying = Some("LTC-USDT".into());
+        let (short_cost, _) = assess_short(&ordinary).unwrap();
+        assert_eq!(short_cost.proven_upper_usd().unwrap(), Some(d("1.0005")));
+        let mut foreign = ordinary.clone();
+        foreign.instrument.instrument_family = Some("BTC-USDT".into());
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        foreign = ordinary.clone();
+        foreign.instrument.underlying = None;
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
+        foreign = ordinary;
+        foreign.instrument.rule_type = Some("pre_market".into());
+        assert_eq!(
+            assess_short(&foreign).unwrap_err(),
+            "ENTRY_SELL_PRICE_UPPER_UNPROVEN"
+        );
         assert_ne!(
             first_cost.quote.total_usdt, alt_cost.quote.total_usdt,
             "contract metadata must determine sizing and fees"

@@ -115,6 +115,10 @@ const ETH_SHORT_LIFECYCLE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle",
 };
+const LTC_SHORT_LIFECYCLE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_ltc_maker_short_full_lifecycle",
+};
 const DATED_SPEC_PUBLIC: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
@@ -572,6 +576,7 @@ pub const CONTRACTS: &[Contract] = &[
             SECOND_SPEC_PUBLIC,
             DATED_SPEC_PUBLIC,
             ETH_SHORT_LIFECYCLE,
+            LTC_SHORT_LIFECYCLE,
         ],
         missing: None,
     },
@@ -831,6 +836,7 @@ pub const CONTRACTS: &[Contract] = &[
             SHORT_LIFECYCLE,
             DATED_SPEC_PUBLIC,
             ETH_SHORT_LIFECYCLE,
+            LTC_SHORT_LIFECYCLE,
         ],
         missing: None,
     },
