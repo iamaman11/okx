@@ -164,10 +164,30 @@ async fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .map(|v| v.trim().to_owned())
         .map_err(|_| "GIT_OUTPUT_INVALID")
 }
+fn parse_snapshot_revisions(output: &str) -> Result<(String, String)> {
+    let mut lines = output.lines();
+    let head = lines.next().ok_or("GIT_OUTPUT_INVALID")?;
+    let tree = lines.next().ok_or("GIT_OUTPUT_INVALID")?;
+    let valid = |oid: &str| {
+        matches!(oid.len(), 40 | 64)
+            && oid
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    };
+    if !valid(head) || !valid(tree) || head.len() != tree.len() || lines.next().is_some() {
+        return Err("GIT_OUTPUT_INVALID");
+    }
+    Ok((head.to_owned(), tree.to_owned()))
+}
+
 async fn snapshot(repo: &Path) -> Result<(String, String, bool)> {
+    // One original Git invocation for both revision identities. Every
+    // before/after-stage snapshot still checks the complete worktree.
+    let revisions = git(repo, &["rev-parse", "HEAD", "HEAD^{tree}"]).await?;
+    let (head, tree) = parse_snapshot_revisions(&revisions)?;
     Ok((
-        git(repo, &["rev-parse", "HEAD"]).await?,
-        git(repo, &["rev-parse", "HEAD^{tree}"]).await?,
+        head,
+        tree,
         git(
             repo,
             &[
@@ -577,6 +597,32 @@ async fn main() {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+    #[test]
+    fn snapshot_revision_pair_requires_two_exact_object_ids() {
+        let head = "a".repeat(40);
+        let tree = "b".repeat(40);
+        assert_eq!(
+            parse_snapshot_revisions(&format!("{head}\n{tree}")).unwrap(),
+            (head.clone(), tree.clone())
+        );
+        assert_eq!(
+            parse_snapshot_revisions(&format!("{head}\r\n{tree}\r\n")).unwrap(),
+            (head.clone(), tree.clone())
+        );
+        for malformed in [
+            head.clone(),
+            format!("{head}\n"),
+            format!("{head}\n{tree}\nextra"),
+            format!("{head}\n{}", "c".repeat(64)),
+            format!("{head}\n{}", "g".repeat(40)),
+        ] {
+            assert_eq!(
+                parse_snapshot_revisions(&malformed),
+                Err("GIT_OUTPUT_INVALID")
+            );
+        }
+    }
+
     #[test]
     fn timing_requires_samples_and_uses_nearest_rank() {
         assert!(timing_distribution(vec![])["max_ms"].is_null());

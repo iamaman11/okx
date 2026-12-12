@@ -445,10 +445,7 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                             .and_then(known_capture_reason),
                     )
                 {
-                    let _ = write!(
-                        diagnostic,
-                        " capture_phase={phase} capture_reason={reason}"
-                    );
+                    let _ = write!(diagnostic, " capture_phase={phase} capture_reason={reason}");
                 }
                 if file
                     == "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
