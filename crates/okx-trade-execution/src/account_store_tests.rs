@@ -364,16 +364,17 @@ fn e1_campaign_admission_requires_cached_economic_and_capture_revision() {
         })
         .unwrap();
     }
+    // Error evidence is cold-path data, not a large inline Result payload.
+    assert!(std::mem::size_of::<StoreError>() <= 128);
     // A background proof at cutoff 10 remains fresh for a caller at 11.
     s.verify_campaign_entry_readiness(&campaign, 2, 11).unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 3_011),
-        Err(StoreError::CampaignReadiness(
-            crate::CampaignReadinessEvidence::CoverageAge {
+        Err(StoreError::CampaignReadiness(evidence))
+            if *evidence == (crate::CampaignReadinessEvidence::CoverageAge {
                 covered_ms: 10,
                 target_ms: 3_011,
-            }
-        ))
+            })
     ));
     s.refresh_campaign_entry_readiness(&campaign, 2, 11)
         .unwrap();

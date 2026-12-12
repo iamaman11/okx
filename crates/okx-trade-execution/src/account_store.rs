@@ -132,7 +132,8 @@ pub enum StoreError {
     #[error("{0}")]
     FuturesBillCutoff(FuturesBillCutoffEvidence),
     #[error("{0}")]
-    CampaignReadiness(CampaignReadinessEvidence),
+    // Only the refusal path allocates; keep every successful StoreResult small.
+    CampaignReadiness(Box<CampaignReadinessEvidence>),
 }
 impl StoreError {
     /// A source refusal is not an unavailable SQL or IO owner.

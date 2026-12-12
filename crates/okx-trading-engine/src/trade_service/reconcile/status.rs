@@ -189,9 +189,16 @@ pub(super) struct StatusQuality {
     pub(super) protection: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StatusCompletion {
+    Completed,
+    Partial,
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct StatusReadback<T: serde::Serialize> {
-    status: &'static str,
+    status: StatusCompletion,
     as_of_ms: i64,
     data: T,
     quality: StatusQuality,
@@ -205,7 +212,11 @@ pub(super) fn status_readback<T: serde::Serialize>(
     partial: bool,
 ) -> StatusReadback<T> {
     StatusReadback {
-        status: if partial { "partial" } else { "completed" },
+        status: if partial {
+            StatusCompletion::Partial
+        } else {
+            StatusCompletion::Completed
+        },
         as_of_ms: now(),
         data,
         quality,
@@ -376,26 +387,31 @@ impl StatusOutcome {
 
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
-            Self::CashSpot(report) => !report.data.financial_complete,
-            Self::CashSpotSale(report) => !report.data.financial_complete,
+            Self::CashSpot(report) => report.status == StatusCompletion::Partial,
+            Self::CashSpotSale(report) => report.status == StatusCompletion::Partial,
             Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
             Self::NoSend(report) => !report.data.central_release.is_settled(),
-            Self::Reconciled(report) => {
-                report.status != "completed"
-                    || (report.data.intent.state.terminal()
-                        && !report.data.central_release.is_settled())
-                    || report
-                        .data
-                        .compensation
-                        .as_ref()
-                        .is_some_and(|action| match action {
-                            ProtectionBeforeFinance::Blocked { .. } => true,
-                            ProtectionBeforeFinance::Attempted { action, .. } => {
-                                action.outcome.is_partial()
-                            }
-                        })
-            }
+            Self::Reconciled(report) => report.status == StatusCompletion::Partial,
         }
+    }
+}
+
+// Financial completeness is not an exchange ACK, nor a terminal release
+// receipt. Use the same actual completion decision for JSON and IPC quality.
+fn unresolved_terminal_or_compensation(
+    state: &IntentState,
+    release: &CentralRelease,
+    compensation: Option<&ProtectionBeforeFinance>,
+) -> Option<&'static str> {
+    if state.terminal() && !release.is_settled() {
+        Some("TERMINAL_RELEASE_PENDING")
+    } else if compensation.is_some_and(|action| match action {
+        ProtectionBeforeFinance::Blocked { .. } => true,
+        ProtectionBeforeFinance::Attempted { action, .. } => action.outcome.is_partial(),
+    }) {
+        Some("PROTECTION_COMPENSATION_PENDING")
+    } else {
+        None
     }
 }
 
@@ -2083,15 +2099,8 @@ impl TradeService {
         let prior_protection_incident_unresolved =
             protection_incident_still_unresolved(i.incident.as_deref(), remediation_committed);
         let live_protection_incident = protection_failed || prior_protection_incident_unresolved;
-        let partial = !financial
-            || settlement_pending
-            || protection_source_pending
-            || aggregate_protection_blocker.is_some()
-            || live_protection_incident
-            || protection_adjustment.is_blocked_or_pending();
-        let warning = if !partial {
-            None
-        } else if live_protection_incident {
+        let financial_complete = financial && !settlement_pending;
+        let warning = if live_protection_incident {
             Some("PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED")
         } else if protection_source_pending {
             Some("PROTECTION_SOURCE_BEFORE_SQL_FILL")
@@ -2099,12 +2108,16 @@ impl TradeService {
             Some("UNATTRIBUTED_EXCHANGE_POSITION")
         } else if !financial || entry_fill_pending {
             Some("FINANCIAL_BACKFILL_PENDING")
-        } else {
+        } else if settlement_pending {
             Some("ENTRY_SETTLEMENT_PENDING")
+        } else if protection_adjustment.is_blocked_or_pending() {
+            Some("PROTECTION_ADJUSTMENT_PENDING")
+        } else {
+            unresolved_terminal_or_compensation(&i.state, &central_release, compensation.as_ref())
         };
         let quality = StatusQuality {
             execution: "authenticated_readback",
-            financial: if financial && !settlement_pending {
+            financial: if financial_complete {
                 "complete"
             } else {
                 "incomplete"
@@ -2137,7 +2150,7 @@ impl TradeService {
                 protection_adjustment,
                 protection_remediation,
                 financial_error,
-                financial_complete: financial && !settlement_pending,
+                financial_complete,
                 protection_incident: live_protection_incident,
                 prior_protection_incident_unresolved,
                 protection_source_pending,
@@ -2146,7 +2159,7 @@ impl TradeService {
             },
             quality,
             warning,
-            partial,
+            warning.is_some(),
         );
         Ok((
             TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))),
@@ -2464,6 +2477,48 @@ mod wire_tests {
         assert_eq!(
             serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
             "CENTRAL"
+        );
+    }
+
+    #[test]
+    fn terminal_order_and_unsettled_release_are_not_complete() {
+        let missing = CentralRelease::NotEvaluated;
+        let verified = CentralRelease::Verified {
+            proof: None,
+            diagnostic_reference: None,
+        };
+        assert_eq!(
+            unresolved_terminal_or_compensation(&IntentState::Filled, &missing, None),
+            Some("TERMINAL_RELEASE_PENDING")
+        );
+        assert_eq!(
+            unresolved_terminal_or_compensation(&IntentState::Acknowledged, &missing, None),
+            None
+        );
+        let compensation = ProtectionBeforeFinance::Attempted {
+            phase: "close",
+            elapsed_ms: 1,
+            action: Box::new(SourceBoundCloseReadback {
+                kind: "source_bound_close",
+                intent_id: "intent".into(),
+                signed_position: "2".into(),
+                sql_owned_quantity: "1".into(),
+                cancel_verified: false,
+                outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
+            }),
+            retry_create: false,
+        };
+        assert_eq!(
+            unresolved_terminal_or_compensation(
+                &IntentState::Filled,
+                &verified,
+                Some(&compensation),
+            ),
+            Some("PROTECTION_COMPENSATION_PENDING")
+        );
+        assert_eq!(
+            unresolved_terminal_or_compensation(&IntentState::Filled, &verified, None),
+            None
         );
     }
 

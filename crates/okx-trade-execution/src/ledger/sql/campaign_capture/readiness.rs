@@ -157,7 +157,7 @@ impl CampaignCapture<'_> {
             }
         };
         if let Some(failure) = failure {
-            return Err(StoreError::CampaignReadiness(failure));
+            return Err(StoreError::CampaignReadiness(Box::new(failure)));
         }
         // An attested capture with no durable economic total cannot
         // mint a fresh RiskBook opening or authorize another admission.

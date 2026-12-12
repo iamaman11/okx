@@ -201,12 +201,11 @@ fn scoped_campaign_readiness_never_hides_unknown_other_account_or_stale_source()
     a.verify_campaign_entry_readiness(&campaign, 2, 90).unwrap();
     assert!(matches!(
         b.verify_campaign_entry_readiness(&campaign, 2, 90),
-        Err(StoreError::CampaignReadiness(
-            crate::CampaignReadinessEvidence::SourceGenerations {
+        Err(StoreError::CampaignReadiness(evidence))
+            if *evidence == (crate::CampaignReadinessEvidence::SourceGenerations {
                 recorded: [Some(1), Some(1), Some(1), Some(1), Some(1), Some(1)],
                 current: [1, 1, 2, 1, 1, 1],
-            }
-        ))
+            })
     ));
     assert_eq!(
         tx.total_changes(),
