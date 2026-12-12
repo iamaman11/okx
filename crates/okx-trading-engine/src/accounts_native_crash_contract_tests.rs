@@ -796,11 +796,19 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
     );
     drop(db);
     let mut closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    let shutdown = tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v)).await;
+    if shutdown.is_err() {
+        eprintln!("NATIVE_FINANCE_SHUTDOWN_PHASE={:?}", *phase.borrow());
+    }
+    shutdown
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
+        .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
+    assert_eq!(
+        *phase.borrow(),
+        okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
+    );
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()
