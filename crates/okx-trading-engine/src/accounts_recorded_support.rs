@@ -2965,10 +2965,13 @@ async fn queued_contract_fee_delivery_preserves_literal_timestamp_and_exact_scop
         .header("OK-ACCESS-KEY", "fixture-observer-a")
         .build()
         .unwrap();
-    let denial = feed
+    let denial = match feed
         .send(request, Instant::now() + std::time::Duration::from_secs(2))
         .await
-        .unwrap_err();
+    {
+        Ok(_) => panic!("a mismatched product must not receive fresh fee evidence"),
+        Err(denial) => denial,
+    };
     assert!(
         denial
             .to_string()
