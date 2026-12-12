@@ -14,6 +14,9 @@ async fn measured<T>(
     let started = Instant::now();
     let result = operation.await;
     if let Some((store, id)) = trace {
+        if let Err(StoreError::FuturesBillCutoff(evidence)) = &result {
+            store.futures_bill_cutoff(*id, *evidence);
+        }
         store.phase_finished(
             *id,
             phase,

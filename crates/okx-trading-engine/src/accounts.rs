@@ -66,32 +66,6 @@ fn snapshot_age_at_publish_ms(source_received_at: &str, published_at_ms: i64) ->
     published_at_ms.checked_sub(observed_ms)
 }
 
-fn source_capture_reason(error: &AgentError) -> String {
-    match error {
-        AgentError::FinancialCaptureTask(code)
-            if !code.is_empty()
-                && code.len() <= 96
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
-        {
-            code.clone()
-        }
-        AgentError::Store(okx_trade_execution::StoreError::Invalid(code))
-            if !code.is_empty()
-                && code.len() <= 96
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
-        {
-            (*code).into()
-        }
-        AgentError::Okx(_) => "EXCHANGE_SOURCE_UNAVAILABLE".into(),
-        AgentError::Store(_) => "ACCOUNT_SOURCE_SQL_FAILURE".into(),
-        _ => "SOURCE_CAPTURE_FAILED".into(),
-    }
-}
-
 pub struct AccountResources {
     pub configuration: VerifiedAccountConfig,
     pub observer: AccountBootstrapper,
@@ -887,7 +861,7 @@ fn start_sources(
                     ).await;
                 }
                 Err(error)=>{
-                    account.record_source_failure(&source_capture_reason(&error), capture_started, generation, cycle_id).await;
+                    account.record_source_failure(crate::source_capture::failure_code(&error), capture_started, generation, cycle_id).await;
                     eprintln!("account financial source awaiting coherent readback");
                 }
              }
@@ -1916,19 +1890,19 @@ pub(crate) mod tests {
     #[test]
     fn source_failure_codes_are_bounded_and_do_not_expose_raw_errors() {
         assert_eq!(
-            source_capture_reason(&AgentError::FinancialCaptureTask(
+            crate::source_capture::failure_code(&AgentError::FinancialCaptureTask(
                 "PRIVATE_SOURCE_NOT_READY".into()
             )),
             "PRIVATE_SOURCE_NOT_READY"
         );
         assert_eq!(
-            source_capture_reason(&AgentError::FinancialCaptureTask(
+            crate::source_capture::failure_code(&AgentError::FinancialCaptureTask(
                 "API secret leaked: credential".into()
             )),
             "SOURCE_CAPTURE_FAILED"
         );
         assert_eq!(
-            source_capture_reason(&AgentError::Store(
+            crate::source_capture::failure_code(&AgentError::Store(
                 okx_trade_execution::StoreError::Invalid("SOURCE_CURSOR_REGRESSION")
             )),
             "SOURCE_CURSOR_REGRESSION"

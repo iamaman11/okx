@@ -62,14 +62,6 @@ pub(crate) struct TerminalResolveReceipt {
     pub replayed: bool,
 }
 
-fn sql_source(error: crate::StoreError) -> RiskStoreError {
-    match error {
-        crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-        crate::StoreError::Io(error) => RiskStoreError::Io(error),
-        crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-    }
-}
-
 // Preserve the first failed temporal boundary instead of collapsing every
 // cause into COMPLETE_ACCOUNT_CENSUS_UNPROVEN. These are the original guards.
 fn terminal_census_time_error(
@@ -292,7 +284,7 @@ impl RiskBookStore {
             &input.intent,
             false,
         )
-        .map_err(sql_source)?
+        .map_err(RiskStoreError::from)?
         .ok_or(RiskStoreError::EntrySqlUnproven)?;
         if source.plan_hash != plan
             || source.reservation_key != input.reservation
@@ -377,7 +369,7 @@ impl RiskBookStore {
                         &source,
                         census.read_floor_ms,
                     )
-                    .map_err(sql_source)?,
+                    .map_err(RiskStoreError::from)?,
                 )
             } else {
                 None

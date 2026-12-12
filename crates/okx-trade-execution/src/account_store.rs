@@ -70,6 +70,21 @@ pub use futures_prices::{
     FuturesEventPriceKind, FuturesEventPriceReceipt, FuturesEventPriceSource, FuturesSourceRegion,
 };
 
+/// Exact original SQL facts for a dated bill outside the admissible snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct FuturesBillCutoffEvidence {
+    pub bill_at_ms: i64,
+    pub snapshot_cutoff_ms: i64,
+}
+impl FuturesBillCutoffEvidence {
+    pub const REASON_CODE: &'static str = "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT";
+}
+impl std::fmt::Display for FuturesBillCutoffEvidence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(Self::REASON_CODE)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("ACCOUNT_STORAGE_UNAVAILABLE: {0}")]
@@ -78,8 +93,19 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("{0}")]
+    FuturesBillCutoff(FuturesBillCutoffEvidence),
 }
 impl StoreError {
+    /// A source refusal is not an unavailable SQL or IO owner.
+    pub fn invalid_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Invalid(reason) => Some(*reason),
+            Self::FuturesBillCutoff(_) => Some(FuturesBillCutoffEvidence::REASON_CODE),
+            Self::Sql(_) | Self::Io(_) => None,
+        }
+    }
+
     /// Attach an operation phase only to a SQLite progress-handler interruption.
     /// Other storage errors retain their original error owner and diagnostics.
     pub fn with_interruption_stage(self, stage: &'static str) -> Self {

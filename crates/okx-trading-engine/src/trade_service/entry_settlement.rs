@@ -64,7 +64,8 @@ fn store_failure_kind(error: &okx_trade_execution::StoreError) -> SettlementFail
         okx_trade_execution::StoreError::Sql(_) | okx_trade_execution::StoreError::Io(_) => {
             SettlementFailureKind::Unavailable
         }
-        okx_trade_execution::StoreError::Invalid(_) => SettlementFailureKind::Failed,
+        okx_trade_execution::StoreError::Invalid(_)
+        | okx_trade_execution::StoreError::FuturesBillCutoff(_) => SettlementFailureKind::Failed,
     }
 }
 

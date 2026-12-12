@@ -88,13 +88,6 @@ pub(crate) struct EntryOpeningReceipt {
     pub book_sequence: u64,
     pub replayed: bool,
 }
-fn source_error(error: crate::StoreError) -> RiskStoreError {
-    match error {
-        crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-        crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-        crate::StoreError::Io(error) => RiskStoreError::Io(error),
-    }
-}
 impl RiskBookStore {
     /// The original AccountStore per-account financial opening and original
     /// RiskBook campaign aggregate share ONE transaction. A full offline
@@ -234,7 +227,7 @@ impl RiskBookStore {
                 decimal,
                 &row.source_digest,
             )
-            .map_err(source_error)?;
+            .map_err(RiskStoreError::from)?;
             sum = sum.checked_add(&witnessed)?;
         }
         if sum != amount(source.consumed_usd.clone())? || sum > meta.entry_limit {

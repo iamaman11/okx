@@ -105,6 +105,18 @@ pub(super) enum RiskStoreError {
     #[error("INVALID_RISK_INPUT: {0}")]
     Invalid(&'static str),
 }
+impl From<crate::StoreError> for RiskStoreError {
+    fn from(error: crate::StoreError) -> Self {
+        match error {
+            crate::StoreError::Sql(error) => Self::Sql(error),
+            crate::StoreError::Io(error) => Self::Io(error),
+            crate::StoreError::Invalid(reason) => Self::Invalid(reason),
+            crate::StoreError::FuturesBillCutoff(_) => {
+                Self::Invalid(crate::FuturesBillCutoffEvidence::REASON_CODE)
+            }
+        }
+    }
+}
 type Result<T> = std::result::Result<T, RiskStoreError>;
 const LEGACY_MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 fn safe_integer(value: i64) -> bool {
@@ -895,11 +907,7 @@ impl RiskBookStore {
                 Self::reserve_sql_transaction(tx, Some((installation, campaign)), input, census)?;
             if let ReserveDecision::Held(_) = &decision {
                 // The SAME original AccountStore reserve state/plan/receipt rules.
-                reserve_account().map_err(|error| match error {
-                    crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-                    crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-                    crate::StoreError::Io(error) => RiskStoreError::Io(error),
-                })?;
+                reserve_account().map_err(RiskStoreError::from)?;
             }
             Ok(decision)
         })();

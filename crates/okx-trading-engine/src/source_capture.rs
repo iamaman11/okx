@@ -33,6 +33,26 @@ fn invalid(reason: &str) -> AgentError {
     AgentError::FinancialCaptureTask(reason.into())
 }
 
+/// One safe projection of the original source error for runtime and witnesses.
+pub(crate) fn failure_code(error: &AgentError) -> &str {
+    let safe = |code: &str| {
+        !code.is_empty()
+            && code.len() <= 96
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    };
+    match error {
+        AgentError::FinancialCaptureTask(code) if safe(code) => code.as_str(),
+        AgentError::Store(error) => error
+            .invalid_reason()
+            .filter(|code| safe(code))
+            .unwrap_or("ACCOUNT_SOURCE_SQL_FAILURE"),
+        AgentError::Okx(_) => "EXCHANGE_SOURCE_UNAVAILABLE",
+        _ => "SOURCE_CAPTURE_FAILED",
+    }
+}
+
 pub(crate) fn snapshot_failure_code(error: &AccountBootstrapError) -> &'static str {
     match error {
         AccountBootstrapError::PermissionRejected => "ACCOUNT_PERMISSION_REJECTED",

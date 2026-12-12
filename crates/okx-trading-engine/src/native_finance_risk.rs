@@ -25,7 +25,9 @@ fn campaign_identity_failure(error: &okx_trade_execution::StoreError) -> &'stati
         StoreError::Invalid("FINANCE_CAMPAIGN_AMBIGUOUS") => "FINANCE_CAMPAIGN_AMBIGUOUS",
         StoreError::Sql(_) => "ACCOUNT_STORAGE_SQL_UNAVAILABLE",
         StoreError::Io(_) => "ACCOUNT_STORAGE_IO_UNAVAILABLE",
-        StoreError::Invalid(_) => "FINANCE_CAMPAIGN_OWNER_REJECTED",
+        StoreError::Invalid(_) | StoreError::FuturesBillCutoff(_) => {
+            "FINANCE_CAMPAIGN_OWNER_REJECTED"
+        }
     }
 }
 

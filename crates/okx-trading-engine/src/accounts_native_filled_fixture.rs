@@ -860,13 +860,16 @@ pub(super) async fn capture_at(fixture: &NativeFixture, phase: &'static str) {
     )
     .await
     {
-        let reason = match &error {
-            crate::AgentError::Store(okx_trade_execution::StoreError::Invalid(reason)) => *reason,
-            crate::AgentError::Store(_) => "ACCOUNT_STORAGE_UNAVAILABLE",
-            crate::AgentError::FinancialCaptureTask(reason) => reason.as_str(),
-            crate::AgentError::Okx(_) => "ACCOUNT_API_UNAVAILABLE",
-            _ => "CAPTURE_OTHER_ERROR",
-        };
+        let reason = crate::source_capture::failure_code(&error);
+        if let crate::AgentError::Store(okx_trade_execution::StoreError::FuturesBillCutoff(
+            evidence,
+        )) = &error
+        {
+            eprintln!(
+                "NATIVE_FINANCE_SOURCE_ORDER bill_at_ms={} snapshot_cutoff_ms={}",
+                evidence.bill_at_ms, evidence.snapshot_cutoff_ms
+            );
+        }
         panic!("NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason={reason}");
     }
     let (risk, stops) = fixture

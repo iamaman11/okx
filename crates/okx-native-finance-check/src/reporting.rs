@@ -47,6 +47,15 @@ pub(super) fn record_failures(
                 if let Some((phase, reason)) = capture_failure(text, test) {
                     row["capture_phase"] = json!(phase);
                     row["capture_reason"] = json!(reason);
+                    if reason == "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT"
+                        && let Some((bill_at_ms, snapshot_cutoff_ms)) =
+                            source_order_failure(text, test)
+                    {
+                        row["source_order"] = json!({
+                            "bill_at_ms": bill_at_ms,
+                            "snapshot_cutoff_ms": snapshot_cutoff_ms,
+                        });
+                    }
                 }
             }
             if matches!(
@@ -153,6 +162,9 @@ fn known_capture_reason(reason: &str) -> Option<&'static str> {
     const REASONS: &[&str] = &[
         "ACCOUNT_API_UNAVAILABLE",
         "ACCOUNT_STORAGE_UNAVAILABLE",
+        "ACCOUNT_SOURCE_SQL_FAILURE",
+        "EXCHANGE_SOURCE_UNAVAILABLE",
+        "SOURCE_CAPTURE_FAILED",
         "ACCOUNT_IDENTITY_MISMATCH",
         "ACCOUNT_PERMISSION_REJECTED",
         "ACCOUNT_SNAPSHOT_NORMALIZATION_FAILED",
@@ -233,6 +245,25 @@ fn capture_failure(output: &str, test: &str) -> Option<(&'static str, &'static s
     markers
         .all(|other| other.split_once(" reason=") == Some((phase, reason)))
         .then_some((phase, reason))
+}
+
+// Original owner facts only. Conflicting, malformed or foreign markers are
+// not diagnostic evidence; no arbitrary payload is forwarded.
+fn source_order_failure(output: &str, test: &str) -> Option<(i64, i64)> {
+    let section = witness_section(output, test)?;
+    let mut markers = section
+        .lines()
+        .filter_map(|line| line.strip_prefix("NATIVE_FINANCE_SOURCE_ORDER bill_at_ms="));
+    let parse = |marker: &str| {
+        let (bill, cutoff) = marker.split_once(" snapshot_cutoff_ms=")?;
+        let bill: i64 = bill.parse().ok()?;
+        let cutoff: i64 = cutoff.parse().ok()?;
+        (cutoff > 0 && bill >= cutoff).then_some((bill, cutoff))
+    };
+    let pair = parse(markers.next()?)?;
+    markers
+        .all(|other| parse(other) == Some(pair))
+        .then_some(pair)
 }
 
 // Parse only the structured assertion payload from the failed witness.
@@ -483,6 +514,17 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     )
                 {
                     let _ = write!(diagnostic, " capture_phase={phase} capture_reason={reason}");
+                    if reason == "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT"
+                        && let (Some(bill), Some(cutoff)) = (
+                            failed["source_order"]["bill_at_ms"].as_i64(),
+                            failed["source_order"]["snapshot_cutoff_ms"].as_i64(),
+                        )
+                        && cutoff > 0
+                        && bill >= cutoff
+                    {
+                        let _ =
+                            write!(diagnostic, " bill_at_ms={bill} snapshot_cutoff_ms={cutoff}");
+                    }
                 }
                 if matches!(
                     file,
@@ -1030,6 +1072,40 @@ mod tests {
             "{output}NATIVE_FINANCE_CAPTURE_FAILED phase=reduce_open_fill reason=ACCOUNT_API_UNAVAILABLE\n"
         );
         assert!(capture_failure(&conflicting, test).is_none());
+    }
+
+    #[test]
+    fn source_order_failure_preserves_only_exact_numeric_owner_facts() {
+        let test = "native::witness";
+        let file = "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:842:6:\nNATIVE_FINANCE_CAPTURE_FAILED phase=reduce_open_fill reason=FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT\n"
+        );
+        let marker = "NATIVE_FINANCE_SOURCE_ORDER bill_at_ms=151 snapshot_cutoff_ms=151";
+        let output = format!("{heading}{marker}\n");
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert!(diagnostic_lines(&report)[0].ends_with("bill_at_ms=151 snapshot_cutoff_ms=151"));
+        assert_eq!(
+            report["failed_witnesses"][0]["source_order"]["bill_at_ms"],
+            151
+        );
+        for bad in [
+            "bill_at_ms=150 snapshot_cutoff_ms=151",
+            "bill_at_ms=151 snapshot_cutoff_ms=151 secret=payload",
+            "bill_at_ms=151 snapshot_cutoff_ms=0",
+        ] {
+            let output = format!("{heading}NATIVE_FINANCE_SOURCE_ORDER {bad}\n");
+            assert!(source_order_failure(&output, test).is_none());
+        }
+        let conflicting =
+            format!("{output}NATIVE_FINANCE_SOURCE_ORDER bill_at_ms=152 snapshot_cutoff_ms=151\n");
+        assert!(source_order_failure(&conflicting, test).is_none());
     }
 
     #[test]

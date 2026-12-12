@@ -1253,12 +1253,12 @@ impl AccountStore {
                 FuturesPositionSide::Short => -Decimal::ONE,
             };
             let observed_qty = position.map_or(Decimal::ZERO, |p| p.signed_contracts);
-            let (lifecycle, later): (bool, bool) = tx.query_row(
+            let (lifecycle, later): (bool, Option<i64>) = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM futures_bill_sources s JOIN bills b
                  USING(installation_id,account_key,bill_id)
                  WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
                  AND b.kind IN ('34:355','3:112','3:113')),
-                 EXISTS(SELECT 1 FROM futures_bill_sources s JOIN bills b
+                 (SELECT MIN(b.time) FROM futures_bill_sources s JOIN bills b
                  USING(installation_id,account_key,bill_id)
                  WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
                  AND b.time>=?4)",
@@ -1268,9 +1268,12 @@ impl AccountStore {
             if lifecycle {
                 return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
             }
-            if later {
-                return Err(StoreError::Invalid(
-                    "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT",
+            if let Some(bill_at_ms) = later {
+                return Err(StoreError::FuturesBillCutoff(
+                    crate::FuturesBillCutoffEvidence {
+                        bill_at_ms,
+                        snapshot_cutoff_ms: evidence.as_of,
+                    },
                 ));
             }
             let history = Self::futures_basis_history_window_sql(

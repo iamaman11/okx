@@ -1345,6 +1345,59 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
             .await
             .unwrap();
     }
+    // A real captured bill and the account snapshot at the same millisecond
+    // are not strictly ordered. Preserve the refusal and the original facts.
+    owner
+        .project_account_nav(
+            key('a'),
+            crate::AccountNavSnapshot {
+                as_of: 151,
+                generation: 1,
+                source_version: "1:sequence-equal-cutoff".into(),
+                source_ref: "sequence-equal-cutoff-snapshot".into(),
+                equity_usd: Decimal::from(100),
+                balances: vec![("USDT".into(), Decimal::from(100))],
+                complete: true,
+            },
+        )
+        .await
+        .unwrap();
+    let mut fx = conversion();
+    fx.observed_at = 151;
+    let equal_cutoff = crate::StrategyValuationEvidence {
+        account_key: key('a'),
+        account_nav_source: "sequence-equal-cutoff-snapshot".into(),
+        as_of: 151,
+        conversion: fx,
+        venue_positions: vec![crate::ValuationPosition {
+            instrument_id: INSTRUMENT.into(),
+            signed_contracts: sign * Decimal::from(2),
+            mark_price: Decimal::from(100),
+        }],
+    };
+    let error = owner
+        .reconcile_futures_active(key('a'), equal_cutoff)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid_reason(),
+        Some(crate::FuturesBillCutoffEvidence::REASON_CODE)
+    );
+    assert!(matches!(
+        error,
+        StoreError::FuturesBillCutoff(crate::FuturesBillCutoffEvidence {
+            bill_at_ms: 151,
+            snapshot_cutoff_ms: 151,
+        })
+    ));
+    assert!(
+        owner
+            .active_lots(key('a'), INSTRUMENT.into(), deadline())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     owner
         .project_account_nav(
             key('a'),

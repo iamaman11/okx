@@ -93,6 +93,8 @@ pub(crate) struct Cycle {
     pub sql_details: Vec<SqlStatement>,
     pub details_truncated: bool,
     pub transaction: Option<Transaction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub futures_bill_cutoff: Option<okx_trade_execution::FuturesBillCutoffEvidence>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Brief {
@@ -190,7 +192,19 @@ impl FinanceTrace {
                 sql_details: Vec::new(),
                 details_truncated: false,
                 transaction: None,
+                futures_bill_cutoff: None,
             });
+        });
+    }
+    pub fn futures_bill_cutoff(
+        &self,
+        id: u64,
+        evidence: okx_trade_execution::FuturesBillCutoffEvidence,
+    ) {
+        self.state(|s| {
+            if let Some(c) = s.active.as_mut().filter(|c| c.id == id) {
+                c.futures_bill_cutoff = Some(evidence);
+            }
         });
     }
     pub fn phase_started(&self, id: u64, name: &'static str) {
@@ -622,6 +636,32 @@ mod tests {
         assert_eq!(selected.transaction.unwrap().commit_outcome, "error");
         assert_eq!(r.problem_ids, vec![1]);
     }
+    #[test]
+    fn original_source_cutoff_survives_failed_cycle_readback() {
+        let t = FinanceTrace::default();
+        t.begin(10, 200, 2);
+        let evidence = okx_trade_execution::FuturesBillCutoffEvidence {
+            bill_at_ms: 201,
+            snapshot_cutoff_ms: 200,
+        };
+        t.futures_bill_cutoff(9, evidence);
+        assert!(
+            t.readback(Some(10), 1)
+                .active
+                .unwrap()
+                .futures_bill_cutoff
+                .is_none()
+        );
+        t.futures_bill_cutoff(10, evidence);
+        t.finish(10, 244, 44, Some(evidence.to_string()));
+        let cycle = t.readback(Some(10), 1).selected.unwrap();
+        assert_eq!(cycle.futures_bill_cutoff, Some(evidence));
+        assert_eq!(
+            cycle.error_code.as_deref(),
+            Some(okx_trade_execution::FuturesBillCutoffEvidence::REASON_CODE)
+        );
+    }
+
     #[test]
     fn external_source_failure_is_attributed_without_sql_owner() {
         let t = FinanceTrace::default();

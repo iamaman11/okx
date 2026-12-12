@@ -169,11 +169,7 @@ impl RiskBookStore {
             account_key,
             intent_id,
         )
-        .map_err(|error| match error {
-            crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-            crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-            crate::StoreError::Io(error) => RiskStoreError::Io(error),
-        })?
+        .map_err(RiskStoreError::from)?
         .ok_or(RiskStoreError::UnsentSqlUnproven)?;
         let verified = UnsentSqlProof::from_account_receipt(original)?;
         if verified.account_key != account_key || verified.intent_id != intent_id {
