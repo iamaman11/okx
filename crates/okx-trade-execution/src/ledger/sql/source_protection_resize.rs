@@ -101,7 +101,7 @@ impl AccountStore {
         filled: Decimal,
         venue_at: i64,
         position: Decimal,
-    ) -> StoreResult<ProtectionResizeSource> {
+    ) -> StoreResult<ProtectionResizeBatch> {
         Self::protection_resize_source_sql(
             &self.connection,
             None,
@@ -120,7 +120,7 @@ impl AccountStore {
         filled: Decimal,
         venue_at: i64,
         position_qty: Decimal,
-    ) -> StoreResult<ProtectionResizeSource> {
+    ) -> StoreResult<ProtectionResizeBatch> {
         let reduction = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_REDUCE_INTENT_MISSING"))?;
         if reduction.risk_increase
@@ -141,8 +141,7 @@ impl AccountStore {
         }
         let original_scope =
             scope.ok_or(StoreError::Invalid("REDUCE_ALLOCATION_SCOPE_REQUIRED"))?;
-        let origin = Self::single_reduce_origin_sql(db, original_scope, &reduction, order, filled)?;
-        let origin = origin.as_str();
+        let allocated = Self::reduce_origins_sql(db, original_scope, &reduction, order, filled)?;
         let lots = Self::active_lots_sql(db, scope, &reduction.instrument_id)?;
         let invalid = || StoreError::Invalid("PROTECTION_SHRINK_OWNERSHIP_UNVERIFIED");
         let mut by_origin = std::collections::BTreeMap::<String, Decimal>::new();
@@ -165,19 +164,33 @@ impl AccountStore {
         if total != position_qty {
             return Err(invalid());
         }
-        // A missing active lot is not an inferred origin: the exact billed
-        // allocation above already identifies it, including a zero remainder.
-        let remaining_quantity = by_origin.remove(origin).unwrap_or_default();
-        let (opening, old) = Self::resize_origin_stop_sql(db, scope, &reduction, origin)?;
-        if remaining_quantity == Decimal::ZERO
-            && !matches!(opening.state, IntentState::Filled | IntentState::Cancelled)
-        {
-            return Err(StoreError::Invalid(
-                "PROTECTION_RETIREMENT_OPENING_NOT_TERMINAL",
-            ));
+        let mut targets = Vec::new();
+        let mut algo_ids = std::collections::BTreeSet::new();
+        for (origin, reduced_quantity) in allocated {
+            // Allocation identifies exhausted origins even when no active lot remains.
+            let remaining_quantity = by_origin.remove(&origin).unwrap_or_default();
+            let (opening, old) = Self::resize_origin_stop_sql(db, scope, &reduction, &origin)?;
+            if remaining_quantity == Decimal::ZERO
+                && !matches!(opening.state, IntentState::Filled | IntentState::Cancelled)
+            {
+                return Err(StoreError::Invalid(
+                    "PROTECTION_RETIREMENT_OPENING_NOT_TERMINAL",
+                ));
+            }
+            if !algo_ids.insert(old.algo_id.clone()) {
+                return Err(StoreError::Invalid("PROTECTION_SHRINK_DUPLICATE_STOP"));
+            }
+            targets.push(Self::resize_target_sql(
+                db,
+                original_scope,
+                &reduction,
+                opening,
+                old,
+                remaining_quantity,
+                reduced_quantity,
+            )?);
         }
         let mut siblings = Vec::new();
-        let mut algo_ids = std::collections::BTreeSet::from([old.algo_id.clone()]);
         for (sibling, quantity) in by_origin {
             let (intent, stop) = Self::resize_origin_stop_sql(db, scope, &reduction, &sibling)?;
             if stop.quantity != quantity || !algo_ids.insert(stop.algo_id.clone()) {
@@ -185,6 +198,30 @@ impl AccountStore {
             }
             siblings.push((intent, stop));
         }
+        // Retire exhausted protection before shrinking the remaining origins.
+        // Within each class use the original stable intent identity.
+        targets.sort_by(|a, b| {
+            a.remaining_quantity
+                .is_zero()
+                .cmp(&b.remaining_quantity.is_zero())
+                .reverse()
+                .then_with(|| a.opening.intent_id.cmp(&b.opening.intent_id))
+        });
+        Ok(ProtectionResizeBatch { targets, siblings })
+    }
+
+    fn resize_target_sql(
+        db: &Connection,
+        original_scope: (&str, &str),
+        reduction: &StoredIntent,
+        opening: StoredIntent,
+        old: ProtectionReceipt,
+        remaining_quantity: Decimal,
+        reduced_quantity: Decimal,
+    ) -> StoreResult<ProtectionResizeSource> {
+        let scope = Some(original_scope);
+        let id = reduction.intent_id.as_str();
+        let origin = opening.intent_id.as_str();
         let contract = crate::finance::LinearUsdtContract::parse(&opening.instrument_id).ok_or(
             StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING"),
         )?;
@@ -198,7 +235,7 @@ impl AccountStore {
         let original_bills =
             Self::intent_fee_bill_evidence_sql(db, scope, origin, covered.watermark)?;
         let prior_quantity = remaining_quantity
-            .checked_add(filled)
+            .checked_add(reduced_quantity)
             .ok_or(StoreError::Invalid("PROTECTION_SHRINK_QUANTITY_OVERFLOW"))?;
         if original_bills.linked_bill_count != original_fill.fill_count
             || prior_quantity > original_fill.filled_quantity
@@ -279,23 +316,23 @@ impl AccountStore {
             opening,
             old_stop: old,
             remaining_quantity,
+            reduced_quantity,
             operation_key: key,
             request_hash,
             prior,
             verified,
-            siblings,
         })
     }
 
-    /// The original fill allocation identifies the affected opening even
-    /// when other active lots remain. Never infer it from the net position.
-    fn single_reduce_origin_sql(
+    /// Sum the actual per-fill FIFO allocations by original opening intent.
+    /// No inference from the aggregate position and no duplicate FIFO algorithm.
+    fn reduce_origins_sql(
         db: &Connection,
         scope: (&str, &str),
         reduction: &StoredIntent,
         order: &str,
         filled: Decimal,
-    ) -> StoreResult<String> {
+    ) -> StoreResult<std::collections::BTreeMap<String, Decimal>> {
         let invalid = || StoreError::Invalid("REDUCE_ALLOCATION_UNVERIFIED");
         let mut statement = db.prepare(
             "SELECT fill_id,qty FROM fills WHERE installation_id=?1 AND account_key=?2
@@ -309,7 +346,7 @@ impl AccountStore {
         if fills.is_empty() || fills.len() > 1000 {
             return Err(invalid());
         }
-        let mut origin = None;
+        let mut origins = std::collections::BTreeMap::<String, Decimal>::new();
         let mut total = Decimal::ZERO;
         for (fill, qty) in fills {
             let receipt = Self::operation_sql(
@@ -351,12 +388,13 @@ impl AccountStore {
                     )
                     .optional()?
                     .ok_or_else(invalid)?;
-                if origin.as_ref().is_some_and(|prior| prior != &owner) {
-                    return Err(StoreError::Invalid(
-                        "PROTECTION_SHRINK_MULTIPLE_ORIGINS_PENDING",
-                    ));
+                let amount = origins.entry(owner).or_default();
+                *amount = amount
+                    .checked_add(allocation.quantity)
+                    .ok_or_else(invalid)?;
+                if origins.len() > 1000 {
+                    return Err(StoreError::Invalid("REDUCE_ALLOCATION_ORIGINS_UNBOUNDED"));
                 }
-                origin = Some(owner);
                 sum = sum.checked_add(allocation.quantity).ok_or_else(invalid)?;
             }
             if sum != decimal(qty)? {
@@ -364,10 +402,10 @@ impl AccountStore {
             }
             total = total.checked_add(sum).ok_or_else(invalid)?;
         }
-        if total != filled {
+        if total != filled || origins.is_empty() {
             return Err(invalid());
         }
-        origin.ok_or_else(invalid)
+        Ok(origins)
     }
 
     fn resize_origin_stop_sql(

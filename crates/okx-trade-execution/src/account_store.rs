@@ -550,18 +550,25 @@ pub enum EffectiveProtection {
     Released,
 }
 
-/// One affected original order and the untouched sibling stops, all read
-/// from the original financial owner in the same SQL snapshot.
+/// The original financial owner's coherent reduction snapshot.
+/// Only targets have allocated reductions; siblings must remain untouched.
+#[derive(Debug)]
+pub struct ProtectionResizeBatch {
+    pub targets: Vec<ProtectionResizeSource>,
+    pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,
+}
+
+/// One affected original order and its exact allocation, never the net size.
 #[derive(Debug)]
 pub struct ProtectionResizeSource {
     pub opening: StoredIntent,
     pub old_stop: ProtectionReceipt,
     pub remaining_quantity: Decimal,
+    pub reduced_quantity: Decimal,
     pub operation_key: String,
     pub request_hash: String,
     pub prior: Option<OperationReceipt>,
     pub verified: Option<OperationReceipt>,
-    pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,
 }
 
 /// Read-only identity projection of an existing protection-cleanup receipt.

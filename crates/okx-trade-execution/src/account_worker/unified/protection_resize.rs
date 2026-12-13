@@ -1,8 +1,8 @@
 //! Stop resizing uses original billed-reduction proof and a coherent owner snapshot.
 use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
 use crate::{
-    AccountStore, ProtectionReceipt, ProtectionResizeRequest, ProtectionResizeSource,
-    ProtectionRetirementEvidence, StoreError, StoreResult,
+    AccountStore, ProtectionReceipt, ProtectionResizeBatch, ProtectionResizeRequest,
+    ProtectionResizeSource, ProtectionRetirementEvidence, StoreError, StoreResult,
 };
 use std::time::Instant;
 
@@ -10,7 +10,7 @@ fn resize_source(
     db: &rusqlite::Connection,
     scope: (&str, &str),
     request: &ProtectionResizeRequest,
-) -> StoreResult<ProtectionResizeSource> {
+) -> StoreResult<ProtectionResizeBatch> {
     AccountStore::protection_resize_source_sql(
         db,
         Some(scope),
@@ -28,11 +28,36 @@ fn matching_source(
     request: &ProtectionResizeRequest,
     expected_hash: &str,
 ) -> StoreResult<ProtectionResizeSource> {
-    let source = resize_source(db, scope, request)?;
-    if source.request_hash != expected_hash {
-        return Err(StoreError::Invalid("PROTECTION_SHRINK_SOURCE_CHANGED"));
+    for target in resize_source(db, scope, request)?.targets {
+        if target.request_hash == expected_hash {
+            return Ok(target);
+        }
+        // The SQL owner also enforces ordering. A caller cannot claim
+        // another mutation merely by supplying a later target's hash.
+        let confirmed = target.verified.as_ref().is_some_and(|verified| {
+            if verified.kind != "protection_shrink_verified"
+                || verified.request_hash != target.request_hash
+            {
+                return false;
+            }
+            if target.remaining_quantity.is_zero() {
+                serde_json::from_str::<ProtectionRetirementEvidence>(&verified.result_ref)
+                    .is_ok_and(|proof| {
+                        proof.original_intent_id == target.opening.intent_id
+                            && proof.algo_id == target.old_stop.algo_id
+                    })
+            } else {
+                verified.result_ref == "VERIFIED"
+                    && target.old_stop.quantity == target.remaining_quantity
+            }
+        });
+        if !confirmed {
+            return Err(StoreError::Invalid(
+                "PROTECTION_ADJUSTMENT_PREDECESSOR_PENDING",
+            ));
+        }
     }
-    Ok(source)
+    Err(StoreError::Invalid("PROTECTION_SHRINK_SOURCE_CHANGED"))
 }
 
 impl UnifiedFinanceHandle {
@@ -41,7 +66,7 @@ impl UnifiedFinanceHandle {
         deadline: Instant,
         account: String,
         request: ProtectionResizeRequest,
-    ) -> StoreResult<ProtectionResizeSource> {
+    ) -> StoreResult<ProtectionResizeBatch> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;

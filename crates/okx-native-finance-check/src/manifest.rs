@@ -407,6 +407,10 @@ const SHORT_ADD_OWNED: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
 };
+const MULTI_ORIGIN_REDUCE: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders",
+};
 const DATED_LONG_ADD: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
@@ -874,7 +878,13 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB12.public_add_preserves_owned_original_and_increment",
-        witnesses: &[ADD_OWNED, SHORT_ADD_OWNED, DATED_LONG_ADD, DATED_SHORT_ADD],
+        witnesses: &[
+            ADD_OWNED,
+            SHORT_ADD_OWNED,
+            DATED_LONG_ADD,
+            DATED_SHORT_ADD,
+            MULTI_ORIGIN_REDUCE,
+        ],
         missing: None,
     },
     Contract {

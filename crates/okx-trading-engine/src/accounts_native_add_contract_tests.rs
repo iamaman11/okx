@@ -11,30 +11,35 @@ const ADD_STOP: &str = "900000003";
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment() {
-    public_add(false, LifecycleSide::Long, false).await;
+    public_add(false, LifecycleSide::Long, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_rejects_fresh_unowned_venue_increment() {
-    public_add(true, LifecycleSide::Long, false).await;
+    public_add(true, LifecycleSide::Long, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Short, false).await;
+    public_add(false, LifecycleSide::Short, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Long, true).await;
+    public_add(false, LifecycleSide::Long, true, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Short, true).await;
+    public_add(false, LifecycleSide::Short, true, false).await;
 }
 
-async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool) {
+#[tokio::test]
+async fn risk_book_contract_native_public_reduce_across_two_original_orders() {
+    public_add(false, LifecycleSide::Long, false, true).await;
+}
+
+async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool, multi: bool) {
     let mut fixture = fixture().await;
     let (market_stop, market_task, socket, public, instrument, swap_reference, dated_reference) =
         if dated {
@@ -507,7 +512,26 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             2,
             "only the original and Add Creates; Status cannot send an emergency order"
         );
-        if !dated {
+        if multi {
+            close_market_for_instrument(&socket, &public, 6, instrument).await;
+            reduce_across_origins(
+                &fixture,
+                direction,
+                &entry,
+                &increment,
+                &original_stop_client,
+                &add_stop_client,
+            )
+            .await;
+            assert_eq!(
+                fixture
+                    .owner
+                    .campaign_summary(fixture.campaign.clone())
+                    .await
+                    .unwrap(),
+                after
+            );
+        } else if !dated {
             close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_added_position(
                 &fixture,
@@ -560,6 +584,242 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     drop(timer_capture);
     drop(account);
     fixture.finish().await;
+}
+
+// One Reduce spans the original .1 Open and .04 of the .1 Add.
+// The original canceled stop must be proven before the Add amendment.
+async fn reduce_across_origins(
+    fixture: &NativeFixture,
+    direction: LifecycleSide,
+    entry: &str,
+    increment: &str,
+    original_stop: &str,
+    added_stop: &str,
+) {
+    const REDUCE: &str = "native-multi-origin-reduce";
+    let feed = &fixture.feed;
+    feed.expect_current_public_clock();
+    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
+    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
+    feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),"posSide":direction.position(),
+            "ordType":"ioc","sz":"0.14","px":direction.exit_price()}),
+        raw_response: envelope(json!([{"ordId":REDUCE,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    feed.arm_lost_next_create_ack();
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_multi_origin_reduce",
+        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
+        "side":direction.position(),"sizing":{"contracts":"0.14"},
+        "order":{"type":"ioc","max_slippage_bps":10},"protection":null,"expires_in_ms":10000
+    }))
+    .unwrap();
+    let sent = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{sent}"
+    );
+    let id = sent["intent_id"].as_str().unwrap();
+    let reducing = lookup(fixture, id).await;
+    let at = recorded_fill_before_snapshot(INSTRUMENT);
+    snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
+    history_amount_for_contract(
+        feed,
+        INSTRUMENT,
+        Some((REDUCE, "multi-origin-reduce", direction.exit(), at)),
+        "0.14",
+        "-0.0007",
+        direction,
+    );
+    capture_at(fixture, "multi_origin_reduce_fill").await;
+    let remaining = lots(fixture, INSTRUMENT).await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].intent_id.as_deref(), Some(increment));
+    assert_eq!(remaining[0].remaining_qty, Decimal::new(6, 2));
+    let mut canceled_at = None;
+    let mut amend_request_id = String::new();
+    for phase in 0..4 {
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", INSTRUMENT)],
+            json!([{"instId":INSTRUMENT,"ordId":REDUCE,"clOrdId":"__REQUEST_CL_ORD_ID__",
+                "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "ordType":"ioc","px":direction.exit_price(),"sz":"0.14","accFillSz":"0.14",
+                "avgPx":"1000","state":"filled","cTime":at.to_string(),"uTime":at.to_string()}]),
+        );
+        snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
+        snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
+        history_for_side(feed, INSTRUMENT, None, direction);
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order-algo",
+            vec![("algoClOrdId", original_stop)],
+            json!([{"instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":original_stop,
+                "state":if phase < 2 {"live"} else {"canceled"},"sz":"0.1",
+                "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "ordType":"conditional","slTriggerPx":direction.stop(),
+                "slTriggerPxType":"mark","slOrdPx":"-1","uTime":canceled_at.unwrap_or(at).to_string()}]),
+        );
+        if phase == 0 {
+            feed.expect_current_public_clock();
+            feed.expect_post(RecordedPost {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/cancel-algos".into(),
+                expected_body: json!([{"instId":INSTRUMENT,"algoId":STOP}]),
+                raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
+            });
+        }
+        if phase >= 2 {
+            inventory_for_side(feed, INSTRUMENT, &[(ADD_STOP, added_stop)], direction);
+            snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
+            get(
+                feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order-algo",
+                vec![("algoClOrdId", added_stop)],
+                json!([{"instId":INSTRUMENT,"algoId":ADD_STOP,"algoClOrdId":added_stop,
+                    "state":"live","sz":if phase == 2 {"0.1"} else {"0.06"},
+                    "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                    "ordType":"conditional","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}]),
+            );
+            if phase == 2 {
+                feed.expect_current_public_clock();
+                feed.expect_post(RecordedPost {
+                    access_key: "fixture-executor-a".into(),
+                    path: "/api/v5/trade/amend-algos".into(),
+                    expected_body: json!({"instId":INSTRUMENT,"algoId":ADD_STOP,
+                        "reqId":amend_request_id,"newSz":"0.06","cxlOnFail":false}),
+                    raw_response: envelope(json!([{"algoId":ADD_STOP,
+                        "reqId":amend_request_id,"sCode":"0"}])),
+                });
+            }
+        }
+        let status = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: id.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        if phase == 0 {
+            canceled_at = Some(jiff::Timestamp::now().as_millisecond());
+            let (owner, account) = fixture._account.execution.store.scope();
+            let request = okx_trade_execution::ProtectionResizeRequest {
+                reduction_id: reducing.intent_id.clone(),
+                order_id: REDUCE.into(),
+                filled: Decimal::new(14, 2),
+                venue_at: at,
+                position_qty: Decimal::new(6, 2),
+            };
+            let batch = owner
+                .protection_resize_source(
+                    Instant::now() + Duration::from_secs(3),
+                    account.into(),
+                    request.clone(),
+                )
+                .await
+                .unwrap();
+            assert!(batch.siblings.is_empty());
+            assert_eq!(batch.targets.len(), 2);
+            let first = &batch.targets[0];
+            let second = &batch.targets[1];
+            assert_eq!(first.opening.intent_id, entry);
+            assert_eq!(first.reduced_quantity, Decimal::new(1, 1));
+            assert_eq!(first.remaining_quantity, Decimal::ZERO);
+            assert_eq!(second.opening.intent_id, increment);
+            assert_eq!(second.reduced_quantity, Decimal::new(4, 2));
+            assert_eq!(second.remaining_quantity, Decimal::new(6, 2));
+            assert!(matches!(
+                owner
+                    .begin_protection_resize(
+                        Instant::now() + Duration::from_secs(3),
+                        account.into(),
+                        request,
+                        second.request_hash.clone()
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "PROTECTION_ADJUSTMENT_PREDECESSOR_PENDING"
+                ))
+            ));
+            amend_request_id = second.request_hash[..32].to_owned();
+        }
+        let adjustment = &status["data"]["protection_adjustment"];
+        assert_eq!(
+            adjustment["state"],
+            if phase < 3 {
+                "batch_pending"
+            } else {
+                "batch_verified"
+            },
+            "{status}"
+        );
+        let origins = adjustment["origins"].as_array().unwrap();
+        assert_eq!(origins.len(), 2);
+        assert_eq!(origins[0]["original_intent_id"], entry);
+        assert_eq!(
+            origins[0]["state"],
+            if phase < 2 {
+                "ack_source_pending"
+            } else {
+                "retired"
+            }
+        );
+        assert_eq!(origins[1]["original_intent_id"], increment);
+        assert_eq!(
+            origins[1]["state"],
+            if phase < 2 {
+                "deferred"
+            } else if phase == 2 {
+                "ack_source_pending"
+            } else {
+                "verified"
+            }
+        );
+        assert_eq!(
+            feed.outbound_posts.lock().unwrap().len(),
+            if phase < 2 { 4 } else { 5 }
+        );
+        assert_consumed(fixture);
+    }
+    let store = &fixture._account.execution.store;
+    assert!(matches!(
+        store
+            .effective_protection(
+                Instant::now() + Duration::from_secs(3),
+                entry.into(),
+                Decimal::new(1, 1)
+            )
+            .await
+            .unwrap(),
+        okx_trade_execution::EffectiveProtection::Retired(_)
+    ));
+    assert_eq!(
+        store
+            .effective_protection(
+                Instant::now() + Duration::from_secs(3),
+                increment.into(),
+                Decimal::new(1, 1)
+            )
+            .await
+            .unwrap(),
+        okx_trade_execution::EffectiveProtection::Live(Decimal::new(6, 2))
+    );
 }
 
 // A partial FIFO reduction affects only the original Open. The Add stop
@@ -716,7 +976,7 @@ async fn reduce_added_position(
                 venue_at: at,
                 position_qty: Decimal::new(16, 2),
             };
-            let source = owner
+            let batch = owner
                 .protection_resize_source(
                     Instant::now() + Duration::from_secs(3),
                     account.into(),
@@ -724,6 +984,8 @@ async fn reduce_added_position(
                 )
                 .await
                 .unwrap();
+            assert_eq!(batch.targets.len(), 1);
+            let source = batch.targets.into_iter().next().unwrap();
             let mut receipt = source.old_stop.clone();
             receipt.quantity = source.remaining_quantity;
             assert!(matches!(

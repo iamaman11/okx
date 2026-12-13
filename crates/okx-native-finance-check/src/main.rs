@@ -41,13 +41,14 @@ const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 // retain the separate child, original clocks, exact roster, all deadlines
 // and resource ceilings. A passing run alone is not a stability claim.
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 42] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 43] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops",
     "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_short_reduce_resizes_stop_once_after_signed_readback",

@@ -1,4 +1,4 @@
-//! One bounded stop-size amendment after a source-verified partial Reduce.
+//! Source-verified protection adjustment of the original Reduce allocations.
 //! No new trade engine: this uses the original Native SQLite operation fence,
 //! the existing account mutation lane and the already typed OKX amend-algos.
 //! An ACK is only permission to verify a new immutable venue source.
@@ -37,6 +37,53 @@ pub(super) enum ProtectionShrinkReadback {
     },
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum ProtectionResizeReadback {
+    Single(ProtectionShrinkReadback),
+    Multiple(ProtectionBatchReadback),
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum ProtectionBatchReadback {
+    BatchPending {
+        origins: Vec<ProtectionOriginReadback>,
+    },
+    BatchVerified {
+        origins: Vec<ProtectionOriginReadback>,
+    },
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum ProtectionOriginReadback {
+    Observed(ProtectionShrinkReadback),
+    Unresolved {
+        original_intent_id: String,
+        reason_code: String,
+        state: ProtectionOriginState,
+        retry_amend: bool,
+    },
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProtectionOriginState {
+    Blocked,
+    Deferred,
+}
+
+impl ProtectionResizeReadback {
+    pub(super) fn is_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Single(ProtectionShrinkReadback::AckSourcePending { .. })
+                | Self::Multiple(ProtectionBatchReadback::BatchPending { .. })
+        )
+    }
+}
+
 #[cfg(test)]
 impl ProtectionShrinkReadback {
     pub(super) fn into_wire(self) -> Result<Value, String> {
@@ -51,7 +98,7 @@ impl TradeService {
         reduction: &StoredIntent,
         venue: &okx_api::TradeOrderDetails,
         position_qty: Decimal,
-    ) -> Result<ProtectionShrinkReadback, String> {
+    ) -> Result<ProtectionResizeReadback, String> {
         if reduction.risk_increase
             || reduction.plan.operation != "reduce"
             || reduction.state != IntentState::Filled
@@ -64,7 +111,6 @@ impl TradeService {
         if venue_filled != reduction.plan.quantity || venue_filled <= Decimal::ZERO {
             return Err("PROTECTION_SHRINK_REDUCE_FILL_UNVERIFIED".into());
         }
-        let account_key = r.configuration.account_key.wire();
         let source_request = okx_trade_execution::ProtectionResizeRequest {
             reduction_id: reduction.intent_id.clone(),
             order_id: venue.order_id.clone(),
@@ -72,186 +118,283 @@ impl TradeService {
             venue_at: update,
             position_qty,
         };
-        let source = {
+        let batch = {
             let (owner, account) = r.execution.store.scope();
             owner
                 .protection_resize_source(deadline(), account.into(), source_request.clone())
                 .await
                 .map_err(err)?
         };
-        // Same immutable allocation, one send fence, separate terminal proof.
-        if source.remaining_quantity == Decimal::ZERO {
-            return retire_exhausted_stop(r, reduction, source_request, source).await;
+        // Unaffected stops retain the original independent signed verification.
+        verify_sibling_stops(r, &batch.siblings).await?;
+        // A cancellation inventory must also contain all affected origins that
+        // still own positive lots; their exact size is verified on their turn.
+        let live_peers = batch
+            .siblings
+            .iter()
+            .map(|(i, p)| (i, p))
+            .chain(
+                batch
+                    .targets
+                    .iter()
+                    .filter(|t| t.remaining_quantity > Decimal::ZERO)
+                    .map(|t| (&t.opening, &t.old_stop)),
+            )
+            .map(|(intent, stop)| {
+                let client = intent
+                    .client_order_id
+                    .get(..31)
+                    .map(|cl| format!("s{cl}"))
+                    .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
+                Ok((intent.instrument_id.clone(), stop.algo_id.clone(), client))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if batch.targets.len() == 1 {
+            let target = batch
+                .targets
+                .into_iter()
+                .next()
+                .ok_or("PROTECTION_SHRINK_TARGET_MISSING")?;
+            return adjust_origin(r, reduction, source_request, target, &live_peers, false)
+                .await
+                .map(ProtectionResizeReadback::Single);
         }
-        let okx_trade_execution::ProtectionResizeSource {
-            opening,
-            old_stop,
-            remaining_quantity,
-            operation_key: key,
-            request_hash: hash,
-            prior,
-            verified,
-            siblings,
-        } = source;
-        // Every untouched original order must still carry its own exact
-        // live stop. Never amend a sibling or infer protection from total size.
-        verify_sibling_stops(r, &siblings).await?;
-        // A strictly matching signed algo detail is required in BOTH the
-        // pre-amend and post-ACK paths. A standalone SQL receipt or a reused
-        // algoId without source cannot verify new protection.
-        let client = opening
-            .client_order_id
-            .get(..31)
-            .map(|cl| format!("s{cl}"))
-            .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
-        let live = r
-            .execution
-            .trade
-            .algo_order_by_client_id(&client)
-            .await
-            .map_err(err)?;
-        if live.algo_order_id != old_stop.algo_id {
-            return Err("PROTECTION_SHRINK_STOP_ID_MISMATCH".into());
-        }
-        if let Some(done) = verified {
-            if done.kind != "protection_shrink_verified"
-                || done.request_hash != hash
-                || done.result_ref != "VERIFIED"
-                || old_stop.quantity != remaining_quantity
-            {
-                return Err("PROTECTION_SHRINK_VERIFIED_RECEIPT_MISMATCH".into());
-            }
-            super::reconcile::verified_live_protection(&opening, remaining_quantity, &live)?;
-            return Ok(ProtectionShrinkReadback::Verified {
-                original_intent_id: opening.intent_id.clone(),
-                reduce_intent_id: reduction.intent_id.clone(),
-                algo_id: live.algo_order_id.clone(),
-                remaining_quantity: exact(remaining_quantity),
-                no_second_post: true,
-            });
-        }
-        if let Some(saved) = prior {
-            if saved.kind != "protection_shrink" || saved.request_hash != hash {
-                return Err("PROTECTION_SHRINK_OPERATION_CONFLICT".into());
-            }
-            if saved.result_ref != "ACK_SOURCE_PENDING" {
-                return Err("PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-            }
-            // The authenticated exchange response to the first POST is
-            // durable, but a second independently signed GET is necessary.
-            if super::reconcile::verified_live_protection(&opening, remaining_quantity, &live)
-                .is_err()
-            {
-                return Ok(ProtectionShrinkReadback::AckSourcePending {
-                    original_intent_id: opening.intent_id.clone(),
-                    reduce_intent_id: None,
-                    algo_id: None,
-                    remaining_quantity: exact(remaining_quantity),
+        let mut pending = false;
+        let mut origins = Vec::with_capacity(batch.targets.len());
+        // At most the next unresolved origin may mutate. Subsequent Status
+        // re-reads prior proofs and proceeds only after they are confirmed.
+        for target in batch.targets {
+            let original_intent_id = target.opening.intent_id.clone();
+            if pending {
+                origins.push(ProtectionOriginReadback::Unresolved {
+                    original_intent_id,
+                    reason_code: "PROTECTION_ADJUSTMENT_PREDECESSOR_PENDING".into(),
+                    state: ProtectionOriginState::Deferred,
                     retry_amend: false,
                 });
+                continue;
             }
-            let new_protection = okx_trade_execution::ProtectionReceipt {
-                intent_id: opening.intent_id.clone(),
-                algo_id: live.algo_order_id.clone(),
-                side: live.side.clone(),
-                quantity: remaining_quantity,
-                trigger_price: opening
-                    .plan
-                    .stop_price
-                    .ok_or("PROTECTION_SHRINK_ORIGINAL_STOP_PRICE_MISSING")?,
-                trigger_basis: "mark".into(),
-                verified_at: now(),
-                source_digest: digest(&live)?,
-            };
-            {
-                let (owner, account) = r.execution.store.scope();
-
-                owner
-                    .confirm_protection_resize(
-                        deadline(),
-                        account.into(),
-                        source_request,
-                        new_protection,
-                        hash,
-                    )
-                    .await
-                    .map_err(err)?;
-            }
-            return Ok(ProtectionShrinkReadback::Verified {
-                original_intent_id: opening.intent_id.clone(),
-                reduce_intent_id: reduction.intent_id.clone(),
-                algo_id: live.algo_order_id.clone(),
-                remaining_quantity: exact(remaining_quantity),
-                no_second_post: true,
-            });
-        }
-        if old_stop.quantity != remaining_quantity + venue_filled {
-            return Err("PROTECTION_SHRINK_ORIGINAL_VOLUME_MISMATCH".into());
-        }
-        super::reconcile::verified_live_protection(&opening, old_stop.quantity, &live)?;
-        let request = AmendAlgoOrderRequest {
-            instrument_id: opening.instrument_id.clone(),
-            algo_order_id: old_stop.algo_id.clone(),
-            request_id: reduction.client_order_id.clone(),
-            new_size: exact(remaining_quantity),
-            cancel_on_fail: false,
-        };
-        let timing = r
-            .execution
-            .clock
-            .clock_evidence()
-            .await
-            .map_err(err)?
-            .mutation_timing(5000)
-            .map_err(err)?;
-        let rate = r
-            .execution
-            .trade
-            .admit_amend_algo_order(&request)
-            .map_err(err)?;
-        let _permit = r
-            .mutation_capacity
-            .try_acquire()
-            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let (owner, _) = r.execution.store.scope();
-        let fresh = owner
-            .begin_protection_resize(
-                deadline(),
-                account_key.clone(),
-                source_request,
-                hash.clone(),
+            match adjust_origin(
+                r,
+                reduction,
+                source_request.clone(),
+                target,
+                &live_peers,
+                true,
             )
             .await
-            .map_err(err)?;
-        if !fresh {
+            {
+                Ok(result) => {
+                    pending = matches!(result, ProtectionShrinkReadback::AckSourcePending { .. });
+                    origins.push(ProtectionOriginReadback::Observed(result));
+                }
+                Err(reason_code) => {
+                    pending = true;
+                    origins.push(ProtectionOriginReadback::Unresolved {
+                        original_intent_id,
+                        reason_code,
+                        state: ProtectionOriginState::Blocked,
+                        retry_amend: false,
+                    });
+                }
+            }
+        }
+        Ok(ProtectionResizeReadback::Multiple(if pending {
+            ProtectionBatchReadback::BatchPending { origins }
+        } else {
+            ProtectionBatchReadback::BatchVerified { origins }
+        }))
+    }
+}
+
+async fn adjust_origin(
+    r: &AccountResources,
+    reduction: &StoredIntent,
+    source_request: okx_trade_execution::ProtectionResizeRequest,
+    source: okx_trade_execution::ProtectionResizeSource,
+    live_peers: &[(String, String, String)],
+    multiple: bool,
+) -> Result<ProtectionShrinkReadback, String> {
+    if source.remaining_quantity == Decimal::ZERO {
+        return retire_exhausted_stop(r, reduction, source_request, source, live_peers).await;
+    }
+    let account_key = r.configuration.account_key.wire();
+    let okx_trade_execution::ProtectionResizeSource {
+        opening,
+        old_stop,
+        remaining_quantity,
+        reduced_quantity,
+        operation_key: key,
+        request_hash: hash,
+        prior,
+        verified,
+    } = source;
+    // A strictly matching signed algo detail is required in BOTH the
+    // pre-amend and post-ACK paths. A standalone SQL receipt or a reused
+    // algoId without source cannot verify new protection.
+    let client = opening
+        .client_order_id
+        .get(..31)
+        .map(|cl| format!("s{cl}"))
+        .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
+    let live = r
+        .execution
+        .trade
+        .algo_order_by_client_id(&client)
+        .await
+        .map_err(err)?;
+    if live.algo_order_id != old_stop.algo_id {
+        return Err("PROTECTION_SHRINK_STOP_ID_MISMATCH".into());
+    }
+    if let Some(done) = verified {
+        if done.kind != "protection_shrink_verified"
+            || done.request_hash != hash
+            || done.result_ref != "VERIFIED"
+            || old_stop.quantity != remaining_quantity
+        {
+            return Err("PROTECTION_SHRINK_VERIFIED_RECEIPT_MISMATCH".into());
+        }
+        super::reconcile::verified_live_protection(&opening, remaining_quantity, &live)?;
+        return Ok(ProtectionShrinkReadback::Verified {
+            original_intent_id: opening.intent_id.clone(),
+            reduce_intent_id: reduction.intent_id.clone(),
+            algo_id: live.algo_order_id.clone(),
+            remaining_quantity: exact(remaining_quantity),
+            no_second_post: true,
+        });
+    }
+    if let Some(saved) = prior {
+        if saved.kind != "protection_shrink" || saved.request_hash != hash {
+            return Err("PROTECTION_SHRINK_OPERATION_CONFLICT".into());
+        }
+        if saved.result_ref != "ACK_SOURCE_PENDING" {
             return Err("PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
         }
-        let ack = r
-            .execution
-            .trade
-            .amend_algo_order_after_admission(&request, &timing, &rate)
-            .await
-            .map_err(|_source| "PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
-        if !ack.top_level_success()
-            || ack.data.len() != 1
-            || ack.data[0].status_code != "0"
-            || ack.data[0].algo_order_id != request.algo_order_id
-            || ack.data[0].request_id != request.request_id
+        // The authenticated exchange response to the first POST is
+        // durable, but a second independently signed GET is necessary.
+        if super::reconcile::verified_live_protection(&opening, remaining_quantity, &live).is_err()
         {
-            return Err("PROTECTION_SHRINK_ACK_UNVERIFIED_NO_RESUBMIT".into());
+            return Ok(ProtectionShrinkReadback::AckSourcePending {
+                original_intent_id: opening.intent_id.clone(),
+                reduce_intent_id: None,
+                algo_id: None,
+                remaining_quantity: exact(remaining_quantity),
+                retry_amend: false,
+            });
         }
-        owner
-            .acknowledge_protection_resize(deadline(), account_key, key, hash)
-            .await
-            .map_err(err)?;
-        Ok(ProtectionShrinkReadback::AckSourcePending {
+        let new_protection = okx_trade_execution::ProtectionReceipt {
+            intent_id: opening.intent_id.clone(),
+            algo_id: live.algo_order_id.clone(),
+            side: live.side.clone(),
+            quantity: remaining_quantity,
+            trigger_price: opening
+                .plan
+                .stop_price
+                .ok_or("PROTECTION_SHRINK_ORIGINAL_STOP_PRICE_MISSING")?,
+            trigger_basis: "mark".into(),
+            verified_at: now(),
+            source_digest: digest(&live)?,
+        };
+        {
+            let (owner, account) = r.execution.store.scope();
+
+            owner
+                .confirm_protection_resize(
+                    deadline(),
+                    account.into(),
+                    source_request,
+                    new_protection,
+                    hash,
+                )
+                .await
+                .map_err(err)?;
+        }
+        return Ok(ProtectionShrinkReadback::Verified {
             original_intent_id: opening.intent_id.clone(),
-            reduce_intent_id: Some(reduction.intent_id.clone()),
-            algo_id: Some(old_stop.algo_id.clone()),
+            reduce_intent_id: reduction.intent_id.clone(),
+            algo_id: live.algo_order_id.clone(),
             remaining_quantity: exact(remaining_quantity),
-            retry_amend: false,
-        })
+            no_second_post: true,
+        });
     }
+    if old_stop.quantity
+        != remaining_quantity
+            .checked_add(reduced_quantity)
+            .ok_or("PROTECTION_SHRINK_QUANTITY_OVERFLOW")?
+    {
+        return Err("PROTECTION_SHRINK_ORIGINAL_VOLUME_MISMATCH".into());
+    }
+    super::reconcile::verified_live_protection(&opening, old_stop.quantity, &live)?;
+    let request = AmendAlgoOrderRequest {
+        instrument_id: opening.instrument_id.clone(),
+        algo_order_id: old_stop.algo_id.clone(),
+        // Distinct deterministic exchange request identity per affected
+        // origin; retain the established single-origin wire identity.
+        request_id: if multiple {
+            hash.get(..32)
+                .ok_or("PROTECTION_SHRINK_HASH_INVALID")?
+                .to_owned()
+        } else {
+            reduction.client_order_id.clone()
+        },
+        new_size: exact(remaining_quantity),
+        cancel_on_fail: false,
+    };
+    let timing = r
+        .execution
+        .clock
+        .clock_evidence()
+        .await
+        .map_err(err)?
+        .mutation_timing(5000)
+        .map_err(err)?;
+    let rate = r
+        .execution
+        .trade
+        .admit_amend_algo_order(&request)
+        .map_err(err)?;
+    let _permit = r
+        .mutation_capacity
+        .try_acquire()
+        .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+    let (owner, _) = r.execution.store.scope();
+    let fresh = owner
+        .begin_protection_resize(
+            deadline(),
+            account_key.clone(),
+            source_request,
+            hash.clone(),
+        )
+        .await
+        .map_err(err)?;
+    if !fresh {
+        return Err("PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
+    }
+    let ack = r
+        .execution
+        .trade
+        .amend_algo_order_after_admission(&request, &timing, &rate)
+        .await
+        .map_err(|_source| "PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
+    if !ack.top_level_success()
+        || ack.data.len() != 1
+        || ack.data[0].status_code != "0"
+        || ack.data[0].algo_order_id != request.algo_order_id
+        || ack.data[0].request_id != request.request_id
+    {
+        return Err("PROTECTION_SHRINK_ACK_UNVERIFIED_NO_RESUBMIT".into());
+    }
+    owner
+        .acknowledge_protection_resize(deadline(), account_key, key, hash)
+        .await
+        .map_err(err)?;
+    Ok(ProtectionShrinkReadback::AckSourcePending {
+        original_intent_id: opening.intent_id.clone(),
+        reduce_intent_id: Some(reduction.intent_id.clone()),
+        algo_id: Some(old_stop.algo_id.clone()),
+        remaining_quantity: exact(remaining_quantity),
+        retry_amend: false,
+    })
 }
 
 async fn verify_sibling_stops(
@@ -310,6 +453,7 @@ async fn retire_exhausted_stop(
     reduction: &StoredIntent,
     source_request: okx_trade_execution::ProtectionResizeRequest,
     source: okx_trade_execution::ProtectionResizeSource,
+    live_peers: &[(String, String, String)],
 ) -> Result<ProtectionShrinkReadback, String> {
     let (owner, account) = r.execution.store.scope();
     let opening = &source.opening;
@@ -319,7 +463,6 @@ async fn retire_exhausted_stop(
         .get(..31)
         .map(|cl| format!("s{cl}"))
         .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
-    verify_sibling_stops(r, &source.siblings).await?;
     let live = r
         .execution
         .trade
@@ -376,15 +519,14 @@ async fn retire_exhausted_stop(
                 .samples
                 .iter()
                 .any(|a| a.algo_order_id == old.algo_id || a.client_order_id == client)
-            || source.siblings.iter().any(|(sibling, stop)| {
-                let client = sibling.client_order_id.get(..31).map(|cl| format!("s{cl}"));
+            || live_peers.iter().any(|(instrument, algo, client)| {
                 inventory
                     .samples
                     .iter()
                     .filter(|a| {
-                        a.algo_order_id == stop.algo_id
-                            && a.instrument_id == sibling.instrument_id
-                            && Some(a.client_order_id.as_str()) == client.as_deref()
+                        a.algo_order_id == *algo
+                            && a.instrument_id == *instrument
+                            && a.client_order_id == *client
                             && a.state == "live"
                     })
                     .count()
@@ -434,7 +576,7 @@ async fn retire_exhausted_stop(
             no_second_post: true,
         });
     }
-    if source.verified.is_some() || old.quantity != source_request.filled {
+    if source.verified.is_some() || old.quantity != source.reduced_quantity {
         return Err("PROTECTION_RETIREMENT_ORIGINAL_VOLUME_MISMATCH".into());
     }
     super::reconcile::verified_live_protection(opening, old.quantity, &live)?;

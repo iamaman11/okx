@@ -161,7 +161,7 @@ pub(super) enum ProtectionRemediation {
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 enum ProtectionAdjustment {
-    Shrink(super::super::protection_resize::ProtectionShrinkReadback),
+    Shrink(super::super::protection_resize::ProtectionResizeReadback),
     Blocked {
         state: &'static str,
         reason_code: String,
@@ -175,13 +175,11 @@ enum ProtectionAdjustment {
 
 impl ProtectionAdjustment {
     fn is_blocked_or_pending(&self) -> bool {
-        matches!(
-            self,
-            Self::Blocked { .. }
-                | Self::Shrink(
-                    super::super::protection_resize::ProtectionShrinkReadback::AckSourcePending { .. }
-                )
-        )
+        match self {
+            Self::Blocked { .. } => true,
+            Self::Shrink(readback) => readback.is_pending(),
+            Self::NotApplicable { .. } => false,
+        }
     }
 }
 
