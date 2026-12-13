@@ -472,6 +472,7 @@ mod futures_capture_tests {
         };
         owner
             .ingest_captured_fills(
+                Instant::now() + Duration::from_secs(10),
                 account.clone(),
                 CapturedFillPage {
                     partition: "FUTURES".into(),
@@ -548,6 +549,7 @@ mod futures_capture_tests {
         source.reported_balance_change = "10".into();
         owner
             .ingest_captured_bills(
+                Instant::now() + Duration::from_secs(10),
                 account.clone(),
                 CapturedBillPage {
                     cursor: cursor("bills", "account"),

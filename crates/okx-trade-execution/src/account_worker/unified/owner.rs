@@ -291,11 +291,20 @@ impl UnifiedFinanceHandle {
         &self,
         command: UnifiedFinanceWrite,
     ) -> StoreResult<UnifiedFinanceWriteReceipt> {
+        self.apply_financial_write_before(Instant::now() + Duration::from_secs(10), command)
+            .await
+    }
+
+    async fn apply_financial_write_before(
+        &self,
+        deadline: Instant,
+        command: UnifiedFinanceWrite,
+    ) -> StoreResult<UnifiedFinanceWriteReceipt> {
         let installation = self.installation.clone();
         // A queued mutation is safe to reject BEFORE the SQL owner starts it.
         // After start, neither a dropped caller nor a late reply can cancel the
         // transaction or authorize a blind retry of a financial/venue command.
-        self.submit_before(Some(Instant::now() + Duration::from_secs(10)), move |db| {
+        self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             super::source_permission::require_command_permission(&tx, &installation, &command)?;
             let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
@@ -510,16 +519,20 @@ impl UnifiedFinanceHandle {
 
     pub async fn ingest_captured_bills(
         &self,
+        deadline: Instant,
         account: String,
         input: crate::CapturedBillPage,
         conversion: crate::UsdConversionEvidence,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestCapturedBills {
-                account,
-                input,
-                conversion,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestCapturedBills {
+                    account,
+                    input,
+                    conversion,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
@@ -536,16 +549,20 @@ impl UnifiedFinanceHandle {
     /// transaction. No source attribution can race a separate SQL readback.
     pub async fn ingest_captured_fills(
         &self,
+        deadline: Instant,
         account: String,
         input: crate::CapturedFillPage,
         conversion: crate::UsdConversionEvidence,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestCapturedFills {
-                account,
-                input,
-                conversion,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestCapturedFills {
+                    account,
+                    input,
+                    conversion,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),

@@ -104,6 +104,11 @@ fn ts(s: &str) -> StoreResult<i64> {
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
+
+// Preserve the local SQL admission cap without restarting the capture turn.
+fn source_sql_deadline(until: Instant) -> Instant {
+    deadline().min(until)
+}
 /// Single-cycle phase timings; source and ledger timestamps stay independent.
 #[derive(Clone, Debug, Default)]
 pub struct CapturePhaseTimings {
@@ -322,7 +327,7 @@ pub(crate) async fn capture_account_sources_traced(
         async {
             execution
                 .store
-                .source_capture_state(deadline())
+                .source_capture_state(source_sql_deadline(capture_until))
                 .await
                 .map(|state| (state.initialized_at, state.cursors))
                 .map_err(AgentError::from)
@@ -759,7 +764,7 @@ async fn capture_fills(
     execution
         .store
         .ingest_captured_fills(
-            deadline(),
+            source_sql_deadline(until),
             okx_trade_execution::CapturedFillPage {
                 partition: partition.into(),
                 cursor: next,
@@ -879,7 +884,7 @@ async fn capture_bills(
     execution
         .store
         .ingest_captured_bills(
-            deadline(),
+            source_sql_deadline(until),
             okx_trade_execution::CapturedBillPage {
                 cursor: next,
                 rows: parsed,
@@ -1167,6 +1172,18 @@ mod tests {
 #[cfg(test)]
 mod bounded_source_owner_tests {
     use super::*;
+
+    #[test]
+    fn sql_admission_never_extends_original_capture_window() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        assert_eq!(source_sql_deadline(expired), expired);
+        let short = Instant::now() + Duration::from_secs(1);
+        assert_eq!(source_sql_deadline(short), short);
+        let long = Instant::now() + Duration::from_secs(30);
+        let capped = source_sql_deadline(long);
+        assert!(capped < long);
+        assert!(capped <= Instant::now() + Duration::from_secs(5));
+    }
 
     #[tokio::test]
     async fn occupied_a_expires_b_proceeds_and_a_recovers() {

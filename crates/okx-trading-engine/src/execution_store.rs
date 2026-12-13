@@ -800,24 +800,24 @@ impl ExecutionStore {
 
     pub async fn ingest_captured_bills(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         input: okx_trade_execution::CapturedBillPage,
         conversion: okx_trade_execution::UsdConversionEvidence,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .ingest_captured_bills(account.wire.clone(), input, conversion)
+            .ingest_captured_bills(deadline, account.wire.clone(), input, conversion)
             .await
     }
     pub async fn ingest_captured_fills(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         input: okx_trade_execution::CapturedFillPage,
         conversion: okx_trade_execution::UsdConversionEvidence,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .ingest_captured_fills(account.wire.clone(), input, conversion)
+            .ingest_captured_fills(deadline, account.wire.clone(), input, conversion)
             .await
     }
 }

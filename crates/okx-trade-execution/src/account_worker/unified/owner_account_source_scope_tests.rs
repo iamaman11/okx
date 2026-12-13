@@ -21,6 +21,9 @@ fn key(label: char) -> String {
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(3)
 }
+fn source_write_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
 fn cursor(source: &str, partition: &str) -> SourceCursor {
     SourceCursor {
         source: source.into(),
@@ -158,15 +161,73 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     .unwrap();
     initialize(&owner, 'a').await;
     initialize(&owner, 'b').await;
+    // Expiry at the typed page boundary must leave original facts and
+    // coverage unchanged, allowing the same source to be captured again.
+    let before = owner
+        .source_capture_state(key('a'), deadline())
+        .await
+        .unwrap();
+    let money_before = facts(&owner).await;
+    let expired = Instant::now();
+    assert!(matches!(
+        owner
+            .ingest_captured_fills(expired, key('a'), fills(Decimal::new(-1, 1)), conversion())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
+        owner
+            .ingest_captured_bills(expired, key('a'), bills(Decimal::new(-1, 1)), conversion())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    let after = owner
+        .source_capture_state(key('a'), deadline())
+        .await
+        .unwrap();
+    assert_eq!(before.initialized_at, after.initialized_at);
+    assert_eq!(
+        serde_json::to_value(&before.cursors.spot).unwrap(),
+        serde_json::to_value(&after.cursors.spot).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&before.cursors.swap).unwrap(),
+        serde_json::to_value(&after.cursors.swap).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&before.cursors.bills).unwrap(),
+        serde_json::to_value(&after.cursors.bills).unwrap()
+    );
+    assert_eq!(facts(&owner).await, money_before);
+    let counts = owner
+        .submit(|db| {
+            Ok((
+                db.query_row("SELECT COUNT(*) FROM fills", [], |r| r.get::<_, i64>(0))?,
+                db.query_row("SELECT COUNT(*) FROM bills", [], |r| r.get::<_, i64>(0))?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(counts, (0, 0));
     // Exactly the same order/trade/fill/bill IDs, but deliberately different
     // amounts. A global identity or accidental cross-account JOIN cannot pass.
     for (label, fee) in [('a', Decimal::new(-1, 1)), ('b', Decimal::new(-2, 1))] {
         owner
-            .ingest_captured_fills(key(label), fills(fee), conversion())
+            .ingest_captured_fills(
+                source_write_deadline(),
+                key(label),
+                fills(fee),
+                conversion(),
+            )
             .await
             .unwrap();
         owner
-            .ingest_captured_bills(key(label), bills(fee), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key(label),
+                bills(fee),
+                conversion(),
+            )
             .await
             .unwrap();
     }
@@ -177,11 +238,21 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     assert_eq!(facts(&owner).await, expected);
     for (label, fee) in [('b', Decimal::new(-2, 1)), ('a', Decimal::new(-1, 1))] {
         owner
-            .ingest_captured_bills(key(label), bills(fee), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key(label),
+                bills(fee),
+                conversion(),
+            )
             .await
             .unwrap();
         owner
-            .ingest_captured_fills(key(label), fills(fee), conversion())
+            .ingest_captured_fills(
+                source_write_deadline(),
+                key(label),
+                fills(fee),
+                conversion(),
+            )
             .await
             .unwrap();
     }
@@ -194,19 +265,34 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     // lookup of B's source. The transaction must leave both accounts intact.
     assert!(matches!(
         owner
-            .ingest_captured_fills(key('a'), fills(Decimal::new(-2, 1)), conversion())
+            .ingest_captured_fills(
+                source_write_deadline(),
+                key('a'),
+                fills(Decimal::new(-2, 1)),
+                conversion()
+            )
             .await,
         Err(StoreError::Invalid("IMMUTABLE_FILL_CONFLICT"))
     ));
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), bills(Decimal::new(-2, 1)), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key('a'),
+                bills(Decimal::new(-2, 1)),
+                conversion()
+            )
             .await,
         Err(StoreError::Invalid(_))
     ));
     assert!(
         owner
-            .ingest_captured_fills(key('f'), fills(Decimal::new(-1, 1)), conversion())
+            .ingest_captured_fills(
+                source_write_deadline(),
+                key('f'),
+                fills(Decimal::new(-1, 1)),
+                conversion()
+            )
             .await
             .is_err()
     );
@@ -229,11 +315,21 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .unwrap();
     assert_eq!(facts(&reopened).await, expected);
     reopened
-        .ingest_captured_bills(key('a'), bills(Decimal::new(-1, 1)), conversion())
+        .ingest_captured_bills(
+            source_write_deadline(),
+            key('a'),
+            bills(Decimal::new(-1, 1)),
+            conversion(),
+        )
         .await
         .unwrap();
     reopened
-        .ingest_captured_fills(key('b'), fills(Decimal::new(-2, 1)), conversion())
+        .ingest_captured_fills(
+            source_write_deadline(),
+            key('b'),
+            fills(Decimal::new(-2, 1)),
+            conversion(),
+        )
         .await
         .unwrap();
     assert_eq!(facts(&reopened).await, expected);
@@ -294,7 +390,12 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
     for (label, amount) in [('a', Decimal::ONE), ('b', Decimal::from(2))] {
         for _ in 0..2 {
             owner
-                .ingest_captured_bills(key(label), page(amount), conversion())
+                .ingest_captured_bills(
+                    source_write_deadline(),
+                    key(label),
+                    page(amount),
+                    conversion(),
+                )
                 .await
                 .unwrap();
         }
@@ -308,7 +409,7 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
         .reported_price = "1000".into();
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), conflicting, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), conflicting, conversion())
             .await,
         Err(StoreError::Invalid(
             "IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"
@@ -320,7 +421,7 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
     missing.cursor.watermark = 202;
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), missing, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), missing, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"))
     ));
@@ -334,7 +435,7 @@ async fn native_futures_bill_sources_commit_with_history_and_refuse_conflicts() 
     mismatched.cursor.watermark = 203;
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), mismatched, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), mismatched, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"))
     ));
@@ -636,7 +737,7 @@ async fn native_futures_fill_source_preserves_unknown_and_exact_replay() {
     for (label, pnl) in [('a', ""), ('b', "-1.2500")] {
         for _ in 0..2 {
             owner
-                .ingest_captured_fills(key(label), page(pnl), conversion())
+                .ingest_captured_fills(source_write_deadline(), key(label), page(pnl), conversion())
                 .await
                 .unwrap();
         }
@@ -645,7 +746,7 @@ async fn native_futures_fill_source_preserves_unknown_and_exact_replay() {
     conflicting.cursor.watermark = 201;
     assert!(matches!(
         owner
-            .ingest_captured_fills(key('a'), conflicting, conversion())
+            .ingest_captured_fills(source_write_deadline(), key('a'), conflicting, conversion())
             .await,
         Err(StoreError::Invalid(
             "IMMUTABLE_FUTURES_FILL_SOURCE_CONFLICT"
@@ -656,7 +757,7 @@ async fn native_futures_fill_source_preserves_unknown_and_exact_replay() {
     absent.cursor.watermark = 202;
     assert!(matches!(
         owner
-            .ingest_captured_fills(key('a'), absent, conversion())
+            .ingest_captured_fills(source_write_deadline(), key('a'), absent, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_FILL_SOURCE_UNAVAILABLE"))
     ));
@@ -669,7 +770,7 @@ async fn native_futures_fill_source_preserves_unknown_and_exact_replay() {
     wrong_time.cursor.watermark = 203;
     assert!(matches!(
         owner
-            .ingest_captured_fills(key('a'), wrong_time, conversion())
+            .ingest_captured_fills(source_write_deadline(), key('a'), wrong_time, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_FILL_SOURCE_IDENTITY_INVALID"))
     ));
@@ -768,7 +869,12 @@ async fn native_futures_trade_bill_retains_original_close_source() {
     });
     for _ in 0..2 {
         owner
-            .ingest_captured_bills(key('a'), page.clone(), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key('a'),
+                page.clone(),
+                conversion(),
+            )
             .await
             .unwrap();
     }
@@ -778,7 +884,7 @@ async fn native_futures_trade_bill_retains_original_close_source() {
     missing.cursor.watermark = 201;
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), missing, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), missing, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"))
     ));
@@ -791,7 +897,7 @@ async fn native_futures_trade_bill_retains_original_close_source() {
         .reported_price = "131".into();
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), conflict, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), conflict, conversion())
             .await,
         Err(StoreError::Invalid(
             "IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"
@@ -875,7 +981,7 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
         reported_timestamp_ms: "151".into(),
     });
     owner
-        .ingest_captured_fills(key('a'), page, conversion())
+        .ingest_captured_fills(source_write_deadline(), key('a'), page, conversion())
         .await
         .unwrap();
     let before = owner
@@ -911,7 +1017,12 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
     });
     for _ in 0..2 {
         owner
-            .ingest_captured_bills(key('a'), page.clone(), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key('a'),
+                page.clone(),
+                conversion(),
+            )
             .await
             .unwrap();
     }
@@ -970,7 +1081,7 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
     row.client_order_id = "regular-client".into();
     row.bill_id = "regular-bill".into();
     owner
-        .ingest_captured_fills(key('a'), regular, conversion())
+        .ingest_captured_fills(source_write_deadline(), key('a'), regular, conversion())
         .await
         .unwrap();
     for _ in 0..2 {
@@ -1043,7 +1154,7 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         reported_timestamp_ms: "151".into(),
     });
     owner
-        .ingest_captured_fills(key('a'), page, conversion())
+        .ingest_captured_fills(source_write_deadline(), key('a'), page, conversion())
         .await
         .unwrap();
     assert!(matches!(
@@ -1068,7 +1179,12 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         reported_balance: String::new(),
     });
     owner
-        .ingest_captured_bills(key('b'), page.clone(), conversion())
+        .ingest_captured_bills(
+            source_write_deadline(),
+            key('b'),
+            page.clone(),
+            conversion(),
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -1078,7 +1194,7 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
         Err(StoreError::Invalid("FUTURES_HISTORY_PAIR_UNAVAILABLE"))
     ));
     owner
-        .ingest_captured_bills(key('a'), page, conversion())
+        .ingest_captured_bills(source_write_deadline(), key('a'), page, conversion())
         .await
         .unwrap();
     assert!(matches!(
@@ -1302,7 +1418,12 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     page.rows.push(close_fill);
     let complete_fills = page;
     owner
-        .ingest_captured_fills(key('a'), opening_fill, conversion())
+        .ingest_captured_fills(
+            source_write_deadline(),
+            key('a'),
+            opening_fill,
+            conversion(),
+        )
         .await
         .unwrap();
 
@@ -1327,7 +1448,12 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     let mut opening_bill = page.clone();
     opening_bill.cursor.watermark = 152;
     owner
-        .ingest_captured_bills(key('a'), opening_bill, conversion())
+        .ingest_captured_bills(
+            source_write_deadline(),
+            key('a'),
+            opening_bill,
+            conversion(),
+        )
         .await
         .unwrap();
     for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
@@ -1457,7 +1583,12 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     let mut before_reset_fills = complete_fills.clone();
     before_reset_fills.cursor.watermark = 158;
     owner
-        .ingest_captured_fills(key('a'), before_reset_fills, conversion())
+        .ingest_captured_fills(
+            source_write_deadline(),
+            key('a'),
+            before_reset_fills,
+            conversion(),
+        )
         .await
         .unwrap();
 
@@ -1479,7 +1610,12 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     let mut before_reset = page.clone();
     before_reset.cursor.watermark = 158;
     owner
-        .ingest_captured_bills(key('a'), before_reset, conversion())
+        .ingest_captured_bills(
+            source_write_deadline(),
+            key('a'),
+            before_reset,
+            conversion(),
+        )
         .await
         .unwrap();
     for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
@@ -1547,7 +1683,12 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     assert_eq!(lots[0].remaining_qty, Decimal::ONE);
     assert_eq!(lots[0].cost, Decimal::from(100));
     owner
-        .ingest_captured_fills(key('a'), complete_fills, conversion())
+        .ingest_captured_fills(
+            source_write_deadline(),
+            key('a'),
+            complete_fills,
+            conversion(),
+        )
         .await
         .unwrap();
 
@@ -1635,7 +1776,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
             let mut fx = conversion();
             fx.observed_at = as_of;
             owner
-                .ingest_captured_bills(key('a'), covered, fx.clone())
+                .ingest_captured_bills(source_write_deadline(), key('a'), covered, fx.clone())
                 .await
                 .unwrap();
             for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
@@ -1744,7 +1885,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     during_posting.bill_id = "unclassified-during-posting".into();
     during_posting.time = 161;
     owner
-        .ingest_captured_bills(key('a'), page, conversion())
+        .ingest_captured_bills(source_write_deadline(), key('a'), page, conversion())
         .await
         .unwrap();
     let read = || {
@@ -2261,6 +2402,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     next.watermark = 201;
     owner
         .ingest_captured_bills(
+            source_write_deadline(),
             key('a'),
             CapturedBillPage {
                 cursor: next,
@@ -2291,6 +2433,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     next.watermark = 202;
     owner
         .ingest_captured_bills(
+            source_write_deadline(),
             key('a'),
             CapturedBillPage {
                 cursor: next,
@@ -2500,7 +2643,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         reported_timestamp_ms: "151".into(),
     });
     owner
-        .ingest_captured_fills(key('a'), fill_page, conversion())
+        .ingest_captured_fills(source_write_deadline(), key('a'), fill_page, conversion())
         .await
         .unwrap();
 
@@ -2540,7 +2683,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     wrong.rows[0].futures_source.as_mut().unwrap().reported_fee = "-0.2".into();
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), wrong, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), wrong, conversion())
             .await,
         Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"))
     ));
@@ -2548,7 +2691,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     missing.rows[0].futures_source = None;
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), missing, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), missing, conversion())
             .await,
         Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"))
     ));
@@ -2556,7 +2699,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     foreign.rows[0].futures_source.as_mut().unwrap().margin_mode = "isolated".into();
     assert!(matches!(
         owner
-            .ingest_captured_bills(key('a'), foreign, conversion())
+            .ingest_captured_bills(source_write_deadline(), key('a'), foreign, conversion())
             .await,
         Err(StoreError::Invalid("ENTRY_FUTURES_BILL_SOURCE_UNVERIFIED"))
     ));
@@ -2579,7 +2722,12 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     assert_eq!(before, (0, 0, 0));
     for _ in 0..2 {
         owner
-            .ingest_captured_bills(key('a'), page.clone(), conversion())
+            .ingest_captured_bills(
+                source_write_deadline(),
+                key('a'),
+                page.clone(),
+                conversion(),
+            )
             .await
             .unwrap();
     }
@@ -2812,6 +2960,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         }
         owner
             .ingest_captured_fills(
+                source_write_deadline(),
                 key('a'),
                 CapturedFillPage {
                     partition: "FUTURES".into(),
@@ -2827,6 +2976,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         bill_cursor.watermark = as_of;
         owner
             .ingest_captured_bills(
+                source_write_deadline(),
                 key('a'),
                 CapturedBillPage {
                     cursor: bill_cursor,
@@ -3005,6 +3155,7 @@ async fn native_dated_zero_fill_cancellation_requires_own_complete_history() {
         complete.cursor.clear();
         owner
             .ingest_captured_bills(
+                source_write_deadline(),
                 key(label),
                 CapturedBillPage {
                     cursor: complete,
@@ -3022,6 +3173,7 @@ async fn native_dated_zero_fill_cancellation_requires_own_complete_history() {
     let mut incomplete = cursor("fills", "FUTURES");
     owner
         .ingest_captured_fills(
+            source_write_deadline(),
             key('a'),
             CapturedFillPage {
                 partition: "FUTURES".into(),
@@ -3039,6 +3191,7 @@ async fn native_dated_zero_fill_cancellation_requires_own_complete_history() {
     incomplete.cursor.clear();
     owner
         .ingest_captured_fills(
+            source_write_deadline(),
             key('a'),
             CapturedFillPage {
                 partition: "FUTURES".into(),
@@ -3073,7 +3226,7 @@ async fn native_dated_zero_fill_cancellation_requires_own_complete_history() {
         reported_timestamp_ms: "151".into(),
     });
     owner
-        .ingest_captured_fills(key('a'), fill_page, conversion())
+        .ingest_captured_fills(source_write_deadline(), key('a'), fill_page, conversion())
         .await
         .unwrap();
     assert!(matches!(
