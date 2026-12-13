@@ -780,6 +780,24 @@ impl ExecutionStore {
             .await
     }
 
+    pub async fn ingest_captured_history(
+        &self,
+        deadline: Instant,
+        fills: Vec<(
+            okx_trade_execution::CapturedFillPage,
+            okx_trade_execution::UsdConversionEvidence,
+        )>,
+        bills: Option<(
+            okx_trade_execution::CapturedBillPage,
+            okx_trade_execution::UsdConversionEvidence,
+        )>,
+    ) -> StoreResult<()> {
+        let Self { owner, account } = self;
+        owner
+            .ingest_captured_history(deadline, account.wire.clone(), fills, bills)
+            .await
+    }
+
     pub async fn ingest_captured_bills(
         &self,
         deadline: Instant,

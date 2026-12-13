@@ -269,29 +269,49 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     // Exactly the same order/trade/fill/bill IDs, but deliberately different
     // amounts. A global identity or accidental cross-account JOIN cannot pass.
     for (label, fee) in [('a', Decimal::new(-1, 1)), ('b', Decimal::new(-2, 1))] {
+        let jobs_before = owner.sql_timing().observed_jobs;
         owner
-            .ingest_captured_fills(
+            .ingest_captured_history(
                 source_write_deadline(),
                 key(label),
-                fills(fee),
-                conversion(),
+                vec![(fills(fee), conversion())],
+                Some((bills(fee), conversion())),
             )
             .await
             .unwrap();
-        owner
-            .ingest_captured_bills(
-                source_write_deadline(),
-                key(label),
-                bills(fee),
-                conversion(),
-            )
-            .await
-            .unwrap();
+        assert_eq!(owner.sql_timing().observed_jobs, jobs_before + 1);
     }
     let expected = vec![
         (key('a'), "0.1".into(), "-0.1".into(), 1, 1, 1),
         (key('b'), "0.2".into(), "-0.2".into(), 1, 1, 1),
     ];
+    assert_eq!(facts(&owner).await, expected);
+    // A conflicting SWAP page must not advance its own cursor, while an
+    // independent, verified empty MARGIN page still commits in the same turn.
+    let mut conflicting = fills(Decimal::new(-2, 1));
+    conflicting.cursor.watermark = 201;
+    let margin = CapturedFillPage {
+        partition: "MARGIN".into(),
+        cursor: cursor("fills", "MARGIN"),
+        rows: Vec::new(),
+    };
+    assert!(matches!(
+        owner
+            .ingest_captured_history(
+                source_write_deadline(),
+                key('a'),
+                vec![(conflicting, conversion()), (margin, conversion())],
+                None,
+            )
+            .await,
+        Err(StoreError::Invalid("IMMUTABLE_FILL_CONFLICT"))
+    ));
+    let state = owner
+        .source_capture_state(key('a'), deadline())
+        .await
+        .unwrap();
+    assert_eq!(state.cursors.swap.unwrap().watermark, 200);
+    assert_eq!(state.cursors.margin.unwrap().watermark, 200);
     assert_eq!(facts(&owner).await, expected);
     for (label, fee) in [('b', Decimal::new(-2, 1)), ('a', Decimal::new(-1, 1))] {
         owner

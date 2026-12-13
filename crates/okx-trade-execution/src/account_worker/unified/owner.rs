@@ -576,6 +576,103 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Persist the independently authenticated pages of one capture turn
+    /// with one durable COMMIT. Each page retains its original permission,
+    /// binder, cursor validation and command savepoint. A rejected page
+    /// cannot advance its frontier; successful sibling pages remain durable.
+    pub async fn ingest_captured_history(
+        &self,
+        deadline: Instant,
+        account: String,
+        fills: Vec<(crate::CapturedFillPage, crate::UsdConversionEvidence)>,
+        bills: Option<(crate::CapturedBillPage, crate::UsdConversionEvidence)>,
+    ) -> StoreResult<()> {
+        let mut partitions = std::collections::BTreeSet::new();
+        if fills.len() > 5
+            || (fills.is_empty() && bills.is_none())
+            || fills.iter().any(|(page, _)| {
+                !matches!(
+                    page.partition.as_str(),
+                    "SPOT" | "MARGIN" | "SWAP" | "FUTURES" | "OPTION"
+                ) || !partitions.insert(page.partition.as_str())
+            })
+        {
+            return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
+        }
+        let installation = self.installation.clone();
+        let operation_name = "write.IngestCapturedHistory";
+        self.submit_named_before(Some(deadline), operation_name, move |db| {
+            let started = Instant::now();
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let begin_ms = started.elapsed().as_millis();
+            let commands = fills
+                .into_iter()
+                .map(|(input, conversion)| UnifiedFinanceWrite::IngestCapturedFills {
+                    account: account.clone(),
+                    input,
+                    conversion,
+                })
+                .chain(bills.into_iter().map(|(input, conversion)| {
+                    UnifiedFinanceWrite::IngestCapturedBills {
+                        account: account.clone(),
+                        input,
+                        conversion,
+                    }
+                }));
+            let mut first_refusal = None;
+            let mut permission_time = Duration::ZERO;
+            let mut apply_time = Duration::ZERO;
+            for command in commands {
+                let permission_started = Instant::now();
+                super::source_permission::require_command_permission(
+                    &tx,
+                    &installation,
+                    &command,
+                )?;
+                permission_time += permission_started.elapsed();
+                let apply_started = Instant::now();
+                let receipt = apply_original_unified_finance_transaction(
+                    &tx,
+                    &installation,
+                    command,
+                );
+                apply_time += apply_started.elapsed();
+                let refusal = match receipt {
+                    Ok(UnifiedFinanceWriteReceipt::SourcePageIngested) => continue,
+                    Ok(UnifiedFinanceWriteReceipt::SourcePageRejected { reason }) => {
+                        StoreError::Invalid(reason)
+                    }
+                    Err(error @ StoreError::Invalid(_)) => error,
+                    // A storage error is not a normal source refusal. Do not
+                    // attempt to commit a potentially damaged transaction.
+                    Err(error) => return Err(error),
+                    Ok(_) => {
+                        return Err(StoreError::Invalid("UNIFIED_SOURCE_PAGE_RECEIPT_UNEXPECTED"));
+                    }
+                };
+                if first_refusal.is_none() {
+                    first_refusal = Some(refusal);
+                }
+            }
+            let commit_started = Instant::now();
+            let committed = tx.commit();
+            let commit_ms = commit_started.elapsed().as_millis();
+            if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
+                eprintln!(
+                    "OKX_FINANCE_WRITE_PHASE_V1 operation={operation_name} begin_ms={begin_ms} permission_ms={} apply_ms={} commit_ms={commit_ms} success={}",
+                    permission_time.as_millis(),
+                    apply_time.as_millis(),
+                    committed.is_ok()
+                );
+            }
+            committed.map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            first_refusal.map_or(Ok(()), Err)
+        })
+        .await
+    }
+
     pub async fn ingest_captured_bills(
         &self,
         deadline: Instant,
