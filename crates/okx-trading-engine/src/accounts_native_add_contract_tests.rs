@@ -16,7 +16,13 @@ async fn risk_book_contract_native_public_add_preserves_original_lot_and_protect
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_rejects_fresh_unowned_venue_increment() {
-    public_add(AddCase::ExternalIncrement, LifecycleSide::Long, false, false).await;
+    public_add(
+        AddCase::ExternalIncrement,
+        LifecycleSide::Long,
+        false,
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]

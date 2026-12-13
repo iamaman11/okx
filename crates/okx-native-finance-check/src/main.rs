@@ -45,7 +45,7 @@ const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
 // Only the clock-sensitive child gets the longer observation window.
 const LIBTEST_GUARD_SECS: u64 = 180;
 const CLOCK_SENSITIVE_GUARD_SECS: u64 = 240;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 49] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 50] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
@@ -76,6 +76,7 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 49] = [
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_contract_post_claim_clock_refusal_releases",
     "accounts::native_trade_contracts::risk_book_contract_native_cash_buy_post_claim_clock_refusal_releases",
+    "accounts::native_trade_contracts::risk_book_contract_native_cash_sale_clock_refusal_rearms_owned_base",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_foreign_rejection_remains_unknown",
     "accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal",
     // These witnesses also require real source freshness throughout the

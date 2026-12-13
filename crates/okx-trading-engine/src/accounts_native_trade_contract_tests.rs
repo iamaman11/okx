@@ -376,6 +376,11 @@ async fn native_recorded_cash_triggered_stop_two_children_settle_flat() {
     recorded_cash_lifecycle(CashLifecycleCase::TriggeredFlat).await;
 }
 
+#[tokio::test]
+async fn risk_book_contract_native_cash_sale_clock_refusal_rearms_owned_base() {
+    recorded_cash_lifecycle(CashLifecycleCase::SaleClockRefusal).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CashLifecycleCase {
     Residual,
@@ -383,6 +388,7 @@ enum CashLifecycleCase {
     FlatSale,
     PartialCancelled,
     PartialSale,
+    SaleClockRefusal,
     TriggeredFlat,
 }
 
@@ -1197,6 +1203,154 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     for _ in 0..3 {
         record_cash_quote_with_lot(&fixture.feed, true, lot);
     }
+    let record_successor = |size: &str| {
+        let client = okx_trade_execution::finance::cash_spot_stop_client_id(
+            (
+                fixture.owner.installation_id(),
+                &fixture.config.account_key.wire(),
+            ),
+            &saved.intent_id,
+            &saved.plan_hash,
+            2,
+        )
+        .unwrap();
+        fixture.feed.expect_post(RecordedPost {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            expected_body: json!({
+                "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
+                "sz":size,"tradeQuoteCcy":"USDT","algoClOrdId":client,
+                "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+            }),
+            raw_response: envelope(json!([{
+                "algoId":"123456790","algoClOrdId":client,"sCode":"0"
+            }])),
+        });
+        fixture.feed.expect_get(RecordedGet {
+            access_key: "fixture-executor-a".into(),
+            path: "/api/v5/trade/order-algo".into(),
+            required_query: vec![("algoClOrdId".into(), client.clone())],
+            raw_response: envelope(json!([{
+                "instId":"BTC-USDT","algoId":"123456790","algoClOrdId":client,
+                "state":"live","sz":size,"side":"sell","posSide":"net","tdMode":"cash",
+                "ordType":"conditional","slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
+            }])),
+        });
+        client
+    };
+    if case == CashLifecycleCase::SaleClockRefusal {
+        // The original stop is independently canceled. Refuse the new sale
+        // at its real pre-claim clock boundary, after reserving owned BASE.
+        let before = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        fixture
+            .feed
+            .expect_public_clock(envelope(json!([{"ts":"1607428137715"}])));
+        let sale = fixture
+            .trade
+            .trade(&fixture.config.alias, &close, Some(&fixture.authority))
+            .await
+            .unwrap();
+        assert_eq!(sale["data"]["intent"]["state"], "REJECTED", "{sale}");
+        assert_eq!(sale["data"]["send_state"], "NOT_STARTED", "{sale}");
+        assert_eq!(sale["data"]["financial_complete"], true, "{sale}");
+        assert_eq!(sale["data"]["local_reserve_released"], true, "{sale}");
+        let sale_id = sale["data"]["intent"]["intent_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let snapshot = fixture
+            .owner
+            .inspect_intent_operation(
+                Instant::now() + Duration::from_secs(3),
+                fixture.config.account_key.wire(),
+                sale_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(snapshot.begin_post_at_ms.is_none());
+        assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+        let posts = fixture.feed.outbound_posts.lock().unwrap().len();
+        assert_eq!(posts, 3 + entry_cancel_posts);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        assert_eq!(fixture.feed.unconsumed_public_clock(), 0);
+
+        // A repeated Close key returns only the original terminal sale.
+        let requests = fixture.feed.requests.lock().unwrap().clone();
+        let replay = fixture
+            .trade
+            .trade(&fixture.config.alias, &close, Some(&fixture.authority))
+            .await
+            .unwrap();
+        assert_eq!(replay["data"]["intent"]["intent_id"], sale_id);
+        assert_eq!(replay["data"]["send_state"], "NOT_STARTED", "{replay}");
+        assert_eq!(*fixture.feed.requests.lock().unwrap(), requests);
+
+        // Recover the original purchase independently. The canceled stop is
+        // not live protection; only a new verified successor covers the lot.
+        record_filled_buy();
+        record_stop(canceled_stop);
+        filled_fixture::history(&fixture.feed, None);
+        record_cash_quote_with_lot(&fixture.feed, true, lot);
+        fixture.feed.expect_current_public_clock();
+        let client = record_successor(sold_base);
+        let remaining = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: reference.clone(),
+                },
+                Some(&fixture.authority),
+            )
+            .await
+            .unwrap();
+        assert_eq!(remaining["data"]["local_owned_base"], owned, "{remaining}");
+        assert_eq!(
+            remaining["data"]["financial_complete"], false,
+            "{remaining}"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["state"], "live_order_verified",
+            "{remaining}"
+        );
+        assert_eq!(
+            remaining["data"]["protection"]["receipt"]["algo_id"],
+            "123456790"
+        );
+        let claim = fixture
+            .owner
+            .cash_spot_stop_claim(
+                Instant::now() + Duration::from_secs(3),
+                fixture.config.account_key.wire(),
+                reference.clone(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.attempt, 2);
+        assert_eq!(claim.client_order_id, client);
+        let after = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(after.consumed_entry_usd, before.consumed_entry_usd);
+        assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
+        assert_eq!(after.reserved_loss_usd, before.reserved_loss_usd);
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), posts + 1);
+        assert_eq!(fixture.feed.unconsumed_posts(), 0);
+        assert_eq!(fixture.feed.unconsumed_reads(), 0);
+        assert_eq!(fixture.feed.unconsumed_public_clock(), 0);
+        assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+        drop(capture_lease);
+        let sale_ref = Some(sale_id.as_str());
+        verify_cash_storage_after_reopen(fixture, &reference, sale_ref, owned, case).await;
+        return;
+    }
     fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
@@ -1417,43 +1571,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         record_cash_quote_with_lot(&fixture.feed, true, lot);
         fixture.feed.expect_current_public_clock();
     }
-    let successor = if partial_sale {
-        let client = okx_trade_execution::finance::cash_spot_stop_client_id(
-            (
-                fixture.owner.installation_id(),
-                &fixture.config.account_key.wire(),
-            ),
-            &saved.intent_id,
-            &saved.plan_hash,
-            2,
-        )
-        .unwrap();
-        fixture.feed.expect_post(RecordedPost {
-            access_key: "fixture-executor-a".into(),
-            path: "/api/v5/trade/order-algo".into(),
-            expected_body: json!({
-                "instId":"BTC-USDT","tdMode":"cash","side":"sell","ordType":"conditional",
-                "sz":"0.0068","tradeQuoteCcy":"USDT","algoClOrdId":client,
-                "slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
-            }),
-            raw_response: envelope(json!([{
-                "algoId":"123456790","algoClOrdId":client,"sCode":"0"
-            }])),
-        });
-        fixture.feed.expect_get(RecordedGet {
-            access_key: "fixture-executor-a".into(),
-            path: "/api/v5/trade/order-algo".into(),
-            required_query: vec![("algoClOrdId".into(), client.clone())],
-            raw_response: envelope(json!([{
-                "instId":"BTC-USDT","algoId":"123456790","algoClOrdId":client,
-                "state":"live","sz":"0.0068","side":"sell","posSide":"net","tdMode":"cash",
-                "ordType":"conditional","slTriggerPx":"900","slTriggerPxType":"last","slOrdPx":"-1"
-            }])),
-        });
-        Some(client)
-    } else {
-        None
-    };
+    let successor = partial_sale.then(|| record_successor("0.0068"));
     let remaining = fixture
         .trade
         .trade(
@@ -1674,10 +1792,10 @@ async fn verify_cash_storage_after_reopen(
         };
         assert_eq!(
             sale.state,
-            if case == CashLifecycleCase::PartialSale {
-                IntentState::Cancelled
-            } else {
-                IntentState::Filled
+            match case {
+                CashLifecycleCase::PartialSale => IntentState::Cancelled,
+                CashLifecycleCase::SaleClockRefusal => IntentState::Rejected,
+                _ => IntentState::Filled,
             }
         );
         assert_eq!(sale.plan.original_intent_id, purchase_id);

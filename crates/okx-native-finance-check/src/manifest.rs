@@ -279,6 +279,10 @@ const ADD_POST_CLAIM_NO_SEND: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_post_claim_clock_refusal_preserves_original",
 };
+const CASH_SALE_CLOCK_NO_SEND: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::risk_book_contract_native_cash_sale_clock_refusal_rearms_owned_base",
+};
 const BOUND_REJECTION: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
@@ -693,6 +697,7 @@ pub const CONTRACTS: &[Contract] = &[
             CONTRACT_POST_CLAIM_NO_SEND,
             CASH_POST_CLAIM_NO_SEND,
             ADD_POST_CLAIM_NO_SEND,
+            CASH_SALE_CLOCK_NO_SEND,
         ],
         missing: None,
     },
