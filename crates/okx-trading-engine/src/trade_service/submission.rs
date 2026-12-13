@@ -13,6 +13,36 @@ impl OutcomeOwner<'_> {
             .map_err(err)
     }
 }
+/// The caller still owns the non-cloneable capability and has performed
+/// only observations/validation. Consuming it here makes a later POST
+/// impossible. Financial release remains the original reconciliation duty.
+pub(super) async fn reject_contract_preflight<P>(
+    owner: &okx_trade_execution::account_worker::UnifiedFinanceHandle,
+    installation: &str,
+    account: &str,
+    intent: &StoredIntent<P>,
+    claim: okx_trade_execution::CommittedVenueSend,
+) -> Result<(), String> {
+    if owner.installation_id() != installation
+        || !claim.matches(installation, account, &intent.intent_id, &intent.plan_hash)
+    {
+        return Err("POST_CLAIM_IDENTITY_MISMATCH".into());
+    }
+    drop(claim);
+    OutcomeOwner {
+        owner,
+        account: account.into(),
+    }
+    .record(okx_trade_execution::IntentOutcome {
+        intent_id: intent.intent_id.clone(),
+        state: IntentState::Rejected,
+        exchange_order_id: None,
+        evidence: "owner-confirmed-unsent:POST_PREFLIGHT_FAILED".into(),
+        observed_at: now(),
+    })
+    .await
+}
+
 /// Native already owns the durable account claim. Consuming that first-COMMIT
 /// value avoids a second begin_post CAS; a read-only POSTING cannot call this.
 pub(crate) async fn post_committed_native<P, T, F, Fut>(

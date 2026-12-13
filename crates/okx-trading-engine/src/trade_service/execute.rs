@@ -1510,129 +1510,159 @@ impl TradeService {
         post_held_selected: Option<&PostHeldSelected>,
         native_send_claim: Option<okx_trade_execution::CommittedVenueSend>,
     ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
-        let revision = self
-            .governance
-            .read()
-            .await
-            .snapshot()
-            .ok_or("AUTHORITY_UNAVAILABLE")?
-            .state
-            .revision;
-        if revision != state.state.revision {
-            return Err("POLICY_CHANGED".into());
-        }
-        let market = self
-            .market_at_execution_boundary(instrument, "before_venue_send", until)
-            .await?;
-        validate_generation(plan.source_generation, market.generation as i64)?;
-        if increase
-            && (!r.source_identity_ready().await
-                || r.private_ws.status().await.connection_generation as i64
-                    != plan.private_source_generation)
-        {
-            return Err("ACCOUNT_SOURCE_GENERATION_UNVERIFIED".into());
-        }
-        if Instant::now() >= until {
-            return Err("COMMAND_EXPIRED".into());
-        }
-        let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
-        let timing = clock
-            .mutation_timing(
-                until
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
-            )
-            .map_err(err)?;
-        let attached = plan
-            .stop_price
-            .map(|stop| AttachedAlgoOrderRequest {
-                client_order_id: format!("s{}", &client_id[..31]),
-                take_profit_trigger_price: String::new(),
-                take_profit_trigger_price_type: ApiTriggerPriceType::Mark,
-                take_profit_order_price: String::new(),
-                stop_loss_trigger_price: exact(stop),
-                stop_loss_trigger_price_type: ApiTriggerPriceType::Mark,
-                stop_loss_order_price: "-1".into(),
-            })
-            .into_iter()
-            .collect();
-        // Real risk increases already obtained fresh Executor config and
-        // observer snapshot after HELD. Reusing exactly the selected witness
-        // removes two redundant private GET sequences; no pre-HELD snapshot
-        // or cache may cross the distributed reservation boundary.
-        let (post_account, post_snapshot) = if increase
-            && r.configuration.account_key.environment
-                == okx_ipc_contracts::accounts::Environment::Real
-        {
-            let witness = post_held_selected.ok_or("POST_HELD_SELECTED_WITNESS_MISSING")?;
-            verify_post_held_selected(
-                witness,
-                &r.configuration.account_key.wire(),
-                &r.configuration.account_key.verified_uid,
-                r.private_ws.status().await.connection_generation,
-                now(),
-            )?;
-            if Instant::now() >= until {
-                return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
-            }
-            (witness.executor_config.clone(), witness.snapshot.clone())
-        } else {
-            // Reduction has no central HELD and remains independently
-            // fail-closed on fresh Executor and Observer signed responses.
-            let config = r
-                .execution
-                .account
-                .config_wait(until.saturating_duration_since(Instant::now()))
-                .await
-                .map_err(err)?;
-            let snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
-            (config, snapshot)
-        };
-        if post_account.position_mode != post_snapshot.position_mode
-            || post_snapshot.account_uid_fingerprint != r.configuration.account_key.verified_uid
-            || !matches!(
-                post_snapshot.position_mode.as_str(),
-                "net_mode" | "long_short_mode"
-            )
-        {
-            return Err("POST_ACCOUNT_POSITION_MODE_UNVERIFIED".into());
-        }
-        let net_mode = post_snapshot.position_mode == "net_mode";
-        let venue = PlaceOrderRequest {
-            instrument_id: instrument.to_owned(),
-            trade_mode: ApiTradeMode::Cross,
-            client_order_id: client_id.to_owned(),
-            side: if plan.side == "buy" {
-                ApiOrderSide::Buy
-            } else {
-                ApiOrderSide::Sell
-            },
-            position_side: if net_mode {
-                ApiPositionSide::Net
-            } else if side == PositionSide::Long {
-                ApiPositionSide::Long
-            } else {
-                ApiPositionSide::Short
-            },
-            reduce_only: if net_mode && !increase {
-                Some(true)
-            } else {
-                None
-            },
-            order_type: match order.order_type.as_str() {
-                "limit" => ApiOrderType::Limit,
-                "post_only" => ApiOrderType::PostOnly,
-                "ioc" | "market" => ApiOrderType::Ioc,
-                _ => ApiOrderType::Fok,
-            },
-            size: exact(plan.quantity),
-            price: exact(plan.limit_price),
-            attached_algo_orders: if increase { attached } else { Vec::new() },
-        };
         let claim = native_send_claim.ok_or("NATIVE_SEND_CLAIM_MISSING_NO_POST")?;
-        self.send_claimed_order(r, prepared, (&venue).into(), &timing, until, claim)
-            .await
+        // Everything inside this block is observation, validation or local
+        // admission. No function here can submit a venue mutation.
+        let preparation: Result<_, String> = async {
+            let revision = self
+                .governance
+                .read()
+                .await
+                .snapshot()
+                .ok_or("AUTHORITY_UNAVAILABLE")?
+                .state
+                .revision;
+            if revision != state.state.revision {
+                return Err("POLICY_CHANGED".into());
+            }
+            let market = self
+                .market_at_execution_boundary(instrument, "before_venue_send", until)
+                .await?;
+            validate_generation(plan.source_generation, market.generation as i64)?;
+            if increase
+                && (!r.source_identity_ready().await
+                    || r.private_ws.status().await.connection_generation as i64
+                        != plan.private_source_generation)
+            {
+                return Err("ACCOUNT_SOURCE_GENERATION_UNVERIFIED".into());
+            }
+            if Instant::now() >= until {
+                return Err("COMMAND_EXPIRED".into());
+            }
+            let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
+            let timing = clock
+                .mutation_timing(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+                )
+                .map_err(err)?;
+            let attached = plan
+                .stop_price
+                .map(|stop| AttachedAlgoOrderRequest {
+                    client_order_id: format!("s{}", &client_id[..31]),
+                    take_profit_trigger_price: String::new(),
+                    take_profit_trigger_price_type: ApiTriggerPriceType::Mark,
+                    take_profit_order_price: String::new(),
+                    stop_loss_trigger_price: exact(stop),
+                    stop_loss_trigger_price_type: ApiTriggerPriceType::Mark,
+                    stop_loss_order_price: "-1".into(),
+                })
+                .into_iter()
+                .collect();
+            // Real risk increases already obtained fresh Executor config and
+            // observer snapshot after HELD. Reusing exactly the selected witness
+            // removes two redundant private GET sequences; no pre-HELD snapshot
+            // or cache may cross the distributed reservation boundary.
+            let (post_account, post_snapshot) = if increase
+                && r.configuration.account_key.environment
+                    == okx_ipc_contracts::accounts::Environment::Real
+            {
+                let witness = post_held_selected.ok_or("POST_HELD_SELECTED_WITNESS_MISSING")?;
+                verify_post_held_selected(
+                    witness,
+                    &r.configuration.account_key.wire(),
+                    &r.configuration.account_key.verified_uid,
+                    r.private_ws.status().await.connection_generation,
+                    now(),
+                )?;
+                if Instant::now() >= until {
+                    return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
+                }
+                (witness.executor_config.clone(), witness.snapshot.clone())
+            } else {
+                // Reduction has no central HELD and remains independently
+                // fail-closed on fresh Executor and Observer signed responses.
+                let config = r
+                    .execution
+                    .account
+                    .config_wait(until.saturating_duration_since(Instant::now()))
+                    .await
+                    .map_err(err)?;
+                let snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
+                (config, snapshot)
+            };
+            if post_account.position_mode != post_snapshot.position_mode
+                || post_snapshot.account_uid_fingerprint != r.configuration.account_key.verified_uid
+                || !matches!(
+                    post_snapshot.position_mode.as_str(),
+                    "net_mode" | "long_short_mode"
+                )
+            {
+                return Err("POST_ACCOUNT_POSITION_MODE_UNVERIFIED".into());
+            }
+            let net_mode = post_snapshot.position_mode == "net_mode";
+            let venue = PlaceOrderRequest {
+                instrument_id: instrument.to_owned(),
+                trade_mode: ApiTradeMode::Cross,
+                client_order_id: client_id.to_owned(),
+                side: if plan.side == "buy" {
+                    ApiOrderSide::Buy
+                } else {
+                    ApiOrderSide::Sell
+                },
+                position_side: if net_mode {
+                    ApiPositionSide::Net
+                } else if side == PositionSide::Long {
+                    ApiPositionSide::Long
+                } else {
+                    ApiPositionSide::Short
+                },
+                reduce_only: if net_mode && !increase {
+                    Some(true)
+                } else {
+                    None
+                },
+                order_type: match order.order_type.as_str() {
+                    "limit" => ApiOrderType::Limit,
+                    "post_only" => ApiOrderType::PostOnly,
+                    "ioc" | "market" => ApiOrderType::Ioc,
+                    _ => ApiOrderType::Fok,
+                },
+                size: exact(plan.quantity),
+                price: exact(plan.limit_price),
+                attached_algo_orders: if increase { attached } else { Vec::new() },
+            };
+            let rate = r.execution.trade.admit_place_order(&venue).map_err(err)?;
+            Ok((venue, timing, rate))
+        }
+        .await;
+        let (venue, timing, rate) = match preparation {
+            Ok(ready) => ready,
+            Err(reason) => {
+                let owner = self.risk.finance_owner();
+                submission::reject_contract_preflight(
+                    &owner,
+                    self.accounts.installation_id(),
+                    &r.configuration.account_key.wire(),
+                    prepared,
+                    claim,
+                )
+                .await?;
+                return Err(reason);
+            }
+        };
+        self.send_admitted_claimed_order(
+            r,
+            prepared,
+            (&venue).into(),
+            &timing,
+            &rate,
+            until,
+            claim,
+        )
+        .await
     }
 
     // One typed venue transport and durable send/outcome path for every product.
@@ -1646,6 +1676,21 @@ impl TradeService {
         claim: okx_trade_execution::CommittedVenueSend,
     ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
         let rate = r.execution.trade.admit_place_order(venue).map_err(err)?;
+        self.send_admitted_claimed_order(r, prepared, venue, timing, &rate, until, claim)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The already admitted request and original claim.
+    async fn send_admitted_claimed_order<P>(
+        &self,
+        r: &AccountResources,
+        prepared: &StoredIntent<P>,
+        venue: okx_api::trade::VenuePlaceOrder<'_>,
+        timing: &okx_api::MutationTiming,
+        rate: &okx_api::RateRequestPlan,
+        until: Instant,
+        claim: okx_trade_execution::CommittedVenueSend,
+    ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
         let send = || async {
             if self
                 .governance
@@ -1661,7 +1706,7 @@ impl TradeService {
             }
             r.execution
                 .trade
-                .place_order_after_admission(venue, timing, &rate)
+                .place_order_after_admission(venue, timing, rate)
                 .await
                 .map_err(err)
         };

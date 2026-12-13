@@ -229,6 +229,26 @@ async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_
     );
     assert_eq!(*f.feed.requests.lock().unwrap(), requests);
     assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
+
+    // A failed observation/rate admission after the original commit is
+    // known unsent while the capability is still exclusively held.
+    let (intent, claim) = claim_reduction(&f, "nativepreflightrefused").await;
+    reject_contract_preflight(
+        &f.owner,
+        f.owner.installation_id(),
+        &f.config.account_key.wire(),
+        &intent,
+        claim,
+    )
+    .await
+    .unwrap();
+    assert_unsent(&f, &intent).await;
+    assert_eq!(
+        f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
+        budget
+    );
+    assert_eq!(*f.feed.requests.lock().unwrap(), requests);
+    assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
     drop(capture);
     f.finish().await;
 }

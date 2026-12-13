@@ -2284,6 +2284,32 @@ impl AccountStore {
                 }));
             }
         }
+        if evidence == "owner-confirmed-unsent:POST_PREFLIGHT_FAILED" {
+            let (installation, account) =
+                scope.ok_or(StoreError::Invalid("POST_PREFLIGHT_SCOPE_INVALID"))?;
+            // This proof is deliberately contract-only. Contradictory signed
+            // orders/fills or a missing original POST fence must fail closed.
+            if cash || state != IntentState::Rejected || exchange_order_id.is_some() {
+                return Err(StoreError::Invalid("POST_PREFLIGHT_NO_SEND_UNPROVEN"));
+            }
+            let proved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+                 USING(installation_id,account_key,intent_id)
+                 WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+                   AND i.state='POSTING' AND i.begin_post_at>0 AND i.exchange_order_id IS NULL
+                   AND r.state='POSTED' AND r.plan_hash=i.plan_hash
+                   AND r.policy_revision=i.policy_revision
+                   AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
+                       AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
+                   AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                       AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
+                params![installation, account, id],
+                |row| row.get(0),
+            )?;
+            if !proved {
+                return Err(StoreError::Invalid("POST_PREFLIGHT_NO_SEND_UNPROVEN"));
+            }
+        }
         if cash_sale_rejected {
             let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
             if exchange_order_id.is_some() {
