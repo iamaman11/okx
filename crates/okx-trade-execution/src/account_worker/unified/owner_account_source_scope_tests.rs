@@ -204,6 +204,17 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
     ));
     assert!(matches!(
+        owner
+            .ingest_captured_history(
+                expired,
+                key('a'),
+                vec![(fills(Decimal::new(-1, 1)), conversion())],
+                Some((bills(Decimal::new(-1, 1)), conversion())),
+            )
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
         owner.project_pending_fills(expired, key('a'), 100).await,
         Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
     ));
@@ -265,26 +276,66 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .await
         .unwrap();
     assert_eq!(counts, (0, 0));
-    assert_eq!(owner.sql_timing().expired_before_enqueue, expiry_before + 6);
+    assert_eq!(owner.sql_timing().expired_before_enqueue, expiry_before + 7);
     // Exactly the same order/trade/fill/bill IDs, but deliberately different
     // amounts. A global identity or accidental cross-account JOIN cannot pass.
     for (label, fee) in [('a', Decimal::new(-1, 1)), ('b', Decimal::new(-2, 1))] {
+        let mut pages = vec![(fills(fee), conversion())];
+        for partition in ["SPOT", "MARGIN", "FUTURES", "OPTION"] {
+            pages.push((
+                CapturedFillPage {
+                    partition: partition.into(),
+                    cursor: cursor("fills", partition),
+                    rows: Vec::new(),
+                },
+                conversion(),
+            ));
+        }
         let jobs_before = owner.sql_timing().observed_jobs;
         owner
             .ingest_captured_history(
                 source_write_deadline(),
                 key(label),
-                vec![(fills(fee), conversion())],
+                pages,
                 Some((bills(fee), conversion())),
             )
             .await
             .unwrap();
         assert_eq!(owner.sql_timing().observed_jobs, jobs_before + 1);
+        let state = owner
+            .source_capture_state(key(label), deadline())
+            .await
+            .unwrap();
+        for cursor in [
+            state.cursors.spot,
+            state.cursors.margin,
+            state.cursors.swap,
+            state.cursors.futures,
+            state.cursors.options,
+            state.cursors.bills,
+        ] {
+            assert_eq!(cursor.unwrap().watermark, 200);
+        }
     }
     let expected = vec![
         (key('a'), "0.1".into(), "-0.1".into(), 1, 1, 1),
         (key('b'), "0.2".into(), "-0.2".into(), 1, 1, 1),
     ];
+    assert_eq!(facts(&owner).await, expected);
+    let jobs_before = owner.sql_timing().observed_jobs;
+    let duplicate = fills(Decimal::new(-1, 1));
+    assert!(matches!(
+        owner
+            .ingest_captured_history(
+                source_write_deadline(),
+                key('a'),
+                vec![(duplicate.clone(), conversion()), (duplicate, conversion())],
+                None,
+            )
+            .await,
+        Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"))
+    ));
+    assert_eq!(owner.sql_timing().observed_jobs, jobs_before);
     assert_eq!(facts(&owner).await, expected);
     // A conflicting SWAP page must not advance its own cursor, while an
     // independent, verified empty MARGIN page still commits in the same turn.
@@ -292,7 +343,10 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     conflicting.cursor.watermark = 201;
     let margin = CapturedFillPage {
         partition: "MARGIN".into(),
-        cursor: cursor("fills", "MARGIN"),
+        cursor: SourceCursor {
+            watermark: 201,
+            ..cursor("fills", "MARGIN")
+        },
         rows: Vec::new(),
     };
     assert!(matches!(
@@ -311,7 +365,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .await
         .unwrap();
     assert_eq!(state.cursors.swap.unwrap().watermark, 200);
-    assert_eq!(state.cursors.margin.unwrap().watermark, 200);
+    assert_eq!(state.cursors.margin.unwrap().watermark, 201);
     assert_eq!(facts(&owner).await, expected);
     for (label, fee) in [('b', Decimal::new(-2, 1)), ('a', Decimal::new(-1, 1))] {
         owner

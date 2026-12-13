@@ -703,7 +703,11 @@ async fn capture_fills(
     source: FillHistorySource,
     turn: CaptureTurn,
     fx: &UsdConversionEvidence,
-) -> AgentResult<(okx_trade_execution::CapturedFillPage, UsdConversionEvidence, bool)> {
+) -> AgentResult<(
+    okx_trade_execution::CapturedFillPage,
+    UsdConversionEvidence,
+    bool,
+)> {
     let CaptureTurn {
         t0,
         now,
@@ -841,7 +845,11 @@ async fn capture_bills(
     cursor: Option<SourceCursor>,
     turn: CaptureTurn,
     fx: &UsdConversionEvidence,
-) -> AgentResult<(okx_trade_execution::CapturedBillPage, UsdConversionEvidence, bool)> {
+) -> AgentResult<(
+    okx_trade_execution::CapturedBillPage,
+    UsdConversionEvidence,
+    bool,
+)> {
     let CaptureTurn {
         t0,
         now,
