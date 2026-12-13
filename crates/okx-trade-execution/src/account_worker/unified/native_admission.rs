@@ -555,9 +555,7 @@ fn begin_post_with_cash_observation(
                 committed.is_ok()
             );
         }
-        committed.map_err(|_| {
-            StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-        })
+        committed.map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))
     };
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
