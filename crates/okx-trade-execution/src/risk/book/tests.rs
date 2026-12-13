@@ -235,7 +235,7 @@ fn risk_book_contract_sql_single_writer_and_no_implicit_init() {
         RiskBookStore::open_existing(&f.path, "other", &opening().campaign_id),
         Err(RiskStoreError::IdentityMismatch)
     ));
-    let reopened =
+    let mut reopened =
         RiskBookStore::open_existing(&f.path, "test-installation", &opening().campaign_id)
             .expect("reopen after rejected identity must release its writer lease");
     assert!(reopened.readback().is_ok());

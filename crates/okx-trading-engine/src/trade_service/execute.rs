@@ -989,7 +989,7 @@ impl TradeService {
                 native_process_incarnation()?.to_owned(),
                 plan.planned_loss_usd,
             )?;
-            let (held, receipt) = match self.risk.reserve_produced(packet).await {
+            let (held, receipt) = match self.risk.reserve_produced(until, packet).await {
                 Ok(crate::native_finance_admission::ReserveAdmission::Held { result, receipt }) => {
                     (result, receipt)
                 }
@@ -2062,7 +2062,7 @@ impl TradeService {
                     return Err("COMMAND_EXPIRED".into());
                 }
                 self.risk
-                    .post_produced(packet)
+                    .post_produced(until, packet)
                     .await
                     .map_err(|failure| failure.into_reason().to_owned())?
             };

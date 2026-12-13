@@ -140,6 +140,7 @@ pub(crate) fn native_post_request(
 impl NativeFinanceRisk {
     pub(crate) async fn reserve_produced(
         &self,
+        until: std::time::Instant,
         packet: crate::trade_service::ProducedReserve,
     ) -> Result<ReserveAdmission, AdmissionFailure> {
         let input = |code| AdmissionFailure::local(AdmissionStage::ReserveInput, code);
@@ -205,6 +206,7 @@ impl NativeFinanceRisk {
         let decision = self
             .owner
             .reserve_reported(
+                until,
                 self.campaign_id().map_err(input)?.to_owned(),
                 request,
                 reported(census).map_err(input)?,
@@ -241,6 +243,7 @@ impl NativeFinanceRisk {
 
     pub(crate) async fn post_produced(
         &self,
+        until: std::time::Instant,
         packet: crate::trade_service::ProducedPost,
     ) -> Result<PostAdmission, AdmissionFailure> {
         let input = |code| AdmissionFailure::local(AdmissionStage::PostInput, code);
@@ -260,7 +263,11 @@ impl NativeFinanceRisk {
         let request = native_post_request(&command, strategy_finance).map_err(input)?;
         let decision = self
             .owner
-            .begin_post_reported(self.campaign_id().map_err(input)?.to_owned(), request)
+            .begin_post_reported(
+                until,
+                self.campaign_id().map_err(input)?.to_owned(),
+                request,
+            )
             .await
             .map_err(|e| AdmissionFailure::store(AdmissionStage::PostOwner, e))?;
         match decision {

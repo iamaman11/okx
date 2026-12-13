@@ -533,8 +533,35 @@ pub(super) async fn cleanup(root: PathBuf, owner: UnifiedFinanceHandle) {
 async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corruption() {
     let (root, owner, request) = setup_inner(true, true, None).await;
     let before = serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap();
+    assert!(matches!(
+        owner
+            .reserve_reported(
+                std::time::Instant::now(),
+                campaign(),
+                request.clone(),
+                reserve_census(&request)
+            )
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    let expired = owner
+        .inspect_intent_operation(deadline(), account(), INTENT.into())
+        .await
+        .unwrap();
+    assert!(expired.reservation.is_none());
+    assert!(expired.budget_denial.is_none());
+    assert!(expired.begin_post_at_ms.is_none());
+    assert_eq!(
+        serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap(),
+        before
+    );
     let NativeReserveDecision::Denied { reason } = owner
-        .reserve_reported(campaign(), request.clone(), reserve_census(&request))
+        .reserve_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign(),
+            request.clone(),
+            reserve_census(&request),
+        )
         .await
         .unwrap()
     else {
@@ -562,7 +589,12 @@ async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corr
     repeated_census.source_digest = "c".repeat(64);
     assert!(matches!(
         owner
-            .reserve_reported(campaign(), request.clone(), repeated_census)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request.clone(),
+                repeated_census
+            )
             .await
             .unwrap(),
         NativeReserveDecision::Denied { .. }
@@ -639,7 +671,14 @@ async fn assert_no_second_send(
         (request, "STALE_SESSION_OR_BOOK_SEQUENCE"),
         (current, "INTENT_ALREADY_POSTED_OR_RESOLVED"),
     ] {
-        match owner.begin_post_reported(campaign(), retry).await {
+        match owner
+            .begin_post_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                retry,
+            )
+            .await
+        {
             Err(StoreError::Invalid(reason)) => assert_eq!(reason, expected),
             Err(error) => panic!("wrong replay failure: {error}"),
             Ok(NativePostDecision::Authorized { claim, .. }) => {
@@ -700,7 +739,12 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     release_tx.send(()).unwrap();
     let (golden, repeated_sequence) = held(
         owner
-            .reserve_reported(campaign(), request.clone(), reserve_census(&request))
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request.clone(),
+                reserve_census(&request),
+            )
             .await
             .unwrap(),
     );
@@ -748,7 +792,12 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     let reported = reserve_census(&request);
     let (reopened, replay_sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -758,8 +807,19 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     );
     assert_eq!(replay_sequence, sequence);
     let post = post(&owner, sequence, held_at).await;
+    assert!(matches!(
+        owner
+            .begin_post_reported(std::time::Instant::now(), campaign(), post.clone())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert_durable(&owner, &golden, false).await;
     let NativePostDecision::Authorized { claim, .. } = owner
-        .begin_post_reported(campaign(), post.clone())
+        .begin_post_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign(),
+            post.clone(),
+        )
         .await
         .unwrap()
     else {
@@ -788,7 +848,12 @@ async fn risk_book_contract_campaign_add_strategy_preserves_original_held_reserv
     let reported = reserve_census(&request);
     let (receipt, sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -889,7 +954,12 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
     let reported = reserve_census(&request);
     let (receipt, sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -1097,7 +1167,13 @@ async fn cash_native_lifecycle(post_order: bool) {
         post.causal.reserve_anchor = receipt.reservation_key;
         let held = owner.campaign_summary(campaign()).await.unwrap();
         assert!(matches!(
-            owner.begin_post_reported(campaign(), post.clone()).await,
+            owner
+                .begin_post_reported(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    campaign(),
+                    post.clone()
+                )
+                .await,
             Err(StoreError::Invalid("SPOT_POST_HELD_OBSERVATION_REQUIRED"))
         ));
         assert!(matches!(

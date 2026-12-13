@@ -42,24 +42,26 @@ impl NativeRiskClient {
     }
     pub(crate) async fn reserve_produced(
         &self,
+        until: std::time::Instant,
         packet: crate::trade_service::ProducedReserve,
     ) -> Result<crate::native_finance_admission::ReserveAdmission, AdmissionFailure> {
         self.backend
             .resolved()
             .await
             .map_err(|code| AdmissionFailure::local(AdmissionStage::ReserveResolve, code))?
-            .reserve_produced(packet)
+            .reserve_produced(until, packet)
             .await
     }
     pub(crate) async fn post_produced(
         &self,
+        until: std::time::Instant,
         packet: crate::trade_service::ProducedPost,
     ) -> Result<crate::native_finance_admission::PostAdmission, AdmissionFailure> {
         self.backend
             .resolved()
             .await
             .map_err(|code| AdmissionFailure::local(AdmissionStage::PostResolve, code))?
-            .post_produced(packet)
+            .post_produced(until, packet)
             .await
     }
     pub(crate) async fn install_produced_opening(

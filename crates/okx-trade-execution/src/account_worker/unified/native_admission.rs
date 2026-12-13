@@ -455,13 +455,14 @@ impl UnifiedFinanceHandle {
 
     pub async fn reserve_reported(
         &self,
+        deadline: std::time::Instant,
         campaign: String,
         request: NativeReserveRequest,
         census: ReportedRiskCensus,
     ) -> StoreResult<NativeReserveDecision> {
         let installation = self.installation.clone();
         self.submit_before(
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            Some(deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10))),
             move |db| {
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 require_verified_live_finance_authority(&tx, &installation)?;
@@ -506,12 +507,13 @@ impl UnifiedFinanceHandle {
 
     pub async fn begin_post_reported(
         &self,
+        deadline: std::time::Instant,
         campaign: String,
         request: NativePostRequest,
     ) -> StoreResult<NativePostDecision> {
         let installation = self.installation.clone();
         self.submit_before(
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            Some(deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10))),
             move |db| begin_post_reported_on_connection(db, installation, campaign, request),
         )
         .await
