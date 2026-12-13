@@ -1781,17 +1781,7 @@ impl TradeService {
         };
         let (owner, account) = r.execution.store.scope();
         owner
-            .reserve_local_reduction(until, account.to_owned(), receipt)
-            .await
-            .map_err(err)?;
-        owner
-            .claim_local_reduction_send(
-                until,
-                account.to_owned(),
-                prepared.intent_id.clone(),
-                prepared.plan_hash.clone(),
-                prepared.policy_revision,
-            )
+            .reserve_and_claim_local_reduction_send(until, account.to_owned(), receipt)
             .await
             .map_err(err)
     }
