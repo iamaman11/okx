@@ -1138,11 +1138,22 @@ impl AccountStore {
                    ON o.operation_id='terminal:'||i.intent_id
                   AND o.installation_id=i.installation_id AND o.account_key=i.account_key
                  WHERE i.intent_id=?1 AND i.account_key=?2 AND i.installation_id=?3
-                   AND i.state='REJECTED'
-                   AND i.begin_post_at IS NULL AND i.exchange_order_id IS NULL
+                   AND i.state='REJECTED' AND i.exchange_order_id IS NULL
                    AND (r.state IN('UNSENT_PENDING_CENTRAL','RELEASED') OR
                         (r.reservation_key IS NULL AND a.result_ref IS NOT NULL))
-                   AND o.kind='REJECTED_UNSENT'
+                   AND ((i.begin_post_at IS NULL AND o.kind='REJECTED_UNSENT')
+                     OR (i.begin_post_at>0 AND o.kind='REJECTED_POST_UNSENT'
+                       AND i.risk_increase=0 AND i.incident='POST_PREFLIGHT_FAILED'
+                       AND r.reservation_key='local:'||i.intent_id
+                       AND r.policy_revision=i.policy_revision
+                       AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
+                           AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
+                       AND NOT EXISTS(SELECT 1 FROM operation_receipts a2 WHERE a2.installation_id=i.installation_id
+                           AND a2.account_key=i.account_key AND a2.operation_id='risk-reserve:'||i.intent_id)
+                       AND NOT EXISTS(SELECT 1 FROM orders o2 WHERE o2.installation_id=i.installation_id
+                           AND o2.account_key=i.account_key AND o2.intent_id=i.intent_id)
+                       AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                           AND f.account_key=i.account_key AND f.intent_id=i.intent_id)))
                    AND o.request_hash=i.request_hash AND o.result_ref=i.incident
                    AND (r.reservation_key IS NULL OR
                         (r.account_key=?2 AND r.plan_hash=i.plan_hash))";

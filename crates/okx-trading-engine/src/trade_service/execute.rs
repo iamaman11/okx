@@ -1653,16 +1653,8 @@ impl TradeService {
                 return Err(reason);
             }
         };
-        self.send_admitted_claimed_order(
-            r,
-            prepared,
-            (&venue).into(),
-            &timing,
-            &rate,
-            until,
-            claim,
-        )
-        .await
+        self.send_admitted_claimed_order(r, prepared, (&venue).into(), &timing, &rate, until, claim)
+            .await
     }
 
     // One typed venue transport and durable send/outcome path for every product.

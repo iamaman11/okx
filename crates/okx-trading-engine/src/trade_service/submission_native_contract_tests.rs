@@ -233,6 +233,31 @@ async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_
     // A failed observation/rate admission after the original commit is
     // known unsent while the capability is still exclusively held.
     let (intent, claim) = claim_reduction(&f, "nativepreflightrefused").await;
+    let account = f.config.account_key.wire();
+    let before = f
+        .owner
+        .inspect_intent_operation(deadline(), account.clone(), intent.intent_id.clone())
+        .await
+        .unwrap();
+    assert!(before.begin_post_at_ms.is_some());
+    assert_eq!(before.receipt_state.as_deref(), Some("POSTED"));
+    assert!(before.unsent.is_none());
+    // Neither a timeout nor a readback without the original capability can
+    // manufacture this proof or release the posted reservation.
+    assert!(matches!(
+        f.owner
+            .reject_and_release_unsent(
+                deadline(),
+                account.clone(),
+                intent.intent_id.clone(),
+                intent.plan_hash.clone(),
+                "POST_PREFLIGHT_FAILED".into(),
+            )
+            .await,
+        Err(okx_trade_execution::StoreError::Invalid(
+            "POST_OUTCOME_REQUIRES_RECONCILIATION"
+        ))
+    ));
     reject_contract_preflight(
         &f.owner,
         f.owner.installation_id(),
@@ -243,6 +268,27 @@ async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_
     .await
     .unwrap();
     assert_unsent(&f, &intent).await;
+    let after = f
+        .owner
+        .inspect_intent_operation(deadline(), account.clone(), intent.intent_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(after.begin_post_at_ms, before.begin_post_at_ms);
+    assert_eq!(after.receipt_state.as_deref(), Some("RELEASED"));
+    let proof = after.unsent.expect("original committed no-send proof");
+    assert_eq!(proof.reason, "POST_PREFLIGHT_FAILED");
+    assert_eq!(proof.plan_hash, intent.plan_hash);
+    assert!(
+        f.owner
+            .release_unsent_status(
+                deadline(),
+                account,
+                intent.intent_id.clone(),
+                intent.plan_hash.clone(),
+            )
+            .await
+            .unwrap()
+    );
     assert_eq!(
         f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
         budget
