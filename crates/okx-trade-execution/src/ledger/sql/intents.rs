@@ -2259,20 +2259,29 @@ impl AccountStore {
         }
         // A signed fill can arrive before the POST response or order GET.
         // Never bind its intent to a different ordinary order afterwards.
-        if cash && let Some(order_id) = exchange_order_id {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-            let conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fills
-                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
-                 AND exchange_order_id<>?4)",
-                params![installation, account, id, order_id],
-                |row| row.get(0),
-            )?;
+        if let Some(order_id) = exchange_order_id {
+            let conflict: bool = match scope {
+                Some((installation, account)) => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                     AND exchange_order_id<>?4)",
+                    params![installation, account, id, order_id],
+                    |row| row.get(0),
+                )?,
+                None if cash => return Err(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID")),
+                None => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE intent_id=?1 AND exchange_order_id<>?2)",
+                    params![id, order_id],
+                    |row| row.get(0),
+                )?,
+            };
             if conflict {
-                return Err(StoreError::Invalid(
-                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
-                ));
+                return Err(StoreError::Invalid(if cash {
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                } else {
+                    "ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                }));
             }
         }
         if cash_sale_rejected {
