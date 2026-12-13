@@ -84,7 +84,9 @@ async fn risk_book_contract_native_contract_post_claim_clock_refusal_releases() 
         .stop_independent_market(quote_stop, quote_task)
         .await;
     assert!(
-        result.unwrap_err().contains("unsafe mutation clock evidence"),
+        result
+            .unwrap_err()
+            .contains("unsafe mutation clock evidence"),
         "the recorded clock, not a financial admission refusal, must stop POST"
     );
     let saved = original_intent(&fixture).await;

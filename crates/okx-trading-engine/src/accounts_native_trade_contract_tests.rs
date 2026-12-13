@@ -317,7 +317,9 @@ async fn risk_book_contract_native_cash_buy_post_claim_clock_refusal_releases() 
         .await;
     filled_fixture::stop_captured_readiness(readiness_stop, readiness_task).await;
     assert!(
-        result.unwrap_err().contains("unsafe mutation clock evidence"),
+        result
+            .unwrap_err()
+            .contains("unsafe mutation clock evidence"),
         "the recorded clock, not a financial admission refusal, must stop POST"
     );
     let saved = fixture
