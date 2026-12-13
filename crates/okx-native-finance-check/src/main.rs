@@ -45,12 +45,13 @@ const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
 // Only the clock-sensitive child gets the longer observation window.
 const LIBTEST_GUARD_SECS: u64 = 180;
 const CLOCK_SENSITIVE_GUARD_SECS: u64 = 240;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 48] = [
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 49] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment",
+    "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_post_claim_clock_refusal_preserves_original",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders",
     "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_reduce_across_two_original_orders",

@@ -11,50 +11,64 @@ const ADD_STOP: &str = "900000003";
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment() {
-    public_add(false, LifecycleSide::Long, false, false).await;
+    public_add(AddCase::Accepted, LifecycleSide::Long, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_add_rejects_fresh_unowned_venue_increment() {
-    public_add(true, LifecycleSide::Long, false, false).await;
+    public_add(AddCase::ExternalIncrement, LifecycleSide::Long, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_short_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Short, false, false).await;
+    public_add(AddCase::Accepted, LifecycleSide::Short, false, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Long, true, false).await;
+    public_add(AddCase::Accepted, LifecycleSide::Long, true, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_short_add_preserves_both_owned_lots_and_stops() {
-    public_add(false, LifecycleSide::Short, true, false).await;
+    public_add(AddCase::Accepted, LifecycleSide::Short, true, false).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_reduce_across_two_original_orders() {
-    public_add(false, LifecycleSide::Long, false, true).await;
+    public_add(AddCase::Accepted, LifecycleSide::Long, false, true).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_short_reduce_across_two_original_orders() {
-    public_add(false, LifecycleSide::Short, false, true).await;
+    public_add(AddCase::Accepted, LifecycleSide::Short, false, true).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_long_reduce_across_two_original_orders() {
-    public_add(false, LifecycleSide::Long, true, true).await;
+    public_add(AddCase::Accepted, LifecycleSide::Long, true, true).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_public_dated_short_reduce_across_two_original_orders() {
-    public_add(false, LifecycleSide::Short, true, true).await;
+    public_add(AddCase::Accepted, LifecycleSide::Short, true, true).await;
 }
 
-async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool, multi: bool) {
+#[tokio::test]
+async fn risk_book_contract_native_public_add_post_claim_clock_refusal_preserves_original() {
+    public_add(AddCase::ClockRefusal, LifecycleSide::Long, false, false).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddCase {
+    Accepted,
+    ExternalIncrement,
+    ClockRefusal,
+}
+
+async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi: bool) {
+    let external_increment = case == AddCase::ExternalIncrement;
+    let clock_refusal = case == AddCase::ClockRefusal;
     let mut phases = multi.then(|| {
         ClockPhaseTimings::new(match (dated, direction) {
             (false, LifecycleSide::Long) => ClockFixture::MultiSwapLong,
@@ -301,8 +315,15 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         // between fixture setup and delivery of the one-shot public time GET.
         // The production clock client fetches a new sample for each mutation;
         // there is no cached clock TTL to wait out before this request.
-        fixture.feed.expect_current_public_clock();
+        if clock_refusal {
+            fixture
+                .feed
+                .expect_public_clock(envelope(json!([{"ts":"1607428137715"}])));
+        } else {
+            fixture.feed.expect_current_public_clock();
+        }
     }
+    let posts_before_add = fixture.feed.outbound_posts.lock().unwrap().len();
     let clock_gets_before_add = fixture
         .feed
         .requests
@@ -354,21 +375,114 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             &[(STOP, &original_stop_client)],
             direction,
         ); // BEGIN_POST census
-        create_post(&fixture.feed, instrument, ADD_ORDER, direction);
-        fixture.feed.arm_lost_next_create_ack();
+        if !clock_refusal {
+            create_post(&fixture.feed, instrument, ADD_ORDER, direction);
+            fixture.feed.arm_lost_next_create_ack();
+        }
     }
     let add = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
-        .await
-        .expect("public Add makes its own source-backed admission decision");
+        .await;
     *fixture.market_boundary.market.lock().unwrap() = None;
     assert_eq!(
         fixture.market_boundary.updates.load(Ordering::SeqCst),
         if external_increment { 5 } else { 6 }
     );
 
-    if external_increment {
+    if clock_refusal {
+        let reason = add.unwrap_err();
+        assert!(
+            reason.contains("unsafe mutation clock evidence"),
+            "Add must fail at the recorded mutation clock, not before BEGIN_POST"
+        );
+        let key = "native_public_add_002";
+        let saved = fixture
+            .owner
+            .lookup_intent(
+                fixture.config.account_key.wire(),
+                okx_trade_execution::TradeIntentLookup::IdempotencyKey(key.into()),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap()
+            .expect("original Add must be persisted");
+        assert_eq!(saved.plan.operation, "add");
+        assert_eq!(saved.state, okx_trade_execution::IntentState::Rejected);
+        assert!(saved.exchange_order_id.is_none());
+        let snapshot = fixture
+            .owner
+            .inspect_intent_operation(
+                Instant::now() + Duration::from_secs(3),
+                fixture.config.account_key.wire(),
+                saved.intent_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(snapshot.begin_post_at_ms.is_some());
+        assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+        let proof = fixture
+            ._account
+            .execution
+            .store
+            .unsent_release_receipt(
+                Instant::now() + Duration::from_secs(3),
+                saved.intent_id.clone(),
+            )
+            .await
+            .unwrap()
+            .expect("original Add no-send proof");
+        assert_eq!(proof.plan_hash, saved.plan_hash);
+        assert_eq!(proof.reason, "POST_PREFLIGHT_FAILED");
+        assert!(
+            !fixture
+                .owner
+                .release_unsent_status(
+                    Instant::now() + Duration::from_secs(3),
+                    fixture.config.account_key.wire(),
+                    saved.intent_id.clone(),
+                    saved.plan_hash.clone(),
+                )
+                .await
+                .unwrap()
+        );
+        let after = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(after.consumed_entry_usd, before.consumed_entry_usd);
+        assert_eq!(after.reserved_entry_usd, before.reserved_entry_usd);
+        assert_eq!(after.reserved_loss_usd, before.reserved_loss_usd);
+        assert_eq!(
+            serde_json::to_value(lots(&fixture, instrument).await).unwrap(),
+            serde_json::to_value(&old_lots).unwrap(),
+            "a known-unsent Add must preserve the original owned exposure"
+        );
+        assert_finance(&fixture, Decimal::new(5, 4), 1).await;
+        let requests = fixture.feed.requests.lock().unwrap().clone();
+        let status = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: saved.intent_id,
+                },
+                Some(&fixture.authority),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "completed", "{status}");
+        assert_eq!(status["data"]["intent"]["state"], "REJECTED", "{status}");
+        assert_eq!(status["data"]["send_state"], "NOT_STARTED", "{status}");
+        assert_eq!(*fixture.feed.requests.lock().unwrap(), requests);
+        assert_eq!(
+            fixture.feed.outbound_posts.lock().unwrap().len(),
+            posts_before_add
+        );
+        assert_consumed(&fixture);
+    } else if external_increment {
+        let add = add.expect("public Add makes its own source-backed admission decision");
         assert_eq!(add["data"]["state"], "REJECTED", "{add}");
         assert_eq!(add["data"]["send_state"], "NOT_STARTED", "{add}");
         assert_eq!(
@@ -422,6 +536,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         );
         assert_finance(&fixture, Decimal::new(5, 4), 1).await;
     } else {
+        let add = add.expect("public Add makes its own source-backed admission decision");
         // Diagnose the actual safe early-rejection reason *before* checking
         // leftover one-shot transcript pages or the expected Create POST.
         assert_eq!(
