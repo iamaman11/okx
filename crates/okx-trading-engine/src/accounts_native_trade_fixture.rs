@@ -435,6 +435,31 @@ pub(crate) struct NativeFixture {
     pub(crate) campaign: String,
 }
 
+// Test setup can reuse an already completed production capture, never an
+// identity-only observation, unfinished page, old generation or stale cutoff.
+fn fixture_frontier_fresh(
+    cursors: &okx_trade_execution::AccountSourceCursors,
+    generation: u64,
+    now: i64,
+) -> bool {
+    generation > 0
+        && cursors.completed_through_ms().is_some_and(|through| {
+            crate::config::evidence_fresh(through, now, crate::config::ACCOUNT_MAX_AGE_MS)
+        })
+        && [
+            cursors.spot.as_ref(),
+            cursors.margin.as_ref(),
+            cursors.swap.as_ref(),
+            cursors.futures.as_ref(),
+            cursors.options.as_ref(),
+            cursors.bills.as_ref(),
+        ]
+        .into_iter()
+        .all(|cursor| {
+            cursor.is_some_and(|c| u64::try_from(c.generation).ok() == Some(generation))
+        })
+}
+
 pub(crate) async fn fixture() -> NativeFixture {
     fixture_for_accounts(&["a"]).await
 }
@@ -774,8 +799,8 @@ async fn fixture_for_product(
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY");
         // Finish the in-flight production source turn and keep subsequent
-        // timer turns outside this explicit fixture setup boundary. The
-        // manual capture below still uses the original venue and SQL owners.
+        // timer turns outside this explicit fixture setup boundary. Reuse
+        // its completed proof only after reading the durable frontiers.
         let lease = tokio::time::timeout(
             Duration::from_secs(10),
             account.recorded_capture_gate.write(),
@@ -783,32 +808,67 @@ async fn fixture_for_product(
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SETUP_CAPTURE_BARRIER");
         capture_leases.push(lease);
-        crate::source_capture::capture_account_sources_measured(
-            &account.observer,
-            &account.private_ws,
-            &account.execution,
-        )
-        .await
-        .expect("original Native source capture must reach its original SQL owner");
-        let frontier = account
+        let mut frontier = account
             .execution
             .store
             .source_capture_state(Instant::now() + Duration::from_secs(3))
             .await
             .unwrap();
-        assert_eq!(frontier.account_key, connected_config.account_key.wire());
-        for cursor in [
-            frontier.cursors.spot,
-            frontier.cursors.margin,
-            frontier.cursors.swap,
-            frontier.cursors.futures,
-            frontier.cursors.options,
-            frontier.cursors.bills,
-        ] {
-            let cursor = cursor.expect("all six original monetary history frontiers persisted");
-            assert!(cursor.generation > 0);
-            assert!(cursor.coverage_gaps.is_empty());
+        let generation = account.private_ws.status().await.connection_generation;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let completed_capture = {
+            let health = account.source_capture_health.read().await;
+            health.reason_code.is_none()
+                && health.last_success_ms.is_some()
+                && health.last_success_ms == health.last_attempt_ms
+        };
+        let fresh_snapshot = account
+            .latest_snapshot
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|s| {
+                s.source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .is_ok_and(|at| {
+                        crate::config::evidence_fresh(
+                            at.as_millisecond(),
+                            now,
+                            crate::config::ACCOUNT_MAX_AGE_MS,
+                        )
+                    })
+            });
+        let reusable = completed_capture
+            && fresh_snapshot
+            && account.source_identity_ready().await
+            && frontier.account_key == connected_config.account_key.wire()
+            && fixture_frontier_fresh(&frontier.cursors, generation, now);
+        // Identity publication can precede history/NAV completion. Only a
+        // successful real capture plus fresh, same-generation SQL frontiers
+        // can eliminate the redundant setup turn. Otherwise capture normally.
+        if !reusable {
+            crate::source_capture::capture_account_sources_measured(
+                &account.observer,
+                &account.private_ws,
+                &account.execution,
+            )
+            .await
+            .expect("original Native source capture must reach its original SQL owner");
+            frontier = account
+                .execution
+                .store
+                .source_capture_state(Instant::now() + Duration::from_secs(3))
+                .await
+                .unwrap();
         }
+        eprintln!("NATIVE_FINANCE_SETUP_CAPTURE reused={reusable}");
+        assert_eq!(frontier.account_key, connected_config.account_key.wire());
+        assert!(account.source_identity_ready().await);
+        assert!(fixture_frontier_fresh(
+            &frontier.cursors,
+            account.private_ws.status().await.connection_generation,
+            jiff::Timestamp::now().as_millisecond(),
+        ));
     }
     let account = registry.resolve(&config.alias).await.unwrap();
 
