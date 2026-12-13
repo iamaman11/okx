@@ -86,6 +86,15 @@ impl AccountStore {
             if old.result_ref != "POSTING" && old.result_ref != result {
                 return Err(StoreError::Invalid("OPERATION_RESULT_CONFLICT"));
             }
+            // A verified terminal protection receipt is an immutable fact.
+            // Re-observing it is not another operation or a new commit time.
+            // Leave other receipt kinds to their original owner semantics.
+            if kind == "protection_cleanup"
+                && result == "VERIFIED_CANCELED"
+                && old.result_ref == result
+            {
+                return Ok(old);
+            }
         }
         match scope {
             None => {
@@ -187,6 +196,31 @@ mod tests {
             4,
         )
         .unwrap();
+        let changes_before = tx.total_changes();
+        let replay = AccountStore::operation_receipt_sql(
+            &tx,
+            Some(("I", "A")),
+            "cleanup_client",
+            "hash",
+            "protection_cleanup",
+            "VERIFIED_CANCELED",
+            5,
+        )
+        .unwrap();
+        assert_eq!(replay.committed_at, 4);
+        assert_eq!(tx.total_changes(), changes_before);
+        assert!(
+            AccountStore::operation_receipt_sql(
+                &tx,
+                Some(("I", "A")),
+                "cleanup_client",
+                "foreign-hash",
+                "protection_cleanup",
+                "VERIFIED_CANCELED",
+                6
+            )
+            .is_err()
+        );
         assert!(
             AccountStore::operation_receipt_sql(
                 &tx,
@@ -199,6 +233,7 @@ mod tests {
             )
             .is_err()
         );
+        assert_eq!(tx.total_changes(), changes_before);
         for (installation, account, expected) in [
             ("I", "A", "VERIFIED_CANCELED"),
             ("I", "B", "POSTING"),
