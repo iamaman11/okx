@@ -316,11 +316,29 @@ impl UnifiedFinanceHandle {
         // A queued mutation is safe to reject BEFORE the SQL owner starts it.
         // After start, neither a dropped caller nor a late reply can cancel the
         // transaction or authorize a blind retry of a financial/venue command.
-        self.submit_named_before(Some(deadline), command.operation_name(), move |db| {
+        let operation_name = command.operation_name();
+        self.submit_named_before(Some(deadline), operation_name, move |db| {
+            let started = Instant::now();
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let begin_ms = started.elapsed().as_millis();
+            let permission_started = Instant::now();
             super::source_permission::require_command_permission(&tx, &installation, &command)?;
+            let permission_ms = permission_started.elapsed().as_millis();
+            let apply_started = Instant::now();
             let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
-            tx.commit().map_err(|_| {
+            let apply_ms = apply_started.elapsed().as_millis();
+            let commit_started = Instant::now();
+            let committed = tx.commit();
+            let commit_ms = commit_started.elapsed().as_millis();
+            // The queue metric includes all of these phases. Distinguish SQL
+            // work from durable commit latency before changing either.
+            if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
+                eprintln!(
+                    "OKX_FINANCE_WRITE_PHASE_V1 operation={operation_name} begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
+                    committed.is_ok()
+                );
+            }
+            committed.map_err(|_| {
                 StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
             })?;
             Ok(result)

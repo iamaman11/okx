@@ -161,6 +161,27 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     .unwrap();
     initialize(&owner, 'a').await;
     initialize(&owner, 'b').await;
+    owner
+        .submit(|db| {
+            for label in ['a', 'b'] {
+                let account = key(label);
+                let scope = Some((INSTALLATION, account.as_str()));
+                let origin = crate::AccountStore::source_capture_initialized_at_sql(db, scope)?;
+                let state = crate::AccountStore::source_capture_state_sql(db, scope)?;
+                assert_eq!(origin, state.initialized_at);
+                assert_eq!(origin, 100);
+            }
+            assert!(matches!(
+                crate::AccountStore::source_capture_initialized_at_sql(
+                    db,
+                    Some((INSTALLATION, &key('f'))),
+                ),
+                Err(StoreError::Invalid("UNIFIED_SOURCE_ACCOUNT_NOT_FOUND"))
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
     // Expiry at the typed page boundary must leave original facts and
     // coverage unchanged, allowing the same source to be captured again.
     let before = owner

@@ -428,7 +428,7 @@ impl AccountStore {
             return Ok(());
         }
         let scope = Some((installation, account));
-        let initialized_at = Self::source_capture_state_sql(tx, scope)?.initialized_at;
+        let initialized_at = Self::source_capture_initialized_at_sql(tx, scope)?;
         for row in input
             .rows
             .iter()

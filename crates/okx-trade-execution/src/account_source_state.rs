@@ -50,10 +50,19 @@ impl AccountStore {
         tx.commit()?;
         Ok(state)
     }
-    pub(crate) fn source_capture_state_sql(
+    // Page binders need only the durable account opening time. Preserve
+    // account scope and generation validation without reading all six cursors.
+    pub(crate) fn source_capture_initialized_at_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
-    ) -> StoreResult<AccountSourceState> {
+    ) -> StoreResult<i64> {
+        Self::source_capture_origin_sql(db, scope).map(|(_, initialized_at, _)| initialized_at)
+    }
+
+    fn source_capture_origin_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+    ) -> StoreResult<(String, i64, u64)> {
         let (account_key, initialized_at): (String, i64) = match scope {
             None => db.query_row(
                 "SELECT account_key,initialized_at FROM account_meta WHERE singleton=1",
@@ -66,6 +75,15 @@ impl AccountStore {
             }
         };
         let generation_base = Self::source_generation_base_sql(db, scope)?;
+        Ok((account_key, initialized_at, generation_base))
+    }
+
+    pub(crate) fn source_capture_state_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+    ) -> StoreResult<AccountSourceState> {
+        let (account_key, initialized_at, generation_base) =
+            Self::source_capture_origin_sql(db, scope)?;
         let query = match scope {
             None => {
                 "SELECT source,stream_partition,cursor,watermark,generation,coverage_gaps FROM source_cursors WHERE (source='fills' AND stream_partition IN ('SPOT','MARGIN','SWAP','FUTURES','OPTION')) OR (source='bills' AND stream_partition='account')"

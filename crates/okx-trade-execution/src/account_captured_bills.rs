@@ -357,7 +357,7 @@ impl AccountStore {
             return Ok(());
         }
         let initialized_at =
-            Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
+            Self::source_capture_initialized_at_sql(tx, Some((installation, account)))?;
         for bill in input.rows.iter().filter(|b| b.time >= initialized_at) {
             let Some(source) = bill.futures_source.as_ref() else {
                 if lifecycle_bill(bill) || dated_bill(bill) {
@@ -1646,7 +1646,7 @@ impl AccountStore {
         if input.cursor.source != "bills" || input.cursor.stream_partition != "account" {
             return Err(StoreError::Invalid("SOURCE_CAPTURE_CURSOR_MISMATCH"));
         }
-        let initialized_at = Self::source_capture_state_sql(db, scope)?.initialized_at;
+        let initialized_at = Self::source_capture_initialized_at_sql(db, scope)?;
         let mut page = IngestPage {
             cursor: Some(input.cursor.clone()),
             ..Default::default()

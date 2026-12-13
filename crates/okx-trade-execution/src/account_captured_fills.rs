@@ -63,7 +63,7 @@ impl AccountStore {
             return Ok(());
         }
         let initialized_at =
-            Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
+            Self::source_capture_initialized_at_sql(tx, Some((installation, account)))?;
         for row in input
             .rows
             .iter()
@@ -431,7 +431,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("FILL_HISTORY_SOURCE_TYPE_MISMATCH"));
         }
-        let initialized_at = Self::source_capture_state_sql(db, scope)?.initialized_at;
+        let initialized_at = Self::source_capture_initialized_at_sql(db, scope)?;
         let mut page = IngestPage {
             cursor: Some(input.cursor.clone()),
             ..Default::default()
