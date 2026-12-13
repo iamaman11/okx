@@ -33,17 +33,14 @@ const PACKAGES: [&str; 4] = [
 // Real-clock fixtures can expire under unrelated concurrent OS/SQL work;
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
-// Three isolated workers completed all 42 earlier clock-sensitive witnesses
-// (48989829097, 48991446348, 48993167414). Run 49145562480 on four logical
-// processors with four simultaneous fixtures failed three independent
-// Execute witnesses: two history COMMITs took 3019/3229 ms with 2 ms SQL
-// bodies; one BeginPost occupied its owner for 3594 ms. All four secondary
-// instrument witnesses passed. Re-measure three-way admission with batched
-// history and the expanded 46-witness roster. Run 49151255010 completed
-// 37/46 without a functional refusal before the 180s child watchdog;
-// the three prior Execute failures passed. Observe the remaining witnesses
-// without changing production deadlines or the 240s aggregate PASS ceiling.
-const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
+// Run 49145562480 at four-way concurrency failed three Execute witnesses
+// under durable COMMIT contention. With batched history, immutable replay
+// writes elided and verified startup capture reused, run 49156193153 passed
+// all 127 witnesses at three-way concurrency, but took 268948 ms overall
+// (234683 ms in the 46-witness clock group). Direct CPU was only 24.52 s.
+// Measure four-way concurrency on the corrected implementation. Neither
+// production freshness, the roster nor the 240s acceptance ceiling changes.
+const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
 // A liveness watchdog is not the measured acceptance budget in budgets.rs.
 // Only the clock-sensitive child gets the longer observation window.
 const LIBTEST_GUARD_SECS: u64 = 180;
@@ -671,7 +668,7 @@ mod timing_tests {
     #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
-        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 3);
+        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())

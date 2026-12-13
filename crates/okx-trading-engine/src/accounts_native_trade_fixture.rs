@@ -455,9 +455,7 @@ fn fixture_frontier_fresh(
             cursors.bills.as_ref(),
         ]
         .into_iter()
-        .all(|cursor| {
-            cursor.is_some_and(|c| u64::try_from(c.generation).ok() == Some(generation))
-        })
+        .all(|cursor| cursor.is_some_and(|c| u64::try_from(c.generation).ok() == Some(generation)))
 }
 
 pub(crate) async fn fixture() -> NativeFixture {
