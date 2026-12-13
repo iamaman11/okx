@@ -6379,6 +6379,14 @@ fn intent_with_plan_hash_and_id(
     plan_hash: &str,
     intent_id: &str,
 ) -> StoredIntent {
+    intent_with_request_identity(s, plan_hash, intent_id, "body")
+}
+fn intent_with_request_identity(
+    s: &mut AccountStore,
+    plan_hash: &str,
+    intent_id: &str,
+    request_hash: &str,
+) -> StoredIntent {
     let definition = s.ensure_manual_instance(1).unwrap();
     let d = Decision {
         decision_id: "decision".into(),
@@ -6409,7 +6417,7 @@ fn intent_with_plan_hash_and_id(
         },
         intent_id: intent_id.into(),
         idempotency_key: "request".into(),
-        request_hash: "body".into(),
+        request_hash: request_hash.into(),
         client_order_id: "stableclient".into(),
         deadline: 100,
         plan_hash: plan_hash.into(),

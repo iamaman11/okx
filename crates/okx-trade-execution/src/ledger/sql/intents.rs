@@ -2308,7 +2308,9 @@ impl AccountStore {
         // A generic outcome string cannot replace the original one-shot
         // capability or create the dedicated post-claim no-send proof.
         if evidence == "owner-confirmed-unsent:POST_PREFLIGHT_FAILED" {
-            return Err(StoreError::Invalid("POST_PREFLIGHT_REQUIRES_ORIGINAL_CLAIM"));
+            return Err(StoreError::Invalid(
+                "POST_PREFLIGHT_REQUIRES_ORIGINAL_CLAIM",
+            ));
         }
         if cash_sale_rejected {
             let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
