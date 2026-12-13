@@ -298,8 +298,18 @@ impl AccountStore {
             &format!("protection-shrink:{id}:{}:verified", exact(own)),
         )?
         .ok_or(StoreError::Invalid("PROTECTION_REDUCE_SOURCE_ACK_MISSING"))?;
+        let begin =
+            Self::operation_sql(db, scope, &format!("protection-shrink:{id}:{}", exact(own)))?
+                .ok_or(StoreError::Invalid("PROTECTION_REDUCE_SOURCE_ACK_MISSING"))?;
         if operation.kind != "protection_shrink_verified"
-            || operation.result_ref != "VERIFIED"
+            || begin.kind != "protection_shrink"
+            || begin.request_hash != operation.request_hash
+            || begin.committed_at <= 0
+            || operation.committed_at < begin.committed_at
+            || !super::source_protection_resize::positive_resize_confirmation(
+                &begin.result_ref,
+                &operation.result_ref,
+            )
             || receipt.quantity != own
         {
             return Err(StoreError::Invalid("PROTECTION_REDUCE_SOURCE_MISMATCH"));

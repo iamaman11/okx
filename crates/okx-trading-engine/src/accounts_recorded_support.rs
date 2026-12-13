@@ -501,6 +501,7 @@ pub(crate) struct RecordedAccountHttp {
     // order identity remains available for independent GET reconciliation.
     lose_next_created_ack: AtomicBool,
     lost_created_ack_consumed: AtomicBool,
+    lose_next_amend_ack: AtomicBool,
     posts: Mutex<Vec<RecordedPost>>,
     reads: Mutex<Vec<RecordedGet>>,
     // Bounded extra recorded GET bytes for read-only Preview retries
@@ -1767,6 +1768,13 @@ impl RecordedAccountHttp {
         assert!(
             !self.lose_next_created_ack.swap(true, Ordering::SeqCst),
             "TRANSCRIPT_ACK_LOSS_ALREADY_ARMED"
+        );
+    }
+
+    pub(crate) fn arm_lost_next_amend_ack(&self) {
+        assert!(
+            !self.lose_next_amend_ack.swap(true, Ordering::SeqCst),
+            "TRANSCRIPT_AMEND_ACK_LOSS_ALREADY_ARMED"
         );
     }
 
@@ -3643,6 +3651,11 @@ impl HttpTransport for RecordedAccountHttp {
                         || parsed["data"][0]["reqId"] != submitted_request
                     {
                         return Err(OkxError::Response("TRANSCRIPT_AMEND_ACK_UNBOUND".into()));
+                    }
+                    if self.lose_next_amend_ack.swap(false, Ordering::SeqCst) {
+                        return Err(OkxError::Response(
+                            "TRANSCRIPT_AMEND_ACK_LOST_AFTER_SEND".into(),
+                        ));
                     }
                 }
                 if path == "/api/v5/trade/cancel-algos" {

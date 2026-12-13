@@ -249,7 +249,10 @@ async fn adjust_origin(
     if let Some(done) = verified {
         if done.kind != "protection_shrink_verified"
             || done.request_hash != hash
-            || done.result_ref != "VERIFIED"
+            || !matches!(
+                done.result_ref.as_str(),
+                "VERIFIED" | "VERIFIED_FROM_SOURCE"
+            )
             || old_stop.quantity != remaining_quantity
         {
             return Err("PROTECTION_SHRINK_VERIFIED_RECEIPT_MISMATCH".into());
@@ -267,11 +270,24 @@ async fn adjust_origin(
         if saved.kind != "protection_shrink" || saved.request_hash != hash {
             return Err("PROTECTION_SHRINK_OPERATION_CONFLICT".into());
         }
-        if saved.result_ref != "ACK_SOURCE_PENDING" {
-            return Err("PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-        }
-        // The authenticated exchange response to the first POST is
-        // durable, but a second independently signed GET is necessary.
+        let recovered_venue_at = match saved.result_ref.as_str() {
+            "ACK_SOURCE_PENDING" => None,
+            "POSTING" => {
+                // A durable BEGIN is not a received ACK. Only the exact
+                // new live stop, with a venue update after BEGIN, proves
+                // the desired effect; never resend an unknown mutation.
+                Some(verified_lost_amend_effect(
+                    &opening,
+                    remaining_quantity,
+                    &live,
+                    saved.committed_at,
+                    source_request.venue_at,
+                    now(),
+                )?)
+            }
+            _ => return Err("PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".into()),
+        };
+        // A normal ACK also requires independent exact live readback.
         if super::reconcile::verified_live_protection(&opening, remaining_quantity, &live).is_err()
         {
             return Ok(ProtectionShrinkReadback::AckSourcePending {
@@ -305,6 +321,7 @@ async fn adjust_origin(
                     source_request,
                     new_protection,
                     hash,
+                    recovered_venue_at,
                 )
                 .await
                 .map_err(err)?;
@@ -395,6 +412,37 @@ async fn adjust_origin(
         remaining_quantity: exact(remaining_quantity),
         retry_amend: false,
     })
+}
+
+fn verified_lost_amend_effect(
+    opening: &StoredIntent,
+    quantity: Decimal,
+    live: &okx_api::TradeAlgoOrderDetails,
+    began_at: i64,
+    reduced_at: i64,
+    observed_at: i64,
+) -> Result<i64, String> {
+    let invalid = || "PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT".to_owned();
+    super::reconcile::verified_live_protection(opening, quantity, live).map_err(|_| invalid())?;
+    let venue_at = live.update_time_ms.parse::<i64>().map_err(|_| invalid())?;
+    if began_at <= 0
+        || venue_at < began_at
+        || venue_at < reduced_at
+        || venue_at > observed_at
+        || live.trade_mode != "cross"
+        || live.order_type != "conditional"
+        || live.stop_loss_order_price != "-1"
+        || !live.take_profit_trigger_price.is_empty()
+        || !live.close_fraction.is_empty()
+        || !live.latest_order_id.is_empty()
+        || !live.child_order_ids.is_empty()
+        || !live.child_algo_ids.is_empty()
+        || !matches!(live.trigger_time_ms.as_str(), "" | "0")
+        || (!live.actual_size.is_empty() && dec(&live.actual_size).ok() != Some(Decimal::ZERO))
+    {
+        return Err(invalid());
+    }
+    Ok(venue_at)
 }
 
 async fn verify_sibling_stops(

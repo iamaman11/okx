@@ -271,9 +271,8 @@ impl AccountStore {
             let valid = match (ack, confirmation, posted) {
                 (Some(ack), Some(confirmed), Some(posted)) => {
                     ack.kind == "protection_shrink"
-                        && ack.result_ref == "ACK_SOURCE_PENDING"
                         && confirmed.kind == "protection_shrink_verified"
-                        && confirmed.result_ref == "VERIFIED"
+                        && positive_resize_confirmation(&ack.result_ref, &confirmed.result_ref)
                         && !ack.request_hash.is_empty()
                         && ack.request_hash == confirmed.request_hash
                         && ack.committed_at > 0
@@ -592,6 +591,13 @@ impl AccountStore {
     }
 }
 
+pub(super) fn positive_resize_confirmation(begin: &str, verified: &str) -> bool {
+    matches!(
+        (begin, verified),
+        ("ACK_SOURCE_PENDING", "VERIFIED") | ("POSTING", "VERIFIED_FROM_SOURCE")
+    )
+}
+
 impl ProtectionResizeSource {
     /// A single causal predicate shared by SQL ordering and finalization.
     pub(crate) fn is_confirmed(&self) -> bool {
@@ -622,8 +628,7 @@ impl ProtectionResizeSource {
                             && proof.source_digest.bytes().all(|v| v.is_ascii_hexdigit())
                     })
         } else {
-            begin.result_ref == "ACK_SOURCE_PENDING"
-                && verified.result_ref == "VERIFIED"
+            positive_resize_confirmation(&begin.result_ref, &verified.result_ref)
                 && self.old_stop.quantity == self.remaining_quantity
         }
     }

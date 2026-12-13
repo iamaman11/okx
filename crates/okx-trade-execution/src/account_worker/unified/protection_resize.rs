@@ -171,6 +171,18 @@ impl UnifiedFinanceHandle {
                 return Err(StoreError::Invalid("PROTECTION_SHRINK_ACK_CONFLICT"));
             }
             if prior.result_ref == "POSTING" {
+                // A delayed ACK must not rewrite a completed source-only
+                // confirmation or its original BEGIN timestamp.
+                if let Some(done) =
+                    AccountStore::operation_sql(&tx, scope, &format!("{operation_key}:verified"))?
+                {
+                    if done.kind == "protection_shrink_verified"
+                        && done.request_hash == hash
+                        && done.result_ref == "VERIFIED_FROM_SOURCE"
+                    {
+                        return Ok(());
+                    }
+                }
                 AccountStore::operation_receipt_sql(
                     &tx,
                     scope,
@@ -196,6 +208,7 @@ impl UnifiedFinanceHandle {
         request: ProtectionResizeRequest,
         new_protection: ProtectionReceipt,
         hash: String,
+        recovered_venue_at: Option<i64>,
     ) -> StoreResult<()> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
@@ -205,14 +218,23 @@ impl UnifiedFinanceHandle {
             let source = matching_source(&tx, scope, &request, &hash)?;
             let ack = source
                 .prior
-                .ok_or(StoreError::Invalid("PROTECTION_SHRINK_ACK_MISSING"))?;
+                .ok_or(StoreError::Invalid("PROTECTION_SHRINK_BEGIN_MISSING"))?;
             let now = super::opening_ingress::owner_now_ms()?;
-            if ack.kind != "protection_shrink"
-                || ack.request_hash != hash
-                || ack.result_ref != "ACK_SOURCE_PENDING"
+            if ack.kind != "protection_shrink" || ack.request_hash != hash || ack.committed_at <= 0
             {
                 return Err(StoreError::Invalid("PROTECTION_SHRINK_ACK_CONFLICT"));
             }
+            let confirmation = match (ack.result_ref.as_str(), recovered_venue_at) {
+                ("ACK_SOURCE_PENDING", None) => "VERIFIED",
+                ("POSTING", Some(at))
+                    if at >= ack.committed_at
+                        && at >= request.venue_at
+                        && at <= new_protection.verified_at =>
+                {
+                    "VERIFIED_FROM_SOURCE"
+                }
+                _ => return Err(StoreError::Invalid("PROTECTION_SHRINK_ACK_CONFLICT")),
+            };
             if source.remaining_quantity <= rust_decimal::Decimal::ZERO
                 || new_protection.intent_id != source.opening.intent_id
                 || new_protection.algo_id != source.old_stop.algo_id
@@ -232,7 +254,7 @@ impl UnifiedFinanceHandle {
             if let Some(verified) = source.verified {
                 if verified.kind != "protection_shrink_verified"
                     || verified.request_hash != hash
-                    || verified.result_ref != "VERIFIED"
+                    || verified.result_ref != confirmation
                     || source.old_stop.quantity != source.remaining_quantity
                 {
                     return Err(StoreError::Invalid(
@@ -248,7 +270,7 @@ impl UnifiedFinanceHandle {
                 &format!("{}:verified", source.operation_key),
                 &hash,
                 "protection_shrink_verified",
-                "VERIFIED",
+                confirmation,
                 now,
             )?;
             tx.commit().map_err(|_| {

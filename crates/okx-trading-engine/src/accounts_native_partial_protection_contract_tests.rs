@@ -523,11 +523,27 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         raw_response: envelope(json!([{"algoId":STOP,
             "reqId":reducing.client_order_id,"sCode":"0"}])),
     });
+    let lost_amend = direction == LifecycleSide::Short;
+    if lost_amend {
+        fixture.feed.arm_lost_next_amend_ack();
+    }
     let ack = status(&fixture, reduction).await;
     assert_eq!(
-        ack["data"]["protection_adjustment"]["state"], "ack_source_pending",
+        ack["data"]["protection_adjustment"]["state"],
+        if lost_amend {
+            "blocked"
+        } else {
+            "ack_source_pending"
+        },
         "{ack}"
     );
+    if lost_amend {
+        assert_eq!(
+            ack["data"]["protection_adjustment"]["reason_code"],
+            "PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT",
+            "{ack}"
+        );
+    }
     // An amend ACK is not a smaller verified stop receipt.
     assert_eq!(
         account
@@ -543,22 +559,43 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
 
     // Even a signed GET retaining the old size must remain pending with no
     // second amend. A separate exact 0.06 GET finally commits verification.
+    let pending = if lost_amend {
+        "blocked"
+    } else {
+        "ack_source_pending"
+    };
     for (size, expected) in [
-        ("0.1", "ack_source_pending"),
+        ("0.1", pending),
         ("0.06", "verified"),
         ("0.06", "historical_terminal"),
     ] {
         reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
         status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
         if expected != "historical_terminal" {
-            live_stop_for_contract(
-                &fixture.feed,
-                instrument,
-                &stop_client,
-                size,
-                "live",
-                direction,
-            );
+            if lost_amend && size == "0.06" {
+                get(
+                    &fixture.feed,
+                    "fixture-executor-a",
+                    "/api/v5/trade/order-algo",
+                    vec![("algoClOrdId", &stop_client)],
+                    json!([{
+                        "instId":instrument,"algoId":STOP,"algoClOrdId":stop_client,
+                        "state":"live","sz":size,"side":direction.exit(),
+                        "posSide":direction.position(),"tdMode":"cross","ordType":"conditional",
+                        "slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1",
+                        "uTime":jiff::Timestamp::now().as_millisecond().to_string()
+                    }]),
+                );
+            } else {
+                live_stop_for_contract(
+                    &fixture.feed,
+                    instrument,
+                    &stop_client,
+                    size,
+                    "live",
+                    direction,
+                );
+            }
         }
         let readback = status(&fixture, reduction).await;
         assert_eq!(
@@ -567,14 +604,14 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         );
         assert_eq!(
             readback["data"]["central_release"]["state"],
-            if expected != "ack_source_pending" {
+            if matches!(expected, "verified" | "historical_terminal") {
                 "verified"
             } else {
                 "pending"
             },
             "{readback}"
         );
-        if expected != "ack_source_pending" {
+        if matches!(expected, "verified" | "historical_terminal") {
             assert_eq!(
                 readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{readback}"
