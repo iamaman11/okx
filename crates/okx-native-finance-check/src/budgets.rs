@@ -91,8 +91,9 @@ pub(super) fn validate_workload(v: &Value, run_id: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
-    // One group per package, an extra isolated Engine group, three guards and transport.
-    let required_stages = super::PACKAGES.len() + 1 + 3 + 1;
+    // One group per package, separate owner-load and Engine clock groups,
+    // three guards and transport. All count toward the same wall envelope.
+    let required_stages = super::PACKAGES.len() + 2 + 3 + 1;
     let stages = report["stages"]
         .as_array()
         .ok_or("RESOURCE_STAGES_MISSING")?;
@@ -115,8 +116,14 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
                     Some("clock_sensitive"),
                     Some(super::CLOCK_SENSITIVE_TEST_THREADS),
                 ) => "lib:okx-trading-engine:clock_sensitive".into(),
+                (Some("okx-trade-execution"), Some("parallel"), Some(4)) => {
+                    "lib:okx-trade-execution:parallel".into()
+                }
+                (Some("okx-trade-execution"), Some("owner_workload"), Some(1)) => {
+                    "lib:okx-trade-execution:owner_workload".into()
+                }
                 (Some(p), Some("all"), Some(4))
-                    if super::PACKAGES.contains(&p) && p != "okx-trading-engine" =>
+                    if matches!(p, "okx-ipc-contracts" | "okx-market-runtime") =>
                 {
                     format!("lib:{p}:all")
                 }
@@ -254,9 +261,11 @@ mod tests {
             .iter()
             .map(|p| {
                 json!({"stage":"libtest","package":p,
-                "group":if *p=="okx-trading-engine"{"parallel"}else{"all"},"test_threads":4})
+                "group":if matches!(*p,"okx-trading-engine" | "okx-trade-execution"){"parallel"}else{"all"},"test_threads":4})
             })
             .collect();
+        stages.push(json!({"stage":"libtest","package":"okx-trade-execution",
+            "group":"owner_workload","test_threads":1}));
         stages.push(json!({"stage":"libtest","package":"okx-trading-engine",
             "group":"clock_sensitive","test_threads":super::super::CLOCK_SENSITIVE_TEST_THREADS}));
         stages.push(json!({"stage":"retained_transport"}));
@@ -299,6 +308,21 @@ mod tests {
                 Err("RESOURCE_STAGE_IDENTITY_INVALID")
             ));
         }
+        let workload_index = measured_report()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|stage| stage["group"] == "owner_workload")
+            .unwrap();
+        let mut missing_workload = measured_report();
+        missing_workload["stages"]
+            .as_array_mut()
+            .unwrap()
+            .remove(workload_index);
+        assert!(verify(&mut missing_workload, &Witnesses::new()).is_err());
+        let mut wrong_workload = measured_report();
+        wrong_workload["stages"][workload_index]["test_threads"] = json!(4);
+        assert!(verify(&mut wrong_workload, &Witnesses::new()).is_err());
         let mut wrong_group = measured_report();
         wrong_group["stages"][isolated_index]["group"] = json!("parallel");
         assert!(verify(&mut wrong_group, &Witnesses::new()).is_err());

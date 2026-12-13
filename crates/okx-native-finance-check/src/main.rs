@@ -122,6 +122,28 @@ struct LibtestGroup {
     names: BTreeSet<String>,
 }
 fn libtest_groups(package: &str, names: &BTreeSet<String>) -> Result<Vec<LibtestGroup>> {
+    if package == manifest::BOUNDED_WORKLOAD.package {
+        let workload = manifest::BOUNDED_WORKLOAD.test;
+        if !names.contains(workload) {
+            return Err("BOUNDED_WORKLOAD_WITNESS_MISSING");
+        }
+        let mut parallel = names.clone();
+        parallel.remove(workload);
+        return Ok(vec![
+            LibtestGroup {
+                label: "parallel",
+                threads: FINANCIAL_WITNESS_TEST_THREADS,
+                names: parallel,
+            },
+            // This witness itself runs 16 simultaneous financial requests.
+            // Measure that declared load, not unrelated fixture writers.
+            LibtestGroup {
+                label: "owner_workload",
+                threads: 1,
+                names: BTreeSet::from([workload.to_owned()]),
+            },
+        ]);
+    }
     if package != "okx-trading-engine" {
         return Ok(vec![LibtestGroup {
             label: "all",
@@ -540,7 +562,7 @@ async fn main() {
     let mut report = json!({"schema":"okx.native-finance-acceptance/v1", "run_id":run_id,"mode":mode,
         "head":null,"tree":null,"git_clean":false,"build_ms":null,"runtime_setup_to_teardown_ms":null,
         "observed_witnesses":[],"repository_guards":[],"stages":[],"clock_sensitive_phase_timings":[],"contracts":[],"overall":"FAIL","timeout_guards_seconds":{"build":1800,"per_libtest_group":LIBTEST_GUARD_SECS,"clock_sensitive_group":CLOCK_SENSITIVE_GUARD_SECS},"test_threads":FINANCIAL_WITNESS_TEST_THREADS,"clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,
-        "test_schedule":format!("repository_then_parallel_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}")});
+        "test_schedule":format!("repository_then_execution_{FINANCIAL_WITNESS_TEST_THREADS}_then_owner_workload_1_then_engine_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}")});
     let result: Result<Witnesses> = async {
         collector_sources_match(repo)?;
         report["collector_source_binding"] = json!("VERIFIED");
@@ -666,6 +688,37 @@ mod timing_tests {
         assert_eq!(r["max_ms"], 20);
     }
     #[test]
+    fn bounded_owner_workload_partition_is_exact_and_mandatory() {
+        let package = manifest::BOUNDED_WORKLOAD.package;
+        let workload = manifest::BOUNDED_WORKLOAD.test;
+        let names: BTreeSet<String> = selected()
+            .unwrap()
+            .into_iter()
+            .filter(|(p, _)| p == package)
+            .map(|(_, name)| name)
+            .collect();
+        let groups = libtest_groups(package, &names).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!((groups[0].label, groups[0].threads), ("parallel", 4));
+        assert_eq!((groups[1].label, groups[1].threads), ("owner_workload", 1));
+        assert_eq!(groups[1].names, BTreeSet::from([workload.to_owned()]));
+        assert!(groups[0].names.is_disjoint(&groups[1].names));
+        assert_eq!(
+            groups[0]
+                .names
+                .union(&groups[1].names)
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            names
+        );
+        let mut missing = names;
+        assert!(missing.remove(workload));
+        assert!(matches!(
+            libtest_groups(package, &missing),
+            Err("BOUNDED_WORKLOAD_WITNESS_MISSING")
+        ));
+    }
+    #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
         assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
@@ -743,11 +796,7 @@ mod timing_tests {
         // The reviewed manifest owns the exact roster. Its partition is
         // checked by set equality above, not a second fixed parallel count.
         // No other package may silently acquire a relaxed schedule.
-        for package in [
-            "okx-trade-execution",
-            "okx-ipc-contracts",
-            "okx-market-runtime",
-        ] {
+        for package in ["okx-ipc-contracts", "okx-market-runtime"] {
             let original = BTreeSet::from(["mandatory-witness".to_owned()]);
             let groups = libtest_groups(package, &original).unwrap();
             assert_eq!(groups.len(), 1);

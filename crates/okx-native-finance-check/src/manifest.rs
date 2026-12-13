@@ -20,7 +20,7 @@ pub struct Witness {
     pub package: &'static str,
     pub test: &'static str,
 }
-const BOUNDED_WORKLOAD: Witness = Witness {
+pub(super) const BOUNDED_WORKLOAD: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_workload_tests::risk_book_contract_fresh_owner_bounded_financial_workload_and_reopen",
 };
