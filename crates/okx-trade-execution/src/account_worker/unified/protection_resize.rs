@@ -175,13 +175,11 @@ impl UnifiedFinanceHandle {
                 // confirmation or its original BEGIN timestamp.
                 if let Some(done) =
                     AccountStore::operation_sql(&tx, scope, &format!("{operation_key}:verified"))?
+                    && done.kind == "protection_shrink_verified"
+                    && done.request_hash == hash
+                    && done.result_ref == "VERIFIED_FROM_SOURCE"
                 {
-                    if done.kind == "protection_shrink_verified"
-                        && done.request_hash == hash
-                        && done.result_ref == "VERIFIED_FROM_SOURCE"
-                    {
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
                 AccountStore::operation_receipt_sql(
                     &tx,

@@ -580,10 +580,10 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 &fixture,
                 instrument,
                 direction,
-                (&entry, opened_at),
+                (&entry, opened_at, &original_stop_client),
                 (&increment, added_at),
                 &add_stop_client,
-                phases,
+                FinalReduction::AfterPartial(phases),
             )
             .await;
         } else if !dated {
@@ -617,6 +617,20 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 after,
                 "retiring a stop alone does not release either original risk reservation"
             );
+        } else if direction == LifecycleSide::Long {
+            // The dated Add witness also exercises a single full Reduce
+            // of both untouched lots, without an intermediate partial fill.
+            close_market_for_instrument(&socket, &public, 6, instrument).await;
+            finish_remaining_origins(
+                &fixture,
+                instrument,
+                direction,
+                (&entry, opened_at, &original_stop_client),
+                (&increment, added_at),
+                &add_stop_client,
+                FinalReduction::Direct,
+            )
+            .await;
         }
     }
     assert_consumed(&fixture);
@@ -982,28 +996,59 @@ async fn reduce_across_origins(
     );
 }
 
-// Finish the same multi-origin witness through ordinary Close (Long) or
-// a full Reduce of the remaining exposure (Short). Both must use the
-// existing per-reservation release path, without freeing either original
-// reservation merely because the local reducing order finished.
+// The direct and after-partial scenarios have different source histories,
+// independent of whether diagnostic phase receipts are emitted.
+enum FinalReduction<'a> {
+    Direct,
+    AfterPartial(&'a mut ClockPhaseTimings),
+}
+
+// Finish through the existing per-reservation release path. Neither
+// Close nor a full Reduce alone frees the original central reservations.
 async fn finish_remaining_origins(
     fixture: &NativeFixture,
     instrument: &str,
     direction: LifecycleSide,
-    entry: (&str, i64),
+    entry: (&str, i64, &str),
     increment: (&str, i64),
     added_stop: &str,
-    phases: &mut ClockPhaseTimings,
+    mode: FinalReduction<'_>,
 ) {
     const FINAL_ORDER: &str = "native-multi-origin-final-close";
+    let (direct, mut phases) = match mode {
+        FinalReduction::Direct => (true, None),
+        FinalReduction::AfterPartial(phases) => (false, Some(phases)),
+    };
     let dated = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .is_dated();
-    let (quantity, fee, equity) = if dated {
+    let (quantity, fee, equity) = if direct {
+        ("0.2", "-0.001", "99.999")
+    } else if dated {
         ("0.05", "-0.00025", "99.99825")
     } else {
         ("0.06", "-0.0003", "99.9983")
     };
+    let original_lots = lots(fixture, instrument).await;
+    if direct {
+        assert_eq!(original_lots.len(), 2);
+        assert!(
+            original_lots
+                .iter()
+                .any(|lot| lot.intent_id.as_deref() == Some(entry.0))
+        );
+        assert!(
+            original_lots
+                .iter()
+                .any(|lot| lot.intent_id.as_deref() == Some(increment.0))
+        );
+        assert!(
+            original_lots
+                .iter()
+                .all(|lot| lot.remaining_qty == Decimal::new(1, 1))
+        );
+    }
+    let reducing_posts = if direct { 3 } else { 6 };
     let feed = &fixture.feed;
     feed.expect_current_public_clock();
     snapshot_for_side(feed, instrument, equity, quantity, direction);
@@ -1019,7 +1064,7 @@ async fn finish_remaining_origins(
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     feed.arm_lost_next_create_ack();
-    let full_reduce = direction == LifecycleSide::Short;
+    let full_reduce = direct || direction == LifecycleSide::Short;
     let close = if full_reduce {
         serde_json::from_value::<TradeRequest>(json!({
             "action":"execute","idempotency_key":"native_multi_origin_final_reduce",
@@ -1087,6 +1132,32 @@ async fn finish_remaining_origins(
         direction,
     );
     capture_at(fixture, "multi_origin_final_fill").await;
+    if direct {
+        let allocation = fixture
+            ._account
+            .execution
+            .store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!(
+                    "reduce-lot-allocation:{instrument}:multi-origin-final-fill-trade:{FINAL_ORDER}"
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("full Reduce must preserve both original allocations");
+        assert_eq!(allocation.kind, "REDUCE_LOT_ALLOCATION");
+        assert_eq!(allocation.request_hash, original.request_hash);
+        let reduced: Vec<okx_trade_execution::finance::LotReduction> =
+            serde_json::from_str(&allocation.result_ref).unwrap();
+        assert_eq!(reduced.len(), 2);
+        assert!(original_lots.iter().all(|lot| {
+            reduced
+                .iter()
+                .any(|item| item.lot_id == lot.lot_id && item.quantity == Decimal::new(1, 1))
+        }));
+    }
     order();
     for _ in 0..2 {
         snapshot_for_side(feed, instrument, "99.998", "0", direction);
@@ -1103,23 +1174,38 @@ async fn finish_remaining_origins(
         "{settled}"
     );
     assert!(lots(fixture, instrument).await.is_empty());
-    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), reducing_posts);
     assert_finance(fixture, Decimal::new(2, 3), 2).await;
     assert_consumed(fixture);
-    phases.mark("final_close_settled");
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("final_close_settled");
+    }
 
-    // Cleanup of Add consumes its exact final stop, not the retired Open's
-    // old stop. Its first settlement leaves the other opening unverified.
-    cleanup_stop_for_side(feed, ADD_STOP, added_stop, quantity, instrument, direction);
+    // A flat reducing order completes only its local zero-loss marker.
+    // The original stops and central reservations remain independent.
+    if direct {
+        cleanup_stop_with_peers(
+            feed,
+            (ADD_STOP, added_stop, "0.1"),
+            &[(STOP, entry.2, "0.1")],
+            instrument,
+            direction,
+        );
+    } else {
+        cleanup_stop_for_side(feed, ADD_STOP, added_stop, quantity, instrument, direction);
+    }
     for (phase, (original, time, order_id, snapshots, reservations)) in [
         (increment.0, increment.1, ADD_ORDER, 5, 2),
-        (entry.0, entry.1, OPEN_ORDER, 3, 1),
+        (entry.0, entry.1, OPEN_ORDER, if direct { 5 } else { 3 }, 1),
         (increment.0, increment.1, ADD_ORDER, 3, 0),
         (increment.0, increment.1, ADD_ORDER, 2, 0),
     ]
     .into_iter()
     .enumerate()
     {
+        if direct && phase == 1 {
+            cleanup_for_side(feed, entry.2, instrument, direction);
+        }
         order_for_side(
             feed,
             instrument,
@@ -1144,11 +1230,19 @@ async fn finish_remaining_origins(
             .await
             .unwrap();
         if phase == 0 {
-            assert_eq!(
-                status["data"]["central_release"]["reason_code"],
-                "COHORT_OTHER_TERMINAL_RISK_RELEASE_PENDING",
-                "{status}"
-            );
+            if direct {
+                // A still-live peer stop prevents release of either original.
+                assert_ne!(
+                    status["data"]["central_release"]["state"], "verified",
+                    "{status}"
+                );
+            } else {
+                assert_eq!(
+                    status["data"]["central_release"]["reason_code"],
+                    "COHORT_OTHER_TERMINAL_RISK_RELEASE_PENDING",
+                    "{status}"
+                );
+            }
         } else {
             assert_eq!(
                 status["data"]["central_release"]["state"], "verified",
@@ -1156,7 +1250,8 @@ async fn finish_remaining_origins(
             );
             assert_eq!(status["data"]["financial_complete"], true, "{status}");
         }
-        assert_eq!(feed.outbound_posts.lock().unwrap().len(), 7);
+        let expected_posts = reducing_posts + 1 + usize::from(direct && phase > 0);
+        assert_eq!(feed.outbound_posts.lock().unwrap().len(), expected_posts);
         let summary = fixture
             .owner
             .campaign_summary(fixture.campaign.clone())
@@ -1217,7 +1312,7 @@ async fn finish_remaining_origins(
                 replay["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{replay}"
             );
-            assert_eq!(feed.outbound_posts.lock().unwrap().len(), 7);
+            assert_eq!(feed.outbound_posts.lock().unwrap().len(), expected_posts);
             assert_eq!(
                 fixture
                     .owner
@@ -1228,13 +1323,15 @@ async fn finish_remaining_origins(
             );
             assert_consumed(fixture);
         }
-        phases.mark(match phase {
-            0 => "peer_pending",
-            1 => "first_release",
-            2 => "second_release",
-            3 => "repeat_status",
-            _ => unreachable!("fixed terminal receipt phases"),
-        });
+        if let Some(phases) = phases.as_mut() {
+            phases.mark(match phase {
+                0 => "peer_pending",
+                1 => "first_release",
+                2 => "second_release",
+                3 => "repeat_status",
+                _ => unreachable!("fixed terminal receipt phases"),
+            });
+        }
     }
     let final_summary = fixture
         .owner

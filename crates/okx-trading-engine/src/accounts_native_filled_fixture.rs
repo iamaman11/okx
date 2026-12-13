@@ -1114,6 +1114,25 @@ pub(super) fn cleanup_stop_for_side(
     instrument: &str,
     direction: LifecycleSide,
 ) {
+    cleanup_stop_with_peers(
+        feed,
+        (algo_id, stop_client, quantity),
+        &[],
+        instrument,
+        direction,
+    );
+}
+
+// Model only the targeted cancel; all other live stops remain in the
+// independently signed inventory until their own cancellation occurs.
+pub(super) fn cleanup_stop_with_peers(
+    feed: &RecordedAccountHttp,
+    stop: (&str, &str, &str),
+    peers: &[(&str, &str, &str)],
+    instrument: &str,
+    direction: LifecycleSide,
+) {
+    let (algo_id, _, _) = stop;
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
@@ -1141,11 +1160,24 @@ pub(super) fn cleanup_stop_for_side(
                 required_query: query.clone(),
                 raw_response: envelope(data),
             };
-            before.push(page(if kind == product && order_type == "conditional" {json!([{
-                "instType":product,"instId":instrument,"algoId":algo_id,"algoClOrdId":stop_client,
-                "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
-                "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
-            after.push(page(json!([])));
+            let row = |(id, client, quantity): (&str, &str, &str)| {
+                json!({
+                    "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
+                    "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                    "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
+                })
+            };
+            let remaining: Vec<_> = if kind == product && order_type == "conditional" {
+                peers.iter().copied().map(row).collect()
+            } else {
+                vec![]
+            };
+            let mut original = remaining.clone();
+            if kind == product && order_type == "conditional" {
+                original.push(row(stop));
+            }
+            before.push(page(json!(original)));
+            after.push(page(json!(remaining)));
         }
     }
     feed.expect_causal_algo_inventory(algo_id, before, after);
