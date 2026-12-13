@@ -1,13 +1,6 @@
 //! Original billed partial reduction and stop-resize ownership in one SQL snapshot.
 use super::super::*;
 use super::source_entry_costs::{entry_read, entry_source_values};
-type ProtectionResizeSource = (
-    StoredIntent,
-    ProtectionReceipt,
-    String,
-    Option<OperationReceipt>,
-    Option<OperationReceipt>,
-);
 impl AccountStore {
     pub(crate) const REDUCE_ALLOCATION_PREFIX: &'static str = "reduce-lot-allocation:";
     pub(crate) const REDUCE_ALLOCATION_KIND: &'static str = "REDUCE_LOT_ALLOCATION";
@@ -146,42 +139,45 @@ impl AccountStore {
                 "PROTECTION_SHRINK_FINANCIAL_PROOF_INCOMPLETE",
             ));
         }
+        let original_scope =
+            scope.ok_or(StoreError::Invalid("REDUCE_ALLOCATION_SCOPE_REQUIRED"))?;
+        let origin = Self::single_reduce_origin_sql(db, original_scope, &reduction, order, filled)?;
+        let origin = origin.as_str();
         let lots = Self::active_lots_sql(db, scope, &reduction.instrument_id)?;
-        if lots.len() != 1
-            || lots[0].remaining_qty != position_qty
-            || lots[0].side != reduction.plan.position_side
-            || lots[0].instance_id.as_deref() != Some(reduction.plan.strategy_instance.as_str())
-        {
-            return Err(StoreError::Invalid(
-                "PROTECTION_SHRINK_OWNERSHIP_UNVERIFIED",
-            ));
+        let invalid = || StoreError::Invalid("PROTECTION_SHRINK_OWNERSHIP_UNVERIFIED");
+        let mut by_origin = std::collections::BTreeMap::<String, Decimal>::new();
+        let mut total = Decimal::ZERO;
+        for lot in lots {
+            if lot.remaining_qty <= Decimal::ZERO
+                || lot.side != reduction.plan.position_side
+                || lot.instance_id.as_deref() != Some(reduction.plan.strategy_instance.as_str())
+            {
+                return Err(invalid());
+            }
+            let owner = lot.intent_id.ok_or_else(invalid)?;
+            if owner == id {
+                return Err(invalid());
+            }
+            total = total.checked_add(lot.remaining_qty).ok_or_else(invalid)?;
+            let sum = by_origin.entry(owner).or_default();
+            *sum = sum.checked_add(lot.remaining_qty).ok_or_else(invalid)?;
         }
-        let origin = lots[0].intent_id.as_ref().ok_or(StoreError::Invalid(
-            "PROTECTION_SHRINK_ORIGINAL_INTENT_UNATTRIBUTED",
-        ))?;
-        if origin == id {
-            return Err(StoreError::Invalid(
-                "PROTECTION_SHRINK_OWNERSHIP_UNVERIFIED",
-            ));
+        if total != position_qty {
+            return Err(invalid());
         }
-        let opening = Self::find_intent_sql(db, scope, "intent_id", origin)?.ok_or(
-            StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_INTENT_MISSING"),
-        )?;
-        if !opening.risk_increase
-            || opening.instrument_id != reduction.instrument_id
-            || opening.plan.strategy_instance != reduction.plan.strategy_instance
-            || opening.plan.position_side != reduction.plan.position_side
-            || opening.incident.is_some()
-            || Self::reservation_receipt_sql(db, scope, origin, CentralReceiptView::ActiveExposure)?
-                .is_none()
-        {
-            return Err(StoreError::Invalid(
-                "PROTECTION_SHRINK_ORIGINAL_RISK_UNVERIFIED",
-            ));
+        let remaining_quantity = by_origin
+            .remove(origin)
+            .ok_or(StoreError::Invalid("PROTECTION_SHRINK_ORIGIN_EXHAUSTED"))?;
+        let (opening, old) = Self::resize_origin_stop_sql(db, scope, &reduction, origin)?;
+        let mut siblings = Vec::new();
+        let mut algo_ids = std::collections::BTreeSet::from([old.algo_id.clone()]);
+        for (sibling, quantity) in by_origin {
+            let (intent, stop) = Self::resize_origin_stop_sql(db, scope, &reduction, &sibling)?;
+            if stop.quantity != quantity || !algo_ids.insert(stop.algo_id.clone()) {
+                return Err(StoreError::Invalid("PROTECTION_SHRINK_SIBLING_UNVERIFIED"));
+            }
+            siblings.push((intent, stop));
         }
-        let old = Self::protection_sql(db, scope, origin)?.ok_or(StoreError::Invalid(
-            "PROTECTION_SHRINK_ORIGINAL_STOP_MISSING",
-        ))?;
         let contract = crate::finance::LinearUsdtContract::parse(&opening.instrument_id).ok_or(
             StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_FILL_CURSOR_MISSING"),
         )?;
@@ -194,7 +190,7 @@ impl AccountStore {
             Self::intent_fill_cost_evidence_sql(db, scope, origin, covered.watermark)?;
         let original_bills =
             Self::intent_fee_bill_evidence_sql(db, scope, origin, covered.watermark)?;
-        let prior_quantity = position_qty
+        let prior_quantity = remaining_quantity
             .checked_add(filled)
             .ok_or(StoreError::Invalid("PROTECTION_SHRINK_QUANTITY_OVERFLOW"))?;
         if original_bills.linked_bill_count != original_fill.fill_count
@@ -244,13 +240,133 @@ impl AccountStore {
                 ));
             }
         }
-        let key = format!("protection-shrink:{origin}:{}", exact(position_qty));
-        let operation = Self::operation_sql(db, scope, &key)?;
+        let key = format!("protection-shrink:{origin}:{}", exact(remaining_quantity));
+        let prior = Self::operation_sql(db, scope, &key)?;
         let verified = Self::operation_sql(db, scope, &format!("{key}:verified"))?;
-        if old.quantity != prior_quantity && (old.quantity != position_qty || verified.is_none()) {
+        if old.quantity != prior_quantity
+            && (old.quantity != remaining_quantity || verified.is_none())
+        {
             return Err(StoreError::Invalid("PROTECTION_SHRINK_STOP_VOLUME_CHANGED"));
         }
-        Ok((opening, old, key, operation, verified))
+        Ok(ProtectionResizeSource {
+            opening,
+            old_stop: old,
+            remaining_quantity,
+            operation_key: key,
+            prior,
+            verified,
+            siblings,
+        })
+    }
+
+    /// The original fill allocation identifies the affected opening even
+    /// when other active lots remain. Never infer it from the net position.
+    fn single_reduce_origin_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        reduction: &StoredIntent,
+        order: &str,
+        filled: Decimal,
+    ) -> StoreResult<String> {
+        let invalid = || StoreError::Invalid("REDUCE_ALLOCATION_UNVERIFIED");
+        let mut statement = db.prepare(
+            "SELECT fill_id,qty FROM fills WHERE installation_id=?1 AND account_key=?2
+             AND intent_id=?3 AND exchange_order_id=?4 ORDER BY fill_id LIMIT 1001",
+        )?;
+        let fills = statement
+            .query_map(params![scope.0, scope.1, reduction.intent_id, order], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if fills.is_empty() || fills.len() > 1000 {
+            return Err(invalid());
+        }
+        let mut origin = None;
+        let mut total = Decimal::ZERO;
+        for (fill, qty) in fills {
+            let receipt = Self::operation_sql(
+                db,
+                Some(scope),
+                &format!("{}{fill}", Self::REDUCE_ALLOCATION_PREFIX),
+            )?
+            .ok_or_else(invalid)?;
+            if receipt.kind != Self::REDUCE_ALLOCATION_KIND
+                || receipt.request_hash != reduction.request_hash
+            {
+                return Err(invalid());
+            }
+            let allocations: Vec<crate::finance::LotReduction> =
+                serde_json::from_str(&receipt.result_ref).map_err(|_| invalid())?;
+            if allocations.is_empty() || allocations.len() > 1000 {
+                return Err(invalid());
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            let mut sum = Decimal::ZERO;
+            for allocation in allocations {
+                if allocation.quantity <= Decimal::ZERO || !ids.insert(allocation.lot_id.clone()) {
+                    return Err(invalid());
+                }
+                let owner: String = db
+                    .query_row(
+                        "SELECT intent_id FROM position_lots
+                         WHERE installation_id=?1 AND account_key=?2 AND lot_id=?3
+                         AND instrument_id=?4 AND instance_id=?5 AND side=?6",
+                        params![
+                            scope.0,
+                            scope.1,
+                            allocation.lot_id,
+                            reduction.instrument_id,
+                            reduction.plan.strategy_instance,
+                            reduction.plan.position_side,
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(invalid)?;
+                if origin.as_ref().is_some_and(|prior| prior != &owner) {
+                    return Err(StoreError::Invalid(
+                        "PROTECTION_SHRINK_MULTIPLE_ORIGINS_PENDING",
+                    ));
+                }
+                origin = Some(owner);
+                sum = sum.checked_add(allocation.quantity).ok_or_else(invalid)?;
+            }
+            if sum != decimal(qty)? {
+                return Err(invalid());
+            }
+            total = total.checked_add(sum).ok_or_else(invalid)?;
+        }
+        if total != filled {
+            return Err(invalid());
+        }
+        origin.ok_or_else(invalid)
+    }
+
+    fn resize_origin_stop_sql(
+        db: &Connection,
+        scope: Option<(&str, &str)>,
+        reduction: &StoredIntent,
+        origin: &str,
+    ) -> StoreResult<(StoredIntent, ProtectionReceipt)> {
+        let opening = Self::find_intent_sql(db, scope, "intent_id", origin)?.ok_or(
+            StoreError::Invalid("PROTECTION_SHRINK_ORIGINAL_INTENT_MISSING"),
+        )?;
+        if !opening.risk_increase
+            || opening.instrument_id != reduction.instrument_id
+            || opening.plan.strategy_instance != reduction.plan.strategy_instance
+            || opening.plan.position_side != reduction.plan.position_side
+            || opening.incident.is_some()
+            || Self::reservation_receipt_sql(db, scope, origin, CentralReceiptView::ActiveExposure)?
+                .is_none()
+        {
+            return Err(StoreError::Invalid(
+                "PROTECTION_SHRINK_ORIGINAL_RISK_UNVERIFIED",
+            ));
+        }
+        let stop = Self::protection_sql(db, scope, origin)?.ok_or(StoreError::Invalid(
+            "PROTECTION_SHRINK_ORIGINAL_STOP_MISSING",
+        ))?;
+        Ok((opening, stop))
     }
     pub(crate) fn prove_local_partial_reduce_sql(
         db: &Connection,

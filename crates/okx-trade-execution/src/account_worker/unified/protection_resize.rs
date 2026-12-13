@@ -1,8 +1,6 @@
 //! Stop resizing uses original billed-reduction proof and a coherent owner snapshot.
 use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
-use crate::{
-    AccountStore, OperationReceipt, ProtectionReceipt, StoreError, StoreResult, StoredIntent,
-};
+use crate::{AccountStore, ProtectionReceipt, ProtectionResizeSource, StoreError, StoreResult};
 use rust_decimal::Decimal;
 use std::time::Instant;
 
@@ -20,13 +18,7 @@ impl UnifiedFinanceHandle {
         filled: Decimal,
         venue_at: i64,
         position_qty: Decimal,
-    ) -> StoreResult<(
-        StoredIntent,
-        ProtectionReceipt,
-        String,
-        Option<OperationReceipt>,
-        Option<OperationReceipt>,
-    )> {
+    ) -> StoreResult<ProtectionResizeSource> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;

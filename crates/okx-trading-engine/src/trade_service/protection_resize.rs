@@ -59,7 +59,15 @@ impl TradeService {
         }
         let plan_hash = reduction.plan_hash.clone();
         let account_key = r.configuration.account_key.wire();
-        let (opening, old_stop, key, prior, verified) = {
+        let okx_trade_execution::ProtectionResizeSource {
+            opening,
+            old_stop,
+            remaining_quantity,
+            operation_key: key,
+            prior,
+            verified,
+            siblings,
+        } = {
             let (owner, account) = r.execution.store.scope();
 
             owner
@@ -75,6 +83,27 @@ impl TradeService {
                 .await
                 .map_err(err)?
         };
+        // Every untouched original order must still carry its own exact
+        // live stop. Never amend a sibling or infer protection from total size.
+        for (sibling, stop) in siblings {
+            let client = sibling
+                .client_order_id
+                .get(..31)
+                .map(|cl| format!("s{cl}"))
+                .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
+            let live = r
+                .execution
+                .trade
+                .algo_order_by_client_id(&client)
+                .await
+                .map_err(err)?;
+            if live.algo_order_id != stop.algo_id
+                || super::reconcile::verified_live_protection(&sibling, stop.quantity, &live)
+                    .is_err()
+            {
+                return Err("PROTECTION_SHRINK_SIBLING_UNVERIFIED".into());
+            }
+        }
         let hash = digest(&(
             "protection-shrink/v1",
             &account_key,
@@ -84,7 +113,7 @@ impl TradeService {
             &reduction.intent_id,
             &reduction.client_order_id,
             &old_stop.algo_id,
-            exact(position_qty),
+            exact(remaining_quantity),
         ))?;
         // A strictly matching signed algo detail is required in BOTH the
         // pre-amend and post-ACK paths. A standalone SQL receipt or a reused
@@ -107,16 +136,16 @@ impl TradeService {
             if done.kind != "protection_shrink_verified"
                 || done.request_hash != hash
                 || done.result_ref != "VERIFIED"
-                || old_stop.quantity != position_qty
+                || old_stop.quantity != remaining_quantity
             {
                 return Err("PROTECTION_SHRINK_VERIFIED_RECEIPT_MISMATCH".into());
             }
-            super::reconcile::verified_live_protection(&opening, position_qty, &live)?;
+            super::reconcile::verified_live_protection(&opening, remaining_quantity, &live)?;
             return Ok(ProtectionShrinkReadback::Verified {
                 original_intent_id: opening.intent_id.clone(),
                 reduce_intent_id: reduction.intent_id.clone(),
                 algo_id: live.algo_order_id.clone(),
-                remaining_quantity: exact(position_qty),
+                remaining_quantity: exact(remaining_quantity),
                 no_second_post: true,
             });
         }
@@ -129,12 +158,14 @@ impl TradeService {
             }
             // The authenticated exchange response to the first POST is
             // durable, but a second independently signed GET is necessary.
-            if super::reconcile::verified_live_protection(&opening, position_qty, &live).is_err() {
+            if super::reconcile::verified_live_protection(&opening, remaining_quantity, &live)
+                .is_err()
+            {
                 return Ok(ProtectionShrinkReadback::AckSourcePending {
                     original_intent_id: opening.intent_id.clone(),
                     reduce_intent_id: None,
                     algo_id: None,
-                    remaining_quantity: exact(position_qty),
+                    remaining_quantity: exact(remaining_quantity),
                     retry_amend: false,
                 });
             }
@@ -142,7 +173,7 @@ impl TradeService {
                 intent_id: opening.intent_id.clone(),
                 algo_id: live.algo_order_id.clone(),
                 side: live.side.clone(),
-                quantity: position_qty,
+                quantity: remaining_quantity,
                 trigger_price: opening
                     .plan
                     .stop_price
@@ -170,11 +201,11 @@ impl TradeService {
                 original_intent_id: opening.intent_id.clone(),
                 reduce_intent_id: reduction.intent_id.clone(),
                 algo_id: live.algo_order_id.clone(),
-                remaining_quantity: exact(position_qty),
+                remaining_quantity: exact(remaining_quantity),
                 no_second_post: true,
             });
         }
-        if old_stop.quantity != position_qty + venue_filled {
+        if old_stop.quantity != remaining_quantity + venue_filled {
             return Err("PROTECTION_SHRINK_ORIGINAL_VOLUME_MISMATCH".into());
         }
         super::reconcile::verified_live_protection(&opening, old_stop.quantity, &live)?;
@@ -182,7 +213,7 @@ impl TradeService {
             instrument_id: opening.instrument_id.clone(),
             algo_order_id: old_stop.algo_id.clone(),
             request_id: reduction.client_order_id.clone(),
-            new_size: exact(position_qty),
+            new_size: exact(remaining_quantity),
             cancel_on_fail: false,
         };
         let timing = r
@@ -247,7 +278,7 @@ impl TradeService {
             original_intent_id: opening.intent_id.clone(),
             reduce_intent_id: Some(reduction.intent_id.clone()),
             algo_id: Some(old_stop.algo_id.clone()),
-            remaining_quantity: exact(position_qty),
+            remaining_quantity: exact(remaining_quantity),
             retry_amend: false,
         })
     }

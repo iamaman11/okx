@@ -517,6 +517,19 @@ pub struct OperationReceipt {
     pub result_ref: String,
     pub committed_at: i64,
 }
+/// One affected original order and the untouched sibling stops, all read
+/// from the original financial owner in the same SQL snapshot.
+#[derive(Debug)]
+pub struct ProtectionResizeSource {
+    pub opening: StoredIntent,
+    pub old_stop: ProtectionReceipt,
+    pub remaining_quantity: Decimal,
+    pub operation_key: String,
+    pub prior: Option<OperationReceipt>,
+    pub verified: Option<OperationReceipt>,
+    pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,
+}
+
 /// Read-only identity projection of an existing protection-cleanup receipt.
 /// A receipt records SQL state only; it does not establish a venue ACK or
 /// signed readback after process restart.

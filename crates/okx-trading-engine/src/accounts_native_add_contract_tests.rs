@@ -240,7 +240,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         .market_boundary
         .market_updates_expected
         .store(if external_increment { 5 } else { 6 }, Ordering::SeqCst);
-    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public));
+    *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
     fixture
         .market_boundary
         .publish_market_observation(Instant::now() + Duration::from_secs(2))
@@ -507,6 +507,27 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             2,
             "only the original and Add Creates; Status cannot send an emergency order"
         );
+        if !dated {
+            close_market_for_instrument(&socket, &public, 6, instrument).await;
+            reduce_added_position(
+                &fixture,
+                direction,
+                &entry,
+                &increment,
+                &original_stop_client,
+                &add_stop_client,
+            )
+            .await;
+            assert_eq!(
+                fixture
+                    .owner
+                    .campaign_summary(fixture.campaign.clone())
+                    .await
+                    .unwrap(),
+                after,
+                "partial reduction retains both original risk reservations"
+            );
+        }
     }
     assert_consumed(&fixture);
     if let Some(reference) = swap_reference {
@@ -528,6 +549,176 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     drop(timer_capture);
     drop(account);
     fixture.finish().await;
+}
+
+// A partial FIFO reduction affects only the original Open. The Add stop
+// must be independently read, never amended or canceled.
+async fn reduce_added_position(
+    fixture: &NativeFixture,
+    direction: LifecycleSide,
+    entry: &str,
+    increment: &str,
+    original_stop: &str,
+    added_stop: &str,
+) {
+    const REDUCE: &str = "native-add-reduce-003";
+    let feed = &fixture.feed;
+    fixture.feed.expect_current_public_clock();
+    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
+    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
+    feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),"posSide":direction.position(),
+            "ordType":"ioc","sz":"0.04","px":direction.exit_price()}),
+        raw_response: envelope(json!([{"ordId":REDUCE,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    feed.arm_lost_next_create_ack();
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_add_reduce",
+        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
+        "side":direction.position(),"sizing":{"contracts":"0.04"},
+        "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
+        "expires_in_ms":10000
+    }))
+    .unwrap();
+    let sent = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{sent}"
+    );
+    let id = sent["intent_id"].as_str().unwrap();
+    let reducing = lookup(fixture, id).await;
+    let at = recorded_fill_before_snapshot(INSTRUMENT);
+    snapshot_for_side(feed, INSTRUMENT, "99.9988", "0.16", direction);
+    history_amount_for_contract(
+        feed,
+        INSTRUMENT,
+        Some((REDUCE, "public-add-reduce", direction.exit(), at)),
+        "0.04",
+        "-0.0002",
+        direction,
+    );
+    capture_at(fixture, "add_reduce_fill").await;
+    let remaining = lots(fixture, INSTRUMENT).await;
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(
+        remaining
+            .iter()
+            .find(|l| l.intent_id.as_deref() == Some(entry))
+            .unwrap()
+            .remaining_qty,
+        Decimal::new(6, 2)
+    );
+    assert_eq!(
+        remaining
+            .iter()
+            .find(|l| l.intent_id.as_deref() == Some(increment))
+            .unwrap()
+            .remaining_qty,
+        Decimal::new(1, 1)
+    );
+    for (sibling_size, original_size, expected) in [
+        ("0.09", None, "blocked"),
+        ("0.1", Some("0.1"), "ack_source_pending"),
+        ("0.1", Some("0.06"), "verified"),
+        ("0.1", Some("0.06"), "verified"),
+    ] {
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", INSTRUMENT)],
+            json!([{
+                "instId":INSTRUMENT,"ordId":REDUCE,"clOrdId":"__REQUEST_CL_ORD_ID__",
+                "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "ordType":"ioc","px":direction.exit_price(),"sz":"0.04","accFillSz":"0.04",
+                "avgPx":"1000","state":"filled","cTime":at.to_string(),"uTime":at.to_string()
+            }]),
+        );
+        snapshot_for_side(feed, INSTRUMENT, "99.9988", "0.16", direction);
+        snapshot_for_side(feed, INSTRUMENT, "99.9988", "0.16", direction);
+        history_for_side(feed, INSTRUMENT, None, direction);
+        let stop = |algo: &str, client: &str, size: &str| {
+            get(
+                feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order-algo",
+                vec![("algoClOrdId", client)],
+                json!([{
+                    "instId":INSTRUMENT,"algoId":algo,"algoClOrdId":client,"state":"live","sz":size,
+                    "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                    "ordType":"conditional","slTriggerPx":direction.stop(),
+                    "slTriggerPxType":"mark","slOrdPx":"-1"
+                }]),
+            );
+        };
+        stop(ADD_STOP, added_stop, sibling_size);
+        if let Some(size) = original_size {
+            stop(STOP, original_stop, size);
+        }
+        if expected == "ack_source_pending" {
+            feed.expect_current_public_clock();
+            feed.expect_post(RecordedPost {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/amend-algos".into(),
+                expected_body: json!({"instId":INSTRUMENT,"algoId":STOP,
+                    "reqId":reducing.client_order_id,"newSz":"0.06","cxlOnFail":false}),
+                raw_response: envelope(json!([{"algoId":STOP,
+                    "reqId":reducing.client_order_id,"sCode":"0"}])),
+            });
+        }
+        let status = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: id.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            status["data"]["protection_adjustment"]["state"], expected,
+            "{status}"
+        );
+        if expected == "blocked" {
+            assert_eq!(
+                status["data"]["protection_adjustment"]["reason_code"],
+                "PROTECTION_SHRINK_SIBLING_UNVERIFIED"
+            );
+            assert_eq!(feed.outbound_posts.lock().unwrap().len(), 3);
+        } else {
+            assert_eq!(
+                status["data"]["protection_adjustment"]["remaining_quantity"],
+                "0.06"
+            );
+        }
+        assert_consumed(fixture);
+    }
+    for (id, algo, qty) in [
+        (entry, STOP, Decimal::new(6, 2)),
+        (increment, ADD_STOP, Decimal::new(1, 1)),
+    ] {
+        let stop = fixture
+            ._account
+            .execution
+            .store
+            .protection(Instant::now() + Duration::from_secs(3), id.into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.algo_id, algo);
+        assert_eq!(stop.quantity, qty);
+    }
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 4);
 }
 
 // Two real public REST envelopes for one stale-reference refresh. This source
