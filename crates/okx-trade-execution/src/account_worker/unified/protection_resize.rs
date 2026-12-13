@@ -216,7 +216,11 @@ impl UnifiedFinanceHandle {
             let source = matching_source(&tx, scope, &request, &hash)?;
             let ack = source
                 .prior
-                .ok_or(StoreError::Invalid("PROTECTION_SHRINK_BEGIN_MISSING"))?;
+                .ok_or(StoreError::Invalid(if recovered_venue_at.is_some() {
+                    "PROTECTION_SHRINK_BEGIN_MISSING"
+                } else {
+                    "PROTECTION_SHRINK_ACK_MISSING"
+                }))?;
             let now = super::opening_ingress::owner_now_ms()?;
             if ack.kind != "protection_shrink" || ack.request_hash != hash || ack.committed_at <= 0
             {

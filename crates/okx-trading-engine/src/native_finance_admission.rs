@@ -205,7 +205,7 @@ impl NativeFinanceRisk {
         let decision = self
             .owner
             .reserve_reported(
-                self.campaign.clone(),
+                self.campaign_id().map_err(input)?.to_owned(),
                 request,
                 reported(census).map_err(input)?,
             )
@@ -260,7 +260,7 @@ impl NativeFinanceRisk {
         let request = native_post_request(&command, strategy_finance).map_err(input)?;
         let decision = self
             .owner
-            .begin_post_reported(self.campaign.clone(), request)
+            .begin_post_reported(self.campaign_id().map_err(input)?.to_owned(), request)
             .await
             .map_err(|e| AdmissionFailure::store(AdmissionStage::PostOwner, e))?;
         match decision {

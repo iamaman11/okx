@@ -9,6 +9,8 @@ struct SqlTimingCounters {
     last_sql_owner_ms: AtomicU64,
     max_queue_wait_ms: AtomicU64,
     max_sql_owner_ms: AtomicU64,
+    expired_before_enqueue: AtomicU64,
+    expired_in_queue: AtomicU64,
 }
 
 /// Observational shutdown phase of the sole installation writer.
@@ -30,6 +32,8 @@ pub struct AccountSqlTimingV1 {
     pub last_sql_owner_ms: u64,
     pub max_queue_wait_ms: u64,
     pub max_sql_owner_ms: u64,
+    pub expired_before_enqueue: u64,
+    pub expired_in_queue: u64,
 }
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct MaintenanceEvent {

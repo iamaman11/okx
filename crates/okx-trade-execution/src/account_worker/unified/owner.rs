@@ -195,6 +195,8 @@ impl UnifiedFinanceHandle {
             last_sql_owner_ms: t.last_sql_owner_ms.load(Ordering::Relaxed),
             max_queue_wait_ms: t.max_queue_wait_ms.load(Ordering::Relaxed),
             max_sql_owner_ms: t.max_sql_owner_ms.load(Ordering::Relaxed),
+            expired_before_enqueue: t.expired_before_enqueue.load(Ordering::Relaxed),
+            expired_in_queue: t.expired_in_queue.load(Ordering::Relaxed),
         }
     }
 
@@ -216,22 +218,37 @@ impl UnifiedFinanceHandle {
         start_deadline: Option<Instant>,
         operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
     ) -> StoreResult<T> {
-        if start_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        use std::sync::atomic::Ordering;
+        // The closure type is a static code location; never log arguments,
+        // SQL, account identities or financial contents.
+        let operation_name = std::any::type_name_of_val(&operation);
+        let enqueued = Instant::now();
+        let timings = self.owner.timings.clone();
+        if start_deadline.is_some_and(|deadline| enqueued >= deadline) {
+            timings
+                .expired_before_enqueue
+                .fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=BEFORE_ENQUEUE outcome=UNIFIED_FINANCE_QUEUE_DEADLINE"
+            );
             return Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"));
         }
         let (tx, rx) = oneshot::channel();
-        let enqueued = Instant::now();
-        let timings = self.owner.timings.clone();
         let job: FinanceJob = Box::new(move |db| {
-            if start_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let started = Instant::now();
+            let queue_ms =
+                u64::try_from(started.duration_since(enqueued).as_millis()).unwrap_or(u64::MAX);
+            if start_deadline.is_some_and(|deadline| started >= deadline) {
+                timings.expired_in_queue.fetch_add(1, Ordering::Relaxed);
+                eprintln!(
+                    "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=DEQUEUED outcome=UNIFIED_FINANCE_QUEUE_DEADLINE queue_ms={queue_ms} previous_owner_ms={} max_owner_ms={}",
+                    timings.last_sql_owner_ms.load(Ordering::Relaxed),
+                    timings.max_sql_owner_ms.load(Ordering::Relaxed)
+                );
                 let _ = tx.send(Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")));
                 return;
             }
-            let started = Instant::now();
             let result = operation(db);
-            use std::sync::atomic::Ordering;
-            let queue_ms =
-                u64::try_from(started.duration_since(enqueued).as_millis()).unwrap_or(u64::MAX);
             let owner_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             timings.jobs.fetch_add(1, Ordering::Relaxed);
             timings
@@ -244,6 +261,12 @@ impl UnifiedFinanceHandle {
             timings
                 .max_sql_owner_ms
                 .fetch_max(owner_ms, Ordering::Relaxed);
+            if queue_ms >= 250 || owner_ms >= 250 {
+                eprintln!(
+                    "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=COMPLETED queue_ms={queue_ms} owner_ms={owner_ms} success={}",
+                    result.is_ok()
+                );
+            }
             let _ = tx.send(result);
         });
         self.owner

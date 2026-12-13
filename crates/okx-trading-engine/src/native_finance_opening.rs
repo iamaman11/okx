@@ -13,7 +13,7 @@ impl NativeFinanceRisk {
         let RiskCommandAction::InstallEntryOpening { source } = &command.action else {
             return Err("NATIVE_OPENING_COMMAND_REQUIRED");
         };
-        if source.campaign_id != self.campaign
+        if source.campaign_id != self.campaign_id()?
             || source
                 .accounts
                 .iter()

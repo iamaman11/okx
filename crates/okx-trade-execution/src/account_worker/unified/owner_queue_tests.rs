@@ -216,6 +216,9 @@ async fn risk_book_contract_fresh_owner_queue_deadlines_and_dropped_caller() {
     );
     assert_eq!(expired_executions.load(Ordering::SeqCst), 0);
     assert_eq!(completed.load(Ordering::SeqCst), 1);
+    let timing = owner.sql_timing();
+    assert_eq!(timing.expired_before_enqueue, 1);
+    assert_eq!(timing.expired_in_queue, 1);
     close(owner).await;
     let reopened = UnifiedFinanceHandle::open_native(root, initial.installation_id.clone())
         .await

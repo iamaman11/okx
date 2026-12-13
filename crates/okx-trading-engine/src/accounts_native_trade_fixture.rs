@@ -657,16 +657,15 @@ async fn fixture_for_product(
             Arc::new(recorded_support::OfflineSocket),
         )
     };
+    let backend = NativeFinanceRisk::from_owner(owner.clone());
     assert!(matches!(
-        NativeFinanceRisk::from_owner(owner.clone())
-            .resolved()
-            .await,
+        backend.resolved().await,
         Err("FINANCE_CAMPAIGN_POLICY_REQUIRED")
     ));
     let trade = Arc::new(TradeService::new(
         registry.clone(),
         public_ws,
-        NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
+        NativeRiskClient::local(backend.clone()),
     ));
     let mut authority: CentralGovernanceSnapshot = serde_json::from_value(serde_json::json!({
         "state":{"schema":"okx.governance/v3","revision":2,
@@ -721,6 +720,11 @@ async fn fixture_for_product(
     assert!(trade.update_governance(&demo).await.is_err());
     trade.update_governance(&initial).await.unwrap();
     trade.update_governance(&authority).await.unwrap();
+    assert_eq!(
+        backend.campaign_id(),
+        Err("FINANCE_CAMPAIGN_POLICY_REQUIRED"),
+        "observed but uncommitted policy cannot bind identity"
+    );
     assert!(
         owner
             .connected_account_keys(Instant::now() + Duration::from_secs(2))
@@ -826,11 +830,14 @@ async fn fixture_for_product(
             .unwrap(),
         Some(campaign.clone())
     );
-    let bound = NativeFinanceRisk::from_owner(owner.clone())
-        .resolved()
-        .await
-        .unwrap();
-    assert_eq!(bound.campaign, campaign);
+    assert_eq!(backend.campaign_id().unwrap(), campaign);
+    let cold = NativeFinanceRisk::from_owner(owner.clone());
+    let bound = cold.resolved().await.unwrap();
+    assert_eq!(bound.campaign_id().unwrap(), campaign);
+    assert_eq!(cold.campaign_id().unwrap(), campaign);
+    drop(bound);
+    drop(cold);
+    drop(backend);
     let mut foreign = authority.clone();
     foreign.state.campaign_id = format!("sha256:{}", "d".repeat(64));
     assert!(
