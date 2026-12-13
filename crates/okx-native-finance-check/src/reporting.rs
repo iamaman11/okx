@@ -38,6 +38,12 @@ pub(super) fn record_failures(
         let mut row = json!({"package":package,"test":test,
             "cause_code":cause,
             "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"});
+        if let Some(section) = witness_section(text, test) {
+            let queue = queue_evidence(section);
+            if !queue.is_empty() {
+                row["sql_queue_events"] = json!(queue);
+            }
+        }
         if let Some((file, line, column)) = panic_site(text, test) {
             row["panic_site"] = json!({"file":file,"line":line,"column":column});
             if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs" {
@@ -69,6 +75,98 @@ pub(super) fn record_failures(
         }
         rows.as_array_mut().unwrap().push(row);
     }
+}
+
+// Recognize only static owner locations audited against the Rust source.
+// The async closure spelling is emitted by the current native compiler.
+// Unknown names and payloads are omitted, not published as arbitrary text.
+fn queue_operation(value: &str) -> Option<&'static str> {
+    let path = value.strip_prefix("okx_trade_execution::account_worker::unified::")?;
+    let (module, method) = path.split_once(
+        "::<impl okx_trade_execution::account_worker::unified::UnifiedFinanceHandle>::",
+    )?;
+    let method = method
+        .strip_suffix("::{{closure}}::{{closure}}")
+        .or_else(|| method.strip_suffix("::{{closure}}"))?;
+    match (module, method) {
+        ("authority_reads", "configured_campaign") => Some("configured_campaign"),
+        ("authority_reads", "account_policy") => Some("account_policy"),
+        ("campaign_initialization", "apply_campaign_policy") => Some("apply_campaign_policy"),
+        ("native_admission", "reserve_reported") => Some("reserve_reported"),
+        ("native_admission", "begin_post_reported") => Some("begin_post_reported"),
+        ("owner", "apply_financial_write_before") => Some("apply_financial_write_before"),
+        ("readback", "source_capture_state") => Some("source_capture_state"),
+        ("readback", "source_cursor") => Some("source_cursor"),
+        ("readback", "capital_state") => Some("capital_state"),
+        ("source_stops", "resolve_source_stop") => Some("resolve_source_stop"),
+        _ => None,
+    }
+}
+
+fn queue_ms(field: &str, prefix: &str) -> Option<u64> {
+    let value = field.strip_prefix(prefix)?;
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u64>().ok().filter(|ms| *ms <= 3_600_000)
+}
+
+fn queue_event(line: &str) -> Option<Value> {
+    let (operation, rest) = line
+        .strip_prefix("OKX_FINANCE_QUEUE_V1 operation=")?
+        .split_once(" phase=")?;
+    let operation = queue_operation(operation)?;
+    let mut fields = rest.split(' ');
+    let row = match fields.next()? {
+        "BEFORE_ENQUEUE" => {
+            if fields.next()? != "outcome=UNIFIED_FINANCE_QUEUE_DEADLINE" {
+                return None;
+            }
+            json!({"operation":operation,"phase":"BEFORE_ENQUEUE",
+                "outcome":"UNIFIED_FINANCE_QUEUE_DEADLINE"})
+        }
+        "DEQUEUED" => {
+            if fields.next()? != "outcome=UNIFIED_FINANCE_QUEUE_DEADLINE" {
+                return None;
+            }
+            let wait = queue_ms(fields.next()?, "queue_ms=")?;
+            let previous = queue_ms(fields.next()?, "previous_owner_ms=")?;
+            let max = queue_ms(fields.next()?, "max_owner_ms=")?;
+            if previous > max {
+                return None;
+            }
+            json!({"operation":operation,"phase":"DEQUEUED",
+                "outcome":"UNIFIED_FINANCE_QUEUE_DEADLINE","queue_ms":wait,
+                "previous_owner_ms":previous,"max_owner_ms":max})
+        }
+        "COMPLETED" => {
+            let wait = queue_ms(fields.next()?, "queue_ms=")?;
+            let owner = queue_ms(fields.next()?, "owner_ms=")?;
+            let success = match fields.next()? {
+                "success=true" => true,
+                "success=false" => false,
+                _ => return None,
+            };
+            json!({"operation":operation,"phase":"COMPLETED",
+                "queue_ms":wait,"owner_ms":owner,"success":success})
+        }
+        _ => return None,
+    };
+    fields.next().is_none().then_some(row)
+}
+
+// Preserve the last bounded set of original events in this failed witness.
+// A recorded queue wait is evidence, not proof of which prior job caused it.
+fn queue_evidence(section: &str) -> Vec<Value> {
+    const MAX_EVENTS: usize = 16;
+    let mut events = std::collections::VecDeque::with_capacity(MAX_EVENTS);
+    for event in section.lines().filter_map(queue_event) {
+        if events.len() == MAX_EVENTS {
+            events.pop_front();
+        }
+        events.push_back(event);
+    }
+    events.into_iter().collect()
 }
 
 // Closed repository-relative allowlist. Never emit arbitrary panic paths,
@@ -630,6 +728,56 @@ pub(super) fn contracts(report: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queue_evidence_is_bounded_and_preserves_only_known_owner_fields() {
+        let test = "native::queue_failure";
+        let operation = "okx_trade_execution::account_worker::unified::authority_reads::<impl okx_trade_execution::account_worker::unified::UnifiedFinanceHandle>::configured_campaign::{{closure}}::{{closure}}";
+        let slow = format!(
+            "OKX_FINANCE_QUEUE_V1 operation={operation} phase=COMPLETED queue_ms=0 owner_ms=3330 success=true"
+        );
+        let expired = format!(
+            "OKX_FINANCE_QUEUE_V1 operation={operation} phase=DEQUEUED outcome=UNIFIED_FINANCE_QUEUE_DEADLINE queue_ms=3300 previous_owner_ms=3330 max_owner_ms=3330"
+        );
+        let before = format!(
+            "OKX_FINANCE_QUEUE_V1 operation={operation} phase=BEFORE_ENQUEUE outcome=UNIFIED_FINANCE_QUEUE_DEADLINE"
+        );
+        let mut output = format!("test {test} ... FAILED\n---- {test} stdout ----\n");
+        for _ in 0..20 {
+            output.push_str(&format!("{slow}\n"));
+        }
+        output.push_str(&format!(
+            "{expired}\n{before}\n{expired} secret=SECRET_ACCOUNT\n"
+        ));
+        output.push_str(&format!(
+            "{}\n",
+            expired.replace("configured_campaign", "SECRET_ACCOUNT")
+        ));
+        output.push_str(&format!("{}\n", expired.replace("3300", "-1")));
+        output.push_str(&format!(
+            "{}\n",
+            expired.replace("max_owner_ms=3330", "max_owner_ms=1")
+        ));
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        let rows = report["failed_witnesses"][0]["sql_queue_events"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 16);
+        assert_eq!(rows[13]["phase"], "COMPLETED");
+        assert_eq!(rows[14]["phase"], "DEQUEUED");
+        assert_eq!(rows[14]["queue_ms"], 3300);
+        assert_eq!(rows[14]["previous_owner_ms"], 3330);
+        assert_eq!(rows[15]["phase"], "BEFORE_ENQUEUE");
+        assert_eq!(rows[15]["operation"], "configured_campaign");
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        assert_eq!(report["overall"], "FAIL");
+    }
+
     #[test]
     fn external_failure_is_not_unstarted_and_does_not_erase_guard_proof() {
         let mut report = json!({"overall":"FAIL","failure":{"stage":"retained_transport"}});
