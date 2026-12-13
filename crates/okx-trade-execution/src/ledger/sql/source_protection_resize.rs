@@ -241,6 +241,24 @@ impl AccountStore {
             }
         }
         let key = format!("protection-shrink:{origin}:{}", exact(remaining_quantity));
+        use sha2::{Digest, Sha256};
+        let request_hash = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(
+                    "protection-shrink/v1",
+                    original_scope.1,
+                    &opening.intent_id,
+                    &opening.plan_hash,
+                    &reduction.plan_hash,
+                    &reduction.intent_id,
+                    &reduction.client_order_id,
+                    &old.algo_id,
+                    exact(remaining_quantity),
+                ))
+                .map_err(|_| StoreError::Invalid("PROTECTION_SHRINK_HASH_ENCODING"))?
+            )
+        );
         let prior = Self::operation_sql(db, scope, &key)?;
         let verified = Self::operation_sql(db, scope, &format!("{key}:verified"))?;
         if old.quantity != prior_quantity
@@ -253,6 +271,7 @@ impl AccountStore {
             old_stop: old,
             remaining_quantity,
             operation_key: key,
+            request_hash,
             prior,
             verified,
             siblings,

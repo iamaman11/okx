@@ -517,6 +517,16 @@ pub struct OperationReceipt {
     pub result_ref: String,
     pub committed_at: i64,
 }
+/// Authenticated reduction observations, not a financial or send grant.
+#[derive(Debug, Clone)]
+pub struct ProtectionResizeRequest {
+    pub reduction_id: String,
+    pub order_id: String,
+    pub filled: Decimal,
+    pub venue_at: i64,
+    pub position_qty: Decimal,
+}
+
 /// One affected original order and the untouched sibling stops, all read
 /// from the original financial owner in the same SQL snapshot.
 #[derive(Debug)]
@@ -525,6 +535,7 @@ pub struct ProtectionResizeSource {
     pub old_stop: ProtectionReceipt,
     pub remaining_quantity: Decimal,
     pub operation_key: String,
+    pub request_hash: String,
     pub prior: Option<OperationReceipt>,
     pub verified: Option<OperationReceipt>,
     pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,

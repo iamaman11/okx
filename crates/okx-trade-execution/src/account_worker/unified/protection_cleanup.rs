@@ -52,6 +52,14 @@ impl UnifiedFinanceHandle {
         {
             return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
         }
+        if id.starts_with("protection-shrink:")
+            || matches!(
+                kind.as_str(),
+                "protection_shrink" | "protection_shrink_verified"
+            )
+        {
+            return Err(StoreError::Invalid("PROTECTION_SHRINK_OWNER_ONLY"));
+        }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -84,6 +92,14 @@ impl UnifiedFinanceHandle {
             || kind == AccountStore::REDUCE_ALLOCATION_KIND
         {
             return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
+        }
+        if id.starts_with("protection-shrink:")
+            || matches!(
+                kind.as_str(),
+                "protection_shrink" | "protection_shrink_verified"
+            )
+        {
+            return Err(StoreError::Invalid("PROTECTION_SHRINK_OWNER_ONLY"));
         }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {

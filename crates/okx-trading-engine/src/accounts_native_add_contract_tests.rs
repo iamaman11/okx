@@ -695,6 +695,56 @@ async fn reduce_added_position(
                 "PROTECTION_SHRINK_SIBLING_UNVERIFIED"
             );
             assert_eq!(feed.outbound_posts.lock().unwrap().len(), 3);
+            // The SQL owner, not the caller, owns the single-send fence
+            // and cannot commit verification in the absence of its ACK.
+            let (owner, account) = fixture._account.execution.store.scope();
+            let request = okx_trade_execution::ProtectionResizeRequest {
+                reduction_id: reducing.intent_id.clone(),
+                order_id: REDUCE.into(),
+                filled: Decimal::new(4, 2),
+                venue_at: at,
+                position_qty: Decimal::new(16, 2),
+            };
+            let source = owner
+                .protection_resize_source(
+                    Instant::now() + Duration::from_secs(3),
+                    account.into(),
+                    request.clone(),
+                )
+                .await
+                .unwrap();
+            let mut receipt = source.old_stop.clone();
+            receipt.quantity = source.remaining_quantity;
+            assert!(matches!(
+                owner
+                    .confirm_protection_resize(
+                        Instant::now() + Duration::from_secs(3),
+                        account.into(),
+                        request,
+                        receipt,
+                        source.request_hash.clone(),
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "PROTECTION_SHRINK_ACK_MISSING"
+                ))
+            ));
+            assert!(matches!(
+                fixture
+                    ._account
+                    .execution
+                    .store
+                    .begin_operation(
+                        Instant::now() + Duration::from_secs(3),
+                        crate::execution_store::OperationId::new(source.operation_key).unwrap(),
+                        source.request_hash,
+                        "protection_shrink".into(),
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "PROTECTION_SHRINK_OWNER_ONLY"
+                ))
+            ));
         } else {
             assert_eq!(
                 status["data"]["protection_adjustment"]["remaining_quantity"],

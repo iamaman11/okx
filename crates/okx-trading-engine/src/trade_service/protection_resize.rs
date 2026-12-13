@@ -57,13 +57,20 @@ impl TradeService {
         if venue_filled != reduction.plan.quantity || venue_filled <= Decimal::ZERO {
             return Err("PROTECTION_SHRINK_REDUCE_FILL_UNVERIFIED".into());
         }
-        let plan_hash = reduction.plan_hash.clone();
         let account_key = r.configuration.account_key.wire();
+        let source_request = okx_trade_execution::ProtectionResizeRequest {
+            reduction_id: reduction.intent_id.clone(),
+            order_id: venue.order_id.clone(),
+            filled: venue_filled,
+            venue_at: update,
+            position_qty,
+        };
         let okx_trade_execution::ProtectionResizeSource {
             opening,
             old_stop,
             remaining_quantity,
             operation_key: key,
+            request_hash: hash,
             prior,
             verified,
             siblings,
@@ -71,15 +78,7 @@ impl TradeService {
             let (owner, account) = r.execution.store.scope();
 
             owner
-                .protection_resize_source(
-                    deadline(),
-                    account.into(),
-                    reduction.intent_id.clone(),
-                    venue.order_id.clone(),
-                    venue_filled,
-                    update,
-                    position_qty,
-                )
+                .protection_resize_source(deadline(), account.into(), source_request.clone())
                 .await
                 .map_err(err)?
         };
@@ -104,17 +103,6 @@ impl TradeService {
                 return Err("PROTECTION_SHRINK_SIBLING_UNVERIFIED".into());
             }
         }
-        let hash = digest(&(
-            "protection-shrink/v1",
-            &account_key,
-            &opening.intent_id,
-            &opening.plan_hash,
-            &plan_hash,
-            &reduction.intent_id,
-            &reduction.client_order_id,
-            &old_stop.algo_id,
-            exact(remaining_quantity),
-        ))?;
         // A strictly matching signed algo detail is required in BOTH the
         // pre-amend and post-ACK paths. A standalone SQL receipt or a reused
         // algoId without source cannot verify new protection.
@@ -182,7 +170,6 @@ impl TradeService {
                 verified_at: now(),
                 source_digest: digest(&live)?,
             };
-            let verification = format!("{key}:verified");
             {
                 let (owner, account) = r.execution.store.scope();
 
@@ -190,8 +177,8 @@ impl TradeService {
                     .confirm_protection_resize(
                         deadline(),
                         account.into(),
+                        source_request,
                         new_protection,
-                        verification,
                         hash,
                     )
                     .await
@@ -233,16 +220,13 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let operation_key = key.clone();
-        let operation_hash = hash.clone();
-        let fresh = r
-            .execution
-            .store
-            .begin_operation(
+        let (owner, _) = r.execution.store.scope();
+        let fresh = owner
+            .begin_protection_resize(
                 deadline(),
-                crate::execution_store::OperationId::new(operation_key).map_err(err)?,
-                operation_hash,
-                "protection_shrink".into(),
+                account_key.clone(),
+                source_request,
+                hash.clone(),
             )
             .await
             .map_err(err)?;
@@ -263,15 +247,8 @@ impl TradeService {
         {
             return Err("PROTECTION_SHRINK_ACK_UNVERIFIED_NO_RESUBMIT".into());
         }
-        r.execution
-            .store
-            .operation_receipt(
-                deadline(),
-                crate::execution_store::OperationId::new(key).map_err(err)?,
-                hash,
-                "protection_shrink".into(),
-                "ACK_SOURCE_PENDING".into(),
-            )
+        owner
+            .acknowledge_protection_resize(deadline(), account_key, key, hash)
             .await
             .map_err(err)?;
         Ok(ProtectionShrinkReadback::AckSourcePending {
