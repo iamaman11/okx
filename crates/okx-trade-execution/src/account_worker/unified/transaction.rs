@@ -162,9 +162,21 @@ fn apply_original_unified_finance_inner(
             let count = fills.len();
             for fill in fills {
                 let effect = AccountStore::pending_fill_effect_sql(tx, scope, &fill)?;
-                let page =
+                let (page, reductions) =
                     AccountStore::project_attributed_fill_sql(tx, scope, fill, effect, None)?;
                 AccountStore::ingest_unified_source_page_sql(tx, installation, &account, &page)?;
+                if !reductions.is_empty() {
+                    let fill_id = page
+                        .projected_fill_ids
+                        .first()
+                        .ok_or(StoreError::Invalid("REDUCE_ALLOCATION_FILL_UNPROVEN"))?;
+                    AccountStore::record_reduce_allocation_sql(
+                        tx,
+                        (installation, &account),
+                        fill_id,
+                        &reductions,
+                    )?;
+                }
             }
             let futures_pending =
                 AccountStore::pending_futures_projection_sql(tx, installation, &account)?;

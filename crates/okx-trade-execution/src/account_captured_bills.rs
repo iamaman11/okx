@@ -628,6 +628,11 @@ impl AccountStore {
         let mut lots = batch.projected_lots.clone();
         let mut ids = batch.projected_fill_ids.clone();
         let mut entries = batch.strategy_entries.clone();
+        let mut reductions = batch
+            .events
+            .iter()
+            .flat_map(|event| event.prior_reductions.iter().cloned())
+            .collect::<Vec<_>>();
         if delivered {
             if observed != Decimal::ZERO
                 || lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO)
@@ -652,6 +657,7 @@ impl AccountStore {
             Self::merge_futures_lots(&mut lots, tail_lots);
             ids.extend(history.fills.iter().map(|fill| fill.fill_id.clone()));
             entries.extend(tail_entries);
+            reductions.extend(replay.reductions);
         }
         ids.sort();
         let fills = tx
@@ -750,6 +756,16 @@ impl AccountStore {
             &prior_entries,
             &evidence.conversion,
         )?;
+        for reduction in &reductions {
+            if acknowledged.binary_search(&reduction.fill_id).is_err() {
+                Self::record_reduce_allocation_sql(
+                    tx,
+                    scope,
+                    &reduction.fill_id,
+                    &reduction.lot_reductions,
+                )?;
+            }
+        }
         Ok(ids.len() - acknowledged.len())
     }
 
@@ -1320,6 +1336,20 @@ impl AccountStore {
                 &prior,
                 &evidence.conversion,
             )?;
+            let new_fills = history.fills[prefix.len()..]
+                .iter()
+                .map(|fill| fill.fill_id.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            for reduction in &replay.reductions {
+                if new_fills.contains(reduction.fill_id.as_str()) {
+                    Self::record_reduce_allocation_sql(
+                        tx,
+                        scope,
+                        &reduction.fill_id,
+                        &reduction.lot_reductions,
+                    )?;
+                }
+            }
             count += ids.len() - prefix.len();
         }
         Ok(count)

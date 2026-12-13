@@ -47,6 +47,11 @@ impl UnifiedFinanceHandle {
         hash: String,
         kind: String,
     ) -> StoreResult<bool> {
+        if id.starts_with(AccountStore::REDUCE_ALLOCATION_PREFIX)
+            || kind == AccountStore::REDUCE_ALLOCATION_KIND
+        {
+            return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
+        }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -75,6 +80,11 @@ impl UnifiedFinanceHandle {
         kind: String,
         result: String,
     ) -> StoreResult<OperationReceipt> {
+        if id.starts_with(AccountStore::REDUCE_ALLOCATION_PREFIX)
+            || kind == AccountStore::REDUCE_ALLOCATION_KIND
+        {
+            return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
+        }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

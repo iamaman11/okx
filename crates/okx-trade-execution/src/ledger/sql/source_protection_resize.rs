@@ -9,6 +9,98 @@ type ProtectionResizeSource = (
     Option<OperationReceipt>,
 );
 impl AccountStore {
+    pub(crate) const REDUCE_ALLOCATION_PREFIX: &'static str = "reduce-lot-allocation:";
+    pub(crate) const REDUCE_ALLOCATION_KIND: &'static str = "REDUCE_LOT_ALLOCATION";
+
+    /// The original FIFO projector supplies these exact allocations, never a
+    /// caller or a later reconstruction from aggregate position size.
+    /// The caller commits this receipt with lots, finance and the fill ACK.
+    pub(crate) fn record_reduce_allocation_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        fill_id: &str,
+        reductions: &[crate::finance::LotReduction],
+    ) -> StoreResult<()> {
+        let invalid = || StoreError::Invalid("REDUCE_ALLOCATION_FILL_UNPROVEN");
+        let (intent_id, quantity, instrument): (String, String, String) = tx
+            .query_row(
+                "SELECT intent_id,qty,instrument_id FROM fills
+                 WHERE installation_id=?1 AND account_key=?2 AND fill_id=?3",
+                params![scope.0, scope.1, fill_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(invalid)?;
+        let intent =
+            Self::find_intent_sql(tx, Some(scope), "intent_id", &intent_id)?.ok_or_else(invalid)?;
+        if intent.plan.operation != "reduce" {
+            return Ok(());
+        }
+        if intent.risk_increase
+            || intent.instrument_id != instrument
+            || reductions.is_empty()
+            || reductions.len() > 1000
+        {
+            return Err(invalid());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut total = Decimal::ZERO;
+        for reduction in reductions {
+            if reduction.quantity <= Decimal::ZERO || !ids.insert(&reduction.lot_id) {
+                return Err(invalid());
+            }
+            let owned: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM position_lots l JOIN intents i
+                 USING(installation_id,account_key,intent_id)
+                 WHERE l.installation_id=?1 AND l.account_key=?2 AND l.lot_id=?3
+                 AND l.instrument_id=?4 AND l.instance_id=?5 AND l.side=?6
+                 AND i.risk_increase=1 AND i.intent_id<>?7)",
+                params![
+                    scope.0,
+                    scope.1,
+                    reduction.lot_id,
+                    instrument,
+                    intent.plan.strategy_instance,
+                    intent.plan.position_side,
+                    intent_id,
+                ],
+                |r| r.get(0),
+            )?;
+            if !owned {
+                return Err(invalid());
+            }
+            total = total.checked_add(reduction.quantity).ok_or_else(invalid)?;
+        }
+        if total != decimal(quantity)? {
+            return Err(invalid());
+        }
+        let key = format!("{}{fill_id}", Self::REDUCE_ALLOCATION_PREFIX);
+        let result = serde_json::to_string(reductions).map_err(|_| invalid())?;
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            if prior.kind != Self::REDUCE_ALLOCATION_KIND
+                || prior.request_hash != intent.request_hash
+                || prior.result_ref != result
+            {
+                return Err(StoreError::Invalid("REDUCE_ALLOCATION_CONFLICT"));
+            }
+            return Ok(());
+        }
+        let now = wall_time_ms();
+        if now <= 0 {
+            return Err(StoreError::Invalid("REDUCE_ALLOCATION_CLOCK_UNAVAILABLE"));
+        }
+        Self::operation_receipt_sql(
+            tx,
+            Some(scope),
+            &key,
+            &intent.request_hash,
+            Self::REDUCE_ALLOCATION_KIND,
+            &result,
+            now,
+        )?;
+        Ok(())
+    }
+
     pub fn protection_resize_source(
         &self,
         id: &str,

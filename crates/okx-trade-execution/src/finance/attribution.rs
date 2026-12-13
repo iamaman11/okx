@@ -39,7 +39,7 @@ pub fn position_pnl(
         .and_then(|v| v.checked_mul(direction))
         .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LotReduction {
     pub lot_id: String,
     pub quantity: Decimal,
@@ -371,6 +371,33 @@ mod tests {
         assert_eq!(lots[0].signed_qty, Decimal::ONE);
         assert_eq!(r[0].realized_pnl, Decimal::ONE);
     }
+    #[test]
+    fn fifo_reduction_retains_each_original_lot_allocation() {
+        for direction in [1, -1] {
+            let mut lots = vec![
+                futures_lot("foreign", "other", direction, 100, 1),
+                futures_lot("add", "manual", direction * 2, 100, 3),
+                futures_lot("open", "manual", direction * 2, 100, 2),
+            ];
+            let result = reduce_fifo(
+                &mut lots,
+                "manual",
+                "BTC-USDT-261225",
+                Decimal::from(3),
+                Decimal::from(100),
+            )
+            .unwrap();
+            assert_eq!(result.len(), 2);
+            assert_eq!(result[0].lot_id, "open");
+            assert_eq!(result[0].quantity, Decimal::from(2));
+            assert_eq!(result[1].lot_id, "add");
+            assert_eq!(result[1].quantity, Decimal::ONE);
+            assert_eq!(lots[0].signed_qty, Decimal::from(direction));
+            assert_eq!(lots[1].signed_qty, Decimal::from(direction));
+            assert_eq!(lots[2].signed_qty, Decimal::ZERO);
+        }
+    }
+
     fn futures_lot(id: &str, owner: &str, qty: i64, cost: i64, opened_at: i64) -> PositionLot {
         PositionLot {
             contract_value: Decimal::new(1, 2),

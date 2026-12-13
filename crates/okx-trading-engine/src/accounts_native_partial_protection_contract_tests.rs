@@ -494,6 +494,15 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         direction,
     );
     capture_at(&fixture, "reduce_close_fill").await;
+    assert_reduce_allocation(
+        &fixture,
+        instrument,
+        &reducing,
+        "resize-reduce",
+        CLOSE_ORDER,
+        Decimal::new(4, 2),
+    )
+    .await;
     reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
     status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
     live_stop_for_contract(
@@ -726,6 +735,15 @@ async fn repeat_partial_reduce(
         direction,
     );
     capture_at(fixture, "reduce_repeat_fill").await;
+    assert_reduce_allocation(
+        fixture,
+        instrument,
+        &reducing,
+        "resize-reduce-second",
+        SECOND_ORDER,
+        Decimal::new(2, 2),
+    )
+    .await;
     fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
@@ -786,6 +804,36 @@ async fn repeat_partial_reduce(
             .count(),
         2
     );
+}
+
+async fn assert_reduce_allocation(
+    fixture: &NativeFixture,
+    instrument: &str,
+    reduction: &okx_trade_execution::StoredIntent,
+    event: &str,
+    order: &str,
+    quantity: Decimal,
+) {
+    let store = &fixture._account.execution.store;
+    let key = format!("reduce-lot-allocation:{instrument}:{event}-trade:{order}");
+    let receipt = store
+        .operation(
+            Instant::now() + Duration::from_secs(3),
+            crate::execution_store::OperationId::new(key).unwrap(),
+        )
+        .await
+        .unwrap()
+        .expect("original projection allocation");
+    assert_eq!(receipt.kind, "REDUCE_LOT_ALLOCATION");
+    assert_eq!(receipt.request_hash, reduction.request_hash);
+    let allocations: Vec<okx_trade_execution::finance::LotReduction> =
+        serde_json::from_str(&receipt.result_ref).unwrap();
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(
+        allocations[0].lot_id,
+        format!("lot:{instrument}:resize-entry-trade:{OPEN_ORDER}")
+    );
+    assert_eq!(allocations[0].quantity, quantity);
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {

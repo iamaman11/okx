@@ -1046,7 +1046,8 @@ impl AccountStore {
         effect: FillEffect,
         cursor: Option<SourceCursor>,
     ) -> StoreResult<()> {
-        let page = Self::project_attributed_fill_sql(&self.connection, None, fill, effect, cursor)?;
+        let (page, _) =
+            Self::project_attributed_fill_sql(&self.connection, None, fill, effect, cursor)?;
         self.ingest_page(&page)
     }
 

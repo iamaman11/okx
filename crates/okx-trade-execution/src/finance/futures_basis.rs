@@ -52,6 +52,7 @@ pub struct FuturesHistoricalReduction {
     pub instance_id: String,
     pub venue_pnl: Decimal,
     pub strategy_pnl: Decimal,
+    pub lot_reductions: Vec<super::LotReduction>,
 }
 
 #[derive(Debug, Clone)]
@@ -267,7 +268,7 @@ pub fn replay_linear_futures_basis(
                     fill.price,
                 )?;
                 let mut strategy_pnl = Decimal::ZERO;
-                for reduction in reductions {
+                for reduction in &reductions {
                     let lot = lots
                         .iter()
                         .find(|lot| lot.lot_id == reduction.lot_id)
@@ -305,6 +306,7 @@ pub fn replay_linear_futures_basis(
                     instance_id: fill.instance_id.clone(),
                     venue_pnl: reported_venue_pnl,
                     strategy_pnl,
+                    lot_reductions: reductions,
                 });
                 if contracts == Decimal::ZERO
                     && (entry_notional != Decimal::ZERO || difference != Decimal::ZERO)
@@ -418,6 +420,11 @@ mod tests {
                     instance_id: "strategy-a".into(),
                     venue_pnl: Decimal::from(20) * side.direction(),
                     strategy_pnl: Decimal::from(30) * side.direction(),
+                    lot_reductions: vec![super::super::LotReduction {
+                        lot_id: "lot:a".into(),
+                        quantity: Decimal::ONE,
+                        realized_pnl: Decimal::from(30) * side.direction(),
+                    }],
                 }]
             );
             assert_eq!(replay.lots.len(), 1);
