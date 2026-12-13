@@ -78,7 +78,9 @@ impl AccountStore {
                         .transpose()?
                         .unwrap_or(adjusted)
                         .max(adjusted);
-                    tx.execute(match scope {None=>"INSERT INTO nav_watermarks VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope_id) DO UPDATE SET highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,time=excluded.time,coverage=excluded.coverage",Some(_)=>"INSERT INTO nav_watermarks VALUES(?6,?7,?1,?2,?3,?4,?5) ON CONFLICT(installation_id,account_key,scope_id) DO UPDATE SET highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,time=excluded.time,coverage=excluded.coverage"}, params_from_iter(values(vec![n.scope_id.clone().into(),exact(peak).clone().into(),exact(adjusted).clone().into(),n.time.into(),n.coverage.clone().into()])))?;
+                    // Keep the immutable mark checks above, but do not dirty
+                    // the high-water row for an exact derived-state replay.
+                    tx.execute(match scope {None=>"INSERT INTO nav_watermarks VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope_id) DO UPDATE SET highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,time=excluded.time,coverage=excluded.coverage WHERE nav_watermarks.highwater IS NOT excluded.highwater OR nav_watermarks.adjusted_equity IS NOT excluded.adjusted_equity OR nav_watermarks.time IS NOT excluded.time OR nav_watermarks.coverage IS NOT excluded.coverage",Some(_)=>"INSERT INTO nav_watermarks VALUES(?6,?7,?1,?2,?3,?4,?5) ON CONFLICT(installation_id,account_key,scope_id) DO UPDATE SET highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,time=excluded.time,coverage=excluded.coverage WHERE nav_watermarks.highwater IS NOT excluded.highwater OR nav_watermarks.adjusted_equity IS NOT excluded.adjusted_equity OR nav_watermarks.time IS NOT excluded.time OR nav_watermarks.coverage IS NOT excluded.coverage"}, params_from_iter(values(vec![n.scope_id.clone().into(),exact(peak).clone().into(),exact(adjusted).clone().into(),n.time.into(),n.coverage.clone().into()])))?;
                 }
             }
         }

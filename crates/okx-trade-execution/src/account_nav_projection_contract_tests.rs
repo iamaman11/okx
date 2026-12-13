@@ -166,10 +166,41 @@ fn risk_book_contract_account_nav_uses_scoped_flows_and_durable_coverage() {
         Err(StoreError::Invalid("ACCOUNT_NAV_SOURCE_HISTORY_INCOMPLETE"))
     ));
     apply("nav-A", full.clone()).unwrap();
+    let changes_before = tx.total_changes();
     apply("nav-A", full.clone()).unwrap();
+    assert_eq!(
+        tx.total_changes(),
+        changes_before,
+        "an exact NAV replay must not rewrite financial state"
+    );
     let mut conflict = full;
     conflict.equity_usd = Decimal::from(999);
     assert!(apply("nav-A", conflict).is_err());
+    let scope = Some(("installation", "nav-A"));
+    let mut cursor = AccountStore::scoped_source_cursor_sql(
+        &tx,
+        "installation",
+        "nav-A",
+        "account_snapshot",
+        "account",
+    )
+    .unwrap()
+    .unwrap();
+    let changes_before = tx.total_changes();
+    AccountStore::upsert_source_cursor_sql(&tx, scope, &cursor).unwrap();
+    assert_eq!(tx.total_changes(), changes_before);
+    cursor.coverage_gaps = "TEST_GAP".into();
+    AccountStore::upsert_source_cursor_sql(&tx, scope, &cursor).unwrap();
+    assert_eq!(tx.total_changes(), changes_before + 1);
+    cursor.coverage_gaps.clear();
+    AccountStore::upsert_source_cursor_sql(&tx, scope, &cursor).unwrap();
+    assert_eq!(tx.total_changes(), changes_before + 2);
+    cursor.watermark -= 1;
+    assert!(matches!(
+        AccountStore::upsert_source_cursor_sql(&tx, scope, &cursor),
+        Err(StoreError::Invalid("SOURCE_CURSOR_REGRESSION"))
+    ));
+    assert_eq!(tx.total_changes(), changes_before + 2);
     let mut other = snapshot();
     other.complete = false;
     other.equity_usd = Decimal::from(141);
