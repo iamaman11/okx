@@ -9,6 +9,9 @@ use std::path::PathBuf;
 
 pub(super) const WITNESS: &str = "measured_native_workload_and_resource_budgets";
 const MIB: u64 = 1024 * 1024;
+// Owner-approved aggregate CODE acceptance ceiling for the expanded roster.
+// This is not a production timeout or the separate 180s performance target.
+const ACCEPTANCE_WALL_LIMIT_MS: u64 = 240_000;
 pub(super) struct Measurements(PathBuf);
 impl Measurements {
     pub fn new(run_id: &str) -> Result<Self> {
@@ -164,7 +167,8 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
     let wall = number(report, "runtime_setup_to_teardown_ms")?;
     // The prior same-workload local baseline is 81.798/82.765/89.091s on
     // Windows x86_64, Intel family6 model60,8 logical CPUs, debug threads4.
-    //180s is a portable CI watchdog (~2x observed max), not a speedup claim.
+    // The expanded current roster took 196.624s on CI. The 240s hard
+    // acceptance envelope leaves headroom without asserting a speedup.
     let workload_identity = observed
         .iter()
         .map(|(p, n)| format!("{p}\t{n}"))
@@ -185,7 +189,7 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
         "observed":{"wall_ms":wall,"direct_cpu_100ns":available.then_some(cpu),
             "max_direct_peak_bytes":available.then_some(peak),
             "direct_read_bytes":available.then_some(reads),"direct_write_bytes":available.then_some(writes)},
-        "limits":{"wall_ms":180000,"direct_cpu_100ns":900000000,
+        "limits":{"wall_ms":ACCEPTANCE_WALL_LIMIT_MS,"direct_cpu_100ns":900000000,
             "max_direct_peak_bytes":512*MIB,"direct_read_bytes":512*MIB,"direct_write_bytes":512*MIB},
         "scope":"direct processes only; excludes descendants; IO includes pipes, not disk-only",
         "baseline":{"head":"d35565e06f478bb83ef2699bee90cabeafd4c1d1",
@@ -195,7 +199,7 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
         "percentiles":"64 operation latencies; whole-run p95 requires a separate sufficient sample"});
     let mut violations = Vec::new();
     for (field, actual, limit) in [
-        ("wall_ms", wall, 180_000),
+        ("wall_ms", wall, ACCEPTANCE_WALL_LIMIT_MS),
         ("direct_cpu_100ns", cpu, 900_000_000),
         ("max_direct_peak_bytes", peak, 512 * MIB),
         ("direct_read_bytes", reads, 512 * MIB),
@@ -321,9 +325,20 @@ mod tests {
             exceeded["stages"][0]["direct_process_resources"][field] = json!(u64::MAX);
             assert!(verify(&mut exceeded, &Witnesses::new()).is_err(), "{field}");
         }
+        let mut at_limit = measured_report();
+        at_limit["runtime_setup_to_teardown_ms"] = json!(ACCEPTANCE_WALL_LIMIT_MS);
+        assert!(verify(&mut at_limit, &Witnesses::new()).unwrap());
+        assert_eq!(
+            at_limit["resource_budgets"]["limits"]["wall_ms"],
+            json!(ACCEPTANCE_WALL_LIMIT_MS)
+        );
         let mut slow = measured_report();
-        slow["runtime_setup_to_teardown_ms"] = json!(180001);
+        slow["runtime_setup_to_teardown_ms"] = json!(ACCEPTANCE_WALL_LIMIT_MS + 1);
         assert!(verify(&mut slow, &Witnesses::new()).is_err());
         assert_eq!(slow["budget_violations"][0]["field"], "wall_ms");
+        assert_eq!(
+            slow["budget_violations"][0]["limit"],
+            json!(ACCEPTANCE_WALL_LIMIT_MS)
+        );
     }
 }
