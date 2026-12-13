@@ -165,10 +165,17 @@ impl AccountStore {
         if total != position_qty {
             return Err(invalid());
         }
-        let remaining_quantity = by_origin
-            .remove(origin)
-            .ok_or(StoreError::Invalid("PROTECTION_SHRINK_ORIGIN_EXHAUSTED"))?;
+        // A missing active lot is not an inferred origin: the exact billed
+        // allocation above already identifies it, including a zero remainder.
+        let remaining_quantity = by_origin.remove(origin).unwrap_or_default();
         let (opening, old) = Self::resize_origin_stop_sql(db, scope, &reduction, origin)?;
+        if remaining_quantity == Decimal::ZERO
+            && !matches!(opening.state, IntentState::Filled | IntentState::Cancelled)
+        {
+            return Err(StoreError::Invalid(
+                "PROTECTION_RETIREMENT_OPENING_NOT_TERMINAL",
+            ));
+        }
         let mut siblings = Vec::new();
         let mut algo_ids = std::collections::BTreeSet::from([old.algo_id.clone()]);
         for (sibling, quantity) in by_origin {
@@ -262,7 +269,9 @@ impl AccountStore {
         let prior = Self::operation_sql(db, scope, &key)?;
         let verified = Self::operation_sql(db, scope, &format!("{key}:verified"))?;
         if old.quantity != prior_quantity
-            && (old.quantity != remaining_quantity || verified.is_none())
+            && (remaining_quantity == Decimal::ZERO
+                || old.quantity != remaining_quantity
+                || verified.is_none())
         {
             return Err(StoreError::Invalid("PROTECTION_SHRINK_STOP_VOLUME_CHANGED"));
         }

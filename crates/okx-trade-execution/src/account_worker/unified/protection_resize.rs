@@ -1,8 +1,8 @@
 //! Stop resizing uses original billed-reduction proof and a coherent owner snapshot.
 use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
 use crate::{
-    AccountStore, ProtectionReceipt, ProtectionResizeRequest, ProtectionResizeSource, StoreError,
-    StoreResult,
+    AccountStore, ProtectionReceipt, ProtectionResizeRequest, ProtectionResizeSource,
+    ProtectionRetirementEvidence, StoreError, StoreResult,
 };
 use std::time::Instant;
 
@@ -152,7 +152,8 @@ impl UnifiedFinanceHandle {
             {
                 return Err(StoreError::Invalid("PROTECTION_SHRINK_ACK_CONFLICT"));
             }
-            if new_protection.intent_id != source.opening.intent_id
+            if source.remaining_quantity <= rust_decimal::Decimal::ZERO
+                || new_protection.intent_id != source.opening.intent_id
                 || new_protection.algo_id != source.old_stop.algo_id
                 || new_protection.quantity != source.remaining_quantity
                 || new_protection.verified_at < ack.committed_at
@@ -187,6 +188,92 @@ impl UnifiedFinanceHandle {
                 &hash,
                 "protection_shrink_verified",
                 "VERIFIED",
+                now,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Retire the exact exhausted origin, preserving the historical positive
+    /// protection receipt. Cancellation is not a zero-size live stop or a
+    /// central risk release. A lost ACK can be resolved by fresh independent
+    /// terminal detail plus complete inventory and position observation.
+    pub async fn confirm_protection_retirement(
+        &self,
+        deadline: Instant,
+        account: String,
+        request: ProtectionResizeRequest,
+        evidence: ProtectionRetirementEvidence,
+        hash: String,
+    ) -> StoreResult<()> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            let scope = (&installation[..], &account[..]);
+            let source = matching_source(&tx, scope, &request, &hash)?;
+            let begin = source
+                .prior
+                .ok_or(StoreError::Invalid("PROTECTION_SHRINK_BEGIN_MISSING"))?;
+            let now = super::opening_ingress::owner_now_ms()?;
+            if begin.kind != "protection_shrink"
+                || begin.request_hash != hash
+                || !matches!(begin.result_ref.as_str(), "POSTING" | "ACK_SOURCE_PENDING")
+                || begin.committed_at <= 0
+            {
+                return Err(StoreError::Invalid("PROTECTION_RETIREMENT_BEGIN_CONFLICT"));
+            }
+            if source.remaining_quantity != rust_decimal::Decimal::ZERO
+                || evidence.original_intent_id != source.opening.intent_id
+                || evidence.algo_id != source.old_stop.algo_id
+                || evidence.venue_updated_at_ms < request.venue_at
+                || [
+                    evidence.detail_observed_at_ms,
+                    evidence.inventory_observed_at_ms,
+                    evidence.position_observed_at_ms,
+                ]
+                .into_iter()
+                .any(|at| at < begin.committed_at || at > now)
+                || evidence.inventory_observed_at_ms < evidence.detail_observed_at_ms
+                || evidence.position_observed_at_ms < evidence.inventory_observed_at_ms
+                || evidence.source_digest.len() != 64
+                || !evidence
+                    .source_digest
+                    .bytes()
+                    .all(|v| v.is_ascii_hexdigit())
+            {
+                return Err(StoreError::Invalid("PROTECTION_RETIREMENT_SOURCE_MISMATCH"));
+            }
+            if let Some(verified) = source.verified {
+                let saved: ProtectionRetirementEvidence =
+                    serde_json::from_str(&verified.result_ref).map_err(|_| {
+                        StoreError::Invalid("PROTECTION_RETIREMENT_RECEIPT_CORRUPT")
+                    })?;
+                if verified.kind != "protection_shrink_verified"
+                    || verified.request_hash != hash
+                    || saved.original_intent_id != evidence.original_intent_id
+                    || saved.algo_id != evidence.algo_id
+                    || saved.venue_updated_at_ms != evidence.venue_updated_at_ms
+                {
+                    return Err(StoreError::Invalid(
+                        "PROTECTION_RETIREMENT_RECEIPT_CONFLICT",
+                    ));
+                }
+                return Ok(());
+            }
+            let proof = serde_json::to_string(&evidence)
+                .map_err(|_| StoreError::Invalid("PROTECTION_RETIREMENT_PROOF_ENCODING"))?;
+            AccountStore::operation_receipt_sql(
+                &tx,
+                Some(scope),
+                &format!("{}:verified", source.operation_key),
+                &hash,
+                "protection_shrink_verified",
+                &proof,
                 now,
             )?;
             tx.commit().map_err(|_| {

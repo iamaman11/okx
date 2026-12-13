@@ -527,6 +527,20 @@ pub struct ProtectionResizeRequest {
     pub position_qty: Decimal,
 }
 
+/// Independent signed cancellation, inventory and position observations.
+/// This proves retirement of a stop, never release of reserved capital.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectionRetirementEvidence {
+    pub original_intent_id: String,
+    pub algo_id: String,
+    pub venue_updated_at_ms: i64,
+    pub detail_observed_at_ms: i64,
+    pub inventory_observed_at_ms: i64,
+    pub position_observed_at_ms: i64,
+    pub source_digest: String,
+}
+
 /// One affected original order and the untouched sibling stops, all read
 /// from the original financial owner in the same SQL snapshot.
 #[derive(Debug)]

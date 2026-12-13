@@ -518,6 +518,16 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 &add_stop_client,
             )
             .await;
+            close_market_for_instrument(&socket, &public, 7, instrument).await;
+            retire_reduced_origin(
+                &fixture,
+                direction,
+                &entry,
+                &increment,
+                &original_stop_client,
+                &add_stop_client,
+            )
+            .await;
             assert_eq!(
                 fixture
                     .owner
@@ -525,7 +535,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                     .await
                     .unwrap(),
                 after,
-                "partial reduction retains both original risk reservations"
+                "retiring a stop alone does not release either original risk reservation"
             );
         }
     }
@@ -769,6 +779,195 @@ async fn reduce_added_position(
         assert_eq!(stop.quantity, qty);
     }
     assert_eq!(feed.outbound_posts.lock().unwrap().len(), 4);
+}
+
+// The next reduction consumes the original .06 entirely, but not the Add.
+async fn retire_reduced_origin(
+    fixture: &NativeFixture,
+    direction: LifecycleSide,
+    entry: &str,
+    increment: &str,
+    original_stop: &str,
+    added_stop: &str,
+) {
+    const REDUCE: &str = "native-add-retire-004";
+    let feed = &fixture.feed;
+    feed.expect_current_public_clock();
+    snapshot_for_side(feed, INSTRUMENT, "99.9988", "0.16", direction);
+    snapshot_for_side(feed, INSTRUMENT, "99.9988", "0.16", direction);
+    feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),"posSide":direction.position(),
+            "ordType":"ioc","sz":"0.06","px":direction.exit_price()}),
+        raw_response: envelope(json!([{"ordId":REDUCE,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    feed.arm_lost_next_create_ack();
+    let request: TradeRequest = serde_json::from_value(json!({
+        "action":"execute","idempotency_key":"native_add_retire",
+        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
+        "side":direction.position(),"sizing":{"contracts":"0.06"},
+        "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
+        "expires_in_ms":10000
+    }))
+    .unwrap();
+    let sent = fixture
+        .trade
+        .trade(&fixture.config.alias, &request, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{sent}"
+    );
+    let id = sent["intent_id"].as_str().unwrap();
+    let at = recorded_fill_before_snapshot(INSTRUMENT);
+    snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+    history_amount_for_contract(
+        feed,
+        INSTRUMENT,
+        Some((REDUCE, "public-add-retire", direction.exit(), at)),
+        "0.06",
+        "-0.0003",
+        direction,
+    );
+    capture_at(fixture, "add_retire_fill").await;
+    let remaining = lots(fixture, INSTRUMENT).await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].intent_id.as_deref(), Some(increment));
+    assert_eq!(remaining[0].remaining_qty, Decimal::new(1, 1));
+    let mut canceled_at = None;
+    for (phase, (state, expected, child, pending)) in [
+        ("live", "ack_source_pending", "", false),
+        ("live", "ack_source_pending", "", false),
+        ("canceled", "blocked", "unexpected-child", false),
+        ("canceled", "blocked", "", true),
+        ("canceled", "retired", "", false),
+        ("canceled", "retired", "", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", INSTRUMENT)],
+            json!([{"instId":INSTRUMENT,"ordId":REDUCE,"clOrdId":"__REQUEST_CL_ORD_ID__",
+                "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "ordType":"ioc","px":direction.exit_price(),"sz":"0.06","accFillSz":"0.06",
+                "avgPx":"1000","state":"filled","cTime":at.to_string(),"uTime":at.to_string()}]),
+        );
+        snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+        snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+        history_for_side(feed, INSTRUMENT, None, direction);
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order-algo",
+            vec![("algoClOrdId", added_stop)],
+            json!([{"instId":INSTRUMENT,"algoId":ADD_STOP,"algoClOrdId":added_stop,
+                "state":"live","sz":"0.1","side":direction.exit(),"posSide":direction.position(),
+                "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
+                "slTriggerPxType":"mark","slOrdPx":"-1"}]),
+        );
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order-algo",
+            vec![("algoClOrdId", original_stop)],
+            json!([{"instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":original_stop,
+                "state":state,"sz":"0.06","side":direction.exit(),"posSide":direction.position(),
+                "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
+                "slTriggerPxType":"mark","slOrdPx":"-1","ordId":child,"uTime":canceled_at.unwrap_or(at).to_string()}]),
+        );
+        if phase == 0 {
+            feed.expect_current_public_clock();
+            feed.expect_post(RecordedPost {
+                access_key: "fixture-executor-a".into(),
+                path: "/api/v5/trade/cancel-algos".into(),
+                expected_body: json!([{"instId":INSTRUMENT,"algoId":STOP}]),
+                raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
+            });
+        }
+        if state == "canceled" && child.is_empty() {
+            if pending {
+                inventory_for_side(
+                    feed,
+                    INSTRUMENT,
+                    &[(STOP, original_stop), (ADD_STOP, added_stop)],
+                    direction,
+                );
+            } else {
+                inventory_for_side(feed, INSTRUMENT, &[(ADD_STOP, added_stop)], direction);
+            }
+            snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+        }
+        let status = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: id.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            status["data"]["protection_adjustment"]["state"], expected,
+            "{status}"
+        );
+        if phase == 0 {
+            canceled_at = Some(jiff::Timestamp::now().as_millisecond());
+        }
+        if expected == "blocked" {
+            assert_eq!(
+                status["data"]["protection_adjustment"]["reason_code"],
+                if pending {
+                    "PROTECTION_RETIREMENT_INVENTORY_UNVERIFIED"
+                } else {
+                    "PROTECTION_RETIREMENT_CANCELED_SOURCE_UNVERIFIED"
+                }
+            );
+        }
+        let receipt = fixture
+            ._account
+            .execution
+            .store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!(
+                    "protection-shrink:{entry}:0:verified"
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        if expected == "retired" {
+            let receipt = receipt.unwrap();
+            let proof: okx_trade_execution::ProtectionRetirementEvidence =
+                serde_json::from_str(&receipt.result_ref).unwrap();
+            assert_eq!(proof.original_intent_id, entry);
+            assert_eq!(proof.algo_id, STOP);
+        } else {
+            assert!(receipt.is_none());
+        }
+        assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
+        assert_consumed(fixture);
+    }
+    let stop = fixture
+        ._account
+        .execution
+        .store
+        .protection(Instant::now() + Duration::from_secs(3), increment.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop.algo_id, ADD_STOP);
+    assert_eq!(stop.quantity, Decimal::new(1, 1));
 }
 
 // Two real public REST envelopes for one stale-reference refresh. This source

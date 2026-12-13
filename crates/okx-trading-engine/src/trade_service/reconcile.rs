@@ -205,6 +205,17 @@ pub(super) fn verified_live_protection(
     quantity: Decimal,
     source: &okx_api::TradeAlgoOrderDetails,
 ) -> Result<(), String> {
+    if source.state != "live" || !source.failure_code.is_empty() {
+        return Err("PROTECTION_LIVE_SOURCE_UNVERIFIED".into());
+    }
+    verified_protection_identity(intent, quantity, source)
+}
+
+pub(super) fn verified_protection_identity(
+    intent: &StoredIntent,
+    quantity: Decimal,
+    source: &okx_api::TradeAlgoOrderDetails,
+) -> Result<(), String> {
     let client_id = intent
         .client_order_id
         .get(..31)
@@ -218,10 +229,8 @@ pub(super) fn verified_live_protection(
         || source.instrument_id != intent.instrument_id
         || source.client_order_id != expected_client
         || source.algo_order_id.is_empty()
-        || source.state != "live"
         || !matches!(source.position_side.as_str(), "net" | "long" | "short")
         || (source.position_side != "net" && source.position_side != intent.plan.position_side)
-        || !source.failure_code.is_empty()
         || source.stop_loss_trigger_price_type != "mark"
         || !opposite
         || intent.plan.stop_price.is_none()
@@ -291,7 +300,7 @@ pub(super) fn verified_venue_position_direction(
 /// A one-intent status view must not present a net-mode opposite
 /// position as zero exposure. Such a read is inconclusive for its stop,
 /// so the existing reconcile/STOP route stays responsible.
-fn verified_intent_position_quantity<'a>(
+pub(super) fn verified_intent_position_quantity<'a>(
     expected_side: &str,
     positions: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<Decimal, String> {

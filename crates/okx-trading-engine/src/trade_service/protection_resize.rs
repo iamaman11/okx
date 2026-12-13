@@ -17,6 +17,13 @@ pub(super) enum ProtectionShrinkReadback {
         remaining_quantity: String,
         no_second_post: bool,
     },
+    Retired {
+        original_intent_id: String,
+        reduce_intent_id: String,
+        algo_id: String,
+        remaining_quantity: String,
+        no_second_post: bool,
+    },
     AckSourcePending {
         original_intent_id: String,
         // The persisted-ACK readback historically omits these fields. A fresh
@@ -65,6 +72,17 @@ impl TradeService {
             venue_at: update,
             position_qty,
         };
+        let source = {
+            let (owner, account) = r.execution.store.scope();
+            owner
+                .protection_resize_source(deadline(), account.into(), source_request.clone())
+                .await
+                .map_err(err)?
+        };
+        // Same immutable allocation, one send fence, separate terminal proof.
+        if source.remaining_quantity == Decimal::ZERO {
+            return retire_exhausted_stop(r, reduction, source_request, source).await;
+        }
         let okx_trade_execution::ProtectionResizeSource {
             opening,
             old_stop,
@@ -74,35 +92,10 @@ impl TradeService {
             prior,
             verified,
             siblings,
-        } = {
-            let (owner, account) = r.execution.store.scope();
-
-            owner
-                .protection_resize_source(deadline(), account.into(), source_request.clone())
-                .await
-                .map_err(err)?
-        };
+        } = source;
         // Every untouched original order must still carry its own exact
         // live stop. Never amend a sibling or infer protection from total size.
-        for (sibling, stop) in siblings {
-            let client = sibling
-                .client_order_id
-                .get(..31)
-                .map(|cl| format!("s{cl}"))
-                .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
-            let live = r
-                .execution
-                .trade
-                .algo_order_by_client_id(&client)
-                .await
-                .map_err(err)?;
-            if live.algo_order_id != stop.algo_id
-                || super::reconcile::verified_live_protection(&sibling, stop.quantity, &live)
-                    .is_err()
-            {
-                return Err("PROTECTION_SHRINK_SIBLING_UNVERIFIED".into());
-            }
-        }
+        verify_sibling_stops(r, &siblings).await?;
         // A strictly matching signed algo detail is required in BOTH the
         // pre-amend and post-ACK paths. A standalone SQL receipt or a reused
         // algoId without source cannot verify new protection.
@@ -259,6 +252,250 @@ impl TradeService {
             retry_amend: false,
         })
     }
+}
+
+async fn verify_sibling_stops(
+    r: &AccountResources,
+    siblings: &[(StoredIntent, okx_trade_execution::ProtectionReceipt)],
+) -> Result<(), String> {
+    for (sibling, stop) in siblings {
+        let client = sibling
+            .client_order_id
+            .get(..31)
+            .map(|cl| format!("s{cl}"))
+            .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
+        let live = r
+            .execution
+            .trade
+            .algo_order_by_client_id(&client)
+            .await
+            .map_err(err)?;
+        if live.algo_order_id != stop.algo_id
+            || super::reconcile::verified_live_protection(sibling, stop.quantity, &live).is_err()
+        {
+            return Err("PROTECTION_SHRINK_SIBLING_UNVERIFIED".into());
+        }
+    }
+    Ok(())
+}
+
+fn canceled_stop_without_child(
+    opening: &StoredIntent,
+    old: &okx_trade_execution::ProtectionReceipt,
+    live: &okx_api::TradeAlgoOrderDetails,
+    reduce_at: i64,
+) -> Result<i64, String> {
+    super::reconcile::verified_protection_identity(opening, old.quantity, live)?;
+    let at = live
+        .update_time_ms
+        .parse::<i64>()
+        .map_err(|_| "PROTECTION_RETIREMENT_TIME_UNVERIFIED")?;
+    if live.algo_order_id != old.algo_id
+        || live.state != "canceled"
+        || !matches!(live.failure_code.as_str(), "" | "0")
+        || (!live.actual_size.is_empty() && dec(&live.actual_size).ok() != Some(Decimal::ZERO))
+        || !live.latest_order_id.is_empty()
+        || !live.child_order_ids.is_empty()
+        || !live.child_algo_ids.is_empty()
+        || !matches!(live.trigger_time_ms.as_str(), "" | "0")
+        || at < reduce_at
+    {
+        return Err("PROTECTION_RETIREMENT_CANCELED_SOURCE_UNVERIFIED".into());
+    }
+    Ok(at)
+}
+
+async fn retire_exhausted_stop(
+    r: &AccountResources,
+    reduction: &StoredIntent,
+    source_request: okx_trade_execution::ProtectionResizeRequest,
+    source: okx_trade_execution::ProtectionResizeSource,
+) -> Result<ProtectionShrinkReadback, String> {
+    let (owner, account) = r.execution.store.scope();
+    let opening = &source.opening;
+    let old = &source.old_stop;
+    let client = opening
+        .client_order_id
+        .get(..31)
+        .map(|cl| format!("s{cl}"))
+        .ok_or("PROTECTION_SHRINK_CLIENT_ID_INVALID")?;
+    verify_sibling_stops(r, &source.siblings).await?;
+    let live = r
+        .execution
+        .trade
+        .algo_order_by_client_id(&client)
+        .await
+        .map_err(err)?;
+    if live.algo_order_id != old.algo_id {
+        return Err("PROTECTION_SHRINK_STOP_ID_MISMATCH".into());
+    }
+    let pending = || ProtectionShrinkReadback::AckSourcePending {
+        original_intent_id: opening.intent_id.clone(),
+        reduce_intent_id: Some(reduction.intent_id.clone()),
+        algo_id: Some(old.algo_id.clone()),
+        remaining_quantity: "0".into(),
+        retry_amend: false,
+    };
+    if let Some(prior) = source.prior.as_ref() {
+        if prior.kind != "protection_shrink"
+            || prior.request_hash != source.request_hash
+            || !matches!(prior.result_ref.as_str(), "POSTING" | "ACK_SOURCE_PENDING")
+        {
+            return Err("PROTECTION_RETIREMENT_BEGIN_CONFLICT".into());
+        }
+        if live.state == "live" {
+            super::reconcile::verified_live_protection(opening, old.quantity, &live)?;
+            if source.verified.is_some() {
+                return Err("PROTECTION_RETIREMENT_LIVE_AFTER_VERIFICATION".into());
+            }
+            if prior.result_ref == "POSTING" {
+                return Err("PROTECTION_RETIREMENT_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
+            }
+            return Ok(pending());
+        }
+        let venue_at = canceled_stop_without_child(opening, old, &live, source_request.venue_at)?;
+        let detail_at = now();
+        let inventory = r
+            .observer
+            .pending_derivative_risk_algos()
+            .await
+            .map_err(err)?;
+        let snapshot = r
+            .observer
+            .snapshot_after_held_until(deadline())
+            .await
+            .map_err(err)?;
+        let position_at = jiff::Timestamp::from_str(&snapshot.source_received_at)
+            .map_err(|_| "PROTECTION_CLEANUP_POSITION_TIME_INVALID")?
+            .as_millisecond();
+        let inventory_at = i64::try_from(inventory.received_at_ms)
+            .map_err(|_| "PROTECTION_RETIREMENT_TIME_UNVERIFIED")?;
+        if !inventory.complete_within_bound
+            || inventory.scopes_checked != 16
+            || inventory
+                .samples
+                .iter()
+                .any(|a| a.algo_order_id == old.algo_id || a.client_order_id == client)
+            || source.siblings.iter().any(|(sibling, stop)| {
+                let client = sibling.client_order_id.get(..31).map(|cl| format!("s{cl}"));
+                inventory
+                    .samples
+                    .iter()
+                    .filter(|a| {
+                        a.algo_order_id == stop.algo_id
+                            && a.instrument_id == sibling.instrument_id
+                            && Some(a.client_order_id.as_str()) == client.as_deref()
+                            && a.state == "live"
+                    })
+                    .count()
+                    != 1
+            })
+            || snapshot.account_uid_fingerprint != r.configuration.account_key.verified_uid
+            || super::reconcile::verified_intent_position_quantity(
+                &reduction.plan.position_side,
+                snapshot
+                    .positions
+                    .iter()
+                    .filter(|p| p.instrument_id == reduction.instrument_id)
+                    .map(|p| (p.position_side.as_str(), p.position.as_str())),
+            )? != source_request.position_qty
+        {
+            return Err("PROTECTION_RETIREMENT_INVENTORY_UNVERIFIED".into());
+        }
+        let evidence = okx_trade_execution::ProtectionRetirementEvidence {
+            original_intent_id: opening.intent_id.clone(),
+            algo_id: old.algo_id.clone(),
+            venue_updated_at_ms: venue_at,
+            detail_observed_at_ms: detail_at,
+            inventory_observed_at_ms: inventory_at,
+            position_observed_at_ms: position_at,
+            source_digest: digest(&(
+                &live,
+                &inventory,
+                &snapshot.positions,
+                &snapshot.account_uid_fingerprint,
+            ))?,
+        };
+        owner
+            .confirm_protection_retirement(
+                deadline(),
+                account.into(),
+                source_request,
+                evidence,
+                source.request_hash.clone(),
+            )
+            .await
+            .map_err(err)?;
+        return Ok(ProtectionShrinkReadback::Retired {
+            original_intent_id: opening.intent_id.clone(),
+            reduce_intent_id: reduction.intent_id.clone(),
+            algo_id: old.algo_id.clone(),
+            remaining_quantity: "0".into(),
+            no_second_post: true,
+        });
+    }
+    if source.verified.is_some() || old.quantity != source_request.filled {
+        return Err("PROTECTION_RETIREMENT_ORIGINAL_VOLUME_MISMATCH".into());
+    }
+    super::reconcile::verified_live_protection(opening, old.quantity, &live)?;
+    if !live.latest_order_id.is_empty()
+        || !live.child_order_ids.is_empty()
+        || !live.child_algo_ids.is_empty()
+        || !matches!(live.trigger_time_ms.as_str(), "" | "0")
+        || (!live.actual_size.is_empty() && dec(&live.actual_size).ok() != Some(Decimal::ZERO))
+    {
+        return Err("PROTECTION_RETIREMENT_CHILD_UNRESOLVED".into());
+    }
+    let request = okx_api::CancelAlgoOrderRequest {
+        instrument_id: opening.instrument_id.clone(),
+        algo_order_id: old.algo_id.clone(),
+    };
+    let timing = r
+        .execution
+        .clock
+        .clock_evidence()
+        .await
+        .map_err(err)?
+        .mutation_timing(5000)
+        .map_err(err)?;
+    let rate = r
+        .execution
+        .trade
+        .admit_cancel_algo_order(&request)
+        .map_err(err)?;
+    let _permit = r
+        .mutation_capacity
+        .try_acquire()
+        .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
+    if !owner
+        .begin_protection_resize(
+            deadline(),
+            account.into(),
+            source_request,
+            source.request_hash.clone(),
+        )
+        .await
+        .map_err(err)?
+    {
+        return Err("PROTECTION_RETIREMENT_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
+    }
+    super::protection_cleanup::send_protection_cleanup_after_admission(
+        &r.execution.trade,
+        &request,
+        &timing,
+        &rate,
+    )
+    .await?;
+    owner
+        .acknowledge_protection_resize(
+            deadline(),
+            account.into(),
+            source.operation_key.clone(),
+            source.request_hash.clone(),
+        )
+        .await
+        .map_err(err)?;
+    Ok(pending())
 }
 
 #[cfg(test)]
