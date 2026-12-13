@@ -4339,9 +4339,12 @@ impl HttpTransport for RecordedAccountHttp {
                         })
                     );
                 }
-                return Err(OkxError::Response(format!(
+                let reason = format!(
                     "TRANSCRIPT_REPEAT_EXCEEDED:{request_key}:count={consumed}:limit={max_repeats}"
-                )));
+                );
+                drop(observed);
+                self.denied_routes.lock().unwrap().push(reason.clone());
+                return Err(OkxError::Response(reason));
             }
             observed.push(request_key);
             drop(observed);

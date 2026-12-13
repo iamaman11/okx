@@ -1177,6 +1177,16 @@ async fn finish_remaining_origins(
             order();
             for _ in 0..2 {
                 snapshot_for_side(feed, instrument, "99.998", "0", direction);
+                // Each named snapshot includes an independently signed
+                // empty pending-orders page. Do not rely on the fixture's
+                // bounded initialization baseline for a new terminal read.
+                get(
+                    feed,
+                    "fixture-observer-a",
+                    "/api/v5/trade/orders-pending",
+                    vec![("limit", "100")],
+                    json!([]),
+                );
             }
             history_for_side(feed, instrument, None, direction);
             let replay = fixture
@@ -1190,6 +1200,15 @@ async fn finish_remaining_origins(
                 )
                 .await
                 .unwrap();
+            assert!(
+                feed.denied_routes.lock().unwrap().is_empty(),
+                "flat Reduce replay source denied: {:?}; status={replay}",
+                feed.denied_routes.lock().unwrap()
+            );
+            assert_eq!(
+                replay["data"]["financial_complete"], true,
+                "flat Reduce replay did not capture its financial sources: {replay}"
+            );
             assert_eq!(
                 replay["data"]["protection_adjustment"]["state"], "historical_terminal",
                 "{replay}"
@@ -1198,7 +1217,6 @@ async fn finish_remaining_origins(
                 replay["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{replay}"
             );
-            assert_eq!(replay["data"]["financial_complete"], true, "{replay}");
             assert_eq!(feed.outbound_posts.lock().unwrap().len(), 7);
             assert_eq!(
                 fixture
