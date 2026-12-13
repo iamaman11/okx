@@ -144,25 +144,39 @@ pub(super) fn collect(dir: &Path, run_id: &str) -> Result<Vec<Value>> {
     let mut receipts = Vec::with_capacity(FIXTURES.len());
     for fixture in &FIXTURES {
         let path = dir.join(name(fixture.slug));
-        let metadata = fs::symlink_metadata(&path).map_err(|_| "CLOCK_PHASE_RECEIPT_MISSING")?;
-        if !metadata.file_type().is_file()
-            || metadata.file_type().is_symlink()
-            || metadata.len() == 0
-            || metadata.len() > MAX_RECEIPT_BYTES
-        {
-            return Err("CLOCK_PHASE_RECEIPT_FILE_INVALID");
-        }
-        let bytes = fs::read(&path).map_err(|_| "CLOCK_PHASE_RECEIPT_READ_FAILED")?;
-        if bytes.len() as u64 != metadata.len() {
-            return Err("CLOCK_PHASE_RECEIPT_CHANGED");
-        }
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "CLOCK_PHASE_RECEIPT_JSON_INVALID")?;
-        validate(&value, run_id, fixture)?;
+        let value = read_receipt(&path, run_id, fixture)?;
         fs::remove_file(&path).map_err(|_| "CLOCK_PHASE_RECEIPT_CLEANUP_FAILED")?;
         receipts.push(value);
     }
     Ok(receipts)
+}
+
+fn read_receipt(path: &Path, run_id: &str, fixture: &Fixture) -> Result<Value> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| "CLOCK_PHASE_RECEIPT_MISSING")?;
+    if !metadata.file_type().is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() == 0
+        || metadata.len() > MAX_RECEIPT_BYTES
+    {
+        return Err("CLOCK_PHASE_RECEIPT_FILE_INVALID");
+    }
+    let bytes = fs::read(path).map_err(|_| "CLOCK_PHASE_RECEIPT_READ_FAILED")?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err("CLOCK_PHASE_RECEIPT_CHANGED");
+    }
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "CLOCK_PHASE_RECEIPT_JSON_INVALID")?;
+    validate(&value, run_id, fixture)?;
+    Ok(value)
+}
+
+/// Preserve complete, independently validated timing receipts on a failed
+/// group before cleanup. Missing or invalid receipts never imply success.
+pub(super) fn observe_failed_group(dir: &Path, run_id: &str) -> Vec<Value> {
+    FIXTURES
+        .iter()
+        .filter_map(|fixture| read_receipt(&dir.join(name(fixture.slug)), run_id, fixture).ok())
+        .collect()
 }
 
 /// Bounded recovery cleanup, also on failed or timed-out child processes.
@@ -252,6 +266,7 @@ mod tests {
             std::process::id()
         ));
         fs::create_dir(&dir).unwrap();
+        assert!(observe_failed_group(&dir, "abc_0").is_empty());
         assert_eq!(collect(&dir, "abc_0"), Err("CLOCK_PHASE_RECEIPT_MISSING"));
         let first = dir.join(name(FIXTURES[0].slug));
         fs::write(&first, vec![b'x'; MAX_RECEIPT_BYTES as usize + 1]).unwrap();

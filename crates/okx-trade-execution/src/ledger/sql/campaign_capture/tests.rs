@@ -215,7 +215,15 @@ fn scoped_campaign_readiness_never_hides_unknown_other_account_or_stale_source()
     let b = CampaignCapture::from_scope(&tx, Some((INSTALLATION, "account-B"))).unwrap();
     a.seal_captured_campaign_baseline(&campaign, 2, 90).unwrap();
     b.seal_captured_campaign_baseline(&campaign, 2, 90).unwrap();
-    tx.execute("UPDATE source_cursors SET generation=2 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
+    // An identical stream in A must not substitute for B's missing or
+    // incomplete evidence, even when both share one SQLite connection.
+    tx.execute("UPDATE source_cursors SET watermark=89 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
+    a.verify_campaign_entry_readiness(&campaign, 2, 90).unwrap();
+    assert!(matches!(
+        b.verify_campaign_entry_readiness(&campaign, 2, 90),
+        Err(StoreError::Invalid("ENTRY_BASELINE_CAPTURE_PENDING"))
+    ));
+    tx.execute("UPDATE source_cursors SET watermark=100,generation=2 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
     let before = tx.total_changes();
     a.verify_campaign_entry_readiness(&campaign, 2, 90).unwrap();
     assert!(matches!(

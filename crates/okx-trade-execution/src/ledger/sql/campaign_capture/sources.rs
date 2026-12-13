@@ -12,7 +12,16 @@ impl CampaignCapture<'_> {
         if from_ms < self.meta.initialized_at {
             return Err(StoreError::Invalid("BASELINE_RECONCILIATION_REQUIRED"));
         }
-        let mut frontiers = Vec::new();
+        // CampaignCapture already binds and verifies the account identity.
+        // Reuse a single prepared, scoped read for the six fixed streams.
+        // Neither the stream set nor the original per-stream checks change.
+        let mut statement = self.connection.prepare(self.sql(
+            "SELECT cursor,watermark,generation,coverage_gaps FROM source_cursors
+             WHERE source=?1 AND stream_partition=?2",
+            "SELECT cursor,watermark,generation,coverage_gaps FROM source_cursors
+             WHERE installation_id=?1 AND account_key=?2 AND source=?3 AND stream_partition=?4",
+        ))?;
+        let mut frontiers = Vec::with_capacity(6);
         for (source, partition) in [
             ("fills", "SPOT"),
             ("fills", "MARGIN"),
@@ -21,8 +30,18 @@ impl CampaignCapture<'_> {
             ("fills", "OPTION"),
             ("bills", "account"),
         ] {
-            let cursor = self
-                .cursor(source, partition)?
+            let cursor = statement
+                .query_row(self.params(params![source, partition]), |r| {
+                    Ok(SourceCursor {
+                        source: source.into(),
+                        stream_partition: partition.into(),
+                        cursor: r.get(0)?,
+                        watermark: r.get(1)?,
+                        generation: r.get(2)?,
+                        coverage_gaps: r.get(3)?,
+                    })
+                })
+                .optional()?
                 .ok_or(StoreError::Invalid("ENTRY_BASELINE_CAPTURE_PENDING"))?;
             if cursor.generation <= 0
                 || !cursor.cursor.is_empty()

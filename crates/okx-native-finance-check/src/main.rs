@@ -393,6 +393,13 @@ async fn execute(
                         &output.stderr,
                         &group.names,
                     );
+                    if group.label == "clock_sensitive" {
+                        report["failed_group_evidence"]["completed_phase_receipts"] =
+                            json!(phase_timing::observe_failed_group(
+                                measurements.path(),
+                                report["run_id"].as_str().unwrap(),
+                            ));
+                    }
                 }
                 if snapshot(repo).await? != *baseline {
                     return Err("GIT_TREE_CHANGED");
