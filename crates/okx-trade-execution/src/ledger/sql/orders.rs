@@ -8,7 +8,8 @@ impl AccountStore {
     /// No account-wide position assumption, reservation release, or test
     /// money mutation. The terminal venue quantity is compared to EVERY
     /// attributed finance row, with a separate exact signed bill per fill.
-    /// A partial reduction must stay locally outstanding until final flat.
+    /// A positive remaining position requires the separate verified-stop
+    /// acknowledgement before its local marker can be completed.
     pub fn prove_local_partial_reduce(
         &self,
         id: &str,

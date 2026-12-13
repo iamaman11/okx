@@ -563,6 +563,21 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
             readback["data"]["protection_adjustment"]["state"], expected,
             "{readback}"
         );
+        assert_eq!(
+            readback["data"]["central_release"]["state"],
+            if expected == "verified" {
+                "verified"
+            } else {
+                "pending"
+            },
+            "{readback}"
+        );
+        if expected == "verified" {
+            assert_eq!(
+                readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+                "{readback}"
+            );
+        }
     }
     assert_eq!(
         account
@@ -781,6 +796,21 @@ async fn repeat_partial_reduce(
             readback["data"]["protection_adjustment"]["state"], expected,
             "{readback}"
         );
+        assert_eq!(
+            readback["data"]["central_release"]["state"],
+            if expected == "verified" {
+                "verified"
+            } else {
+                "pending"
+            },
+            "{readback}"
+        );
+        if expected == "verified" {
+            assert_eq!(
+                readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+                "{readback}"
+            );
+        }
         assert_eq!(
             fixture
                 ._account

@@ -1943,6 +1943,10 @@ impl TradeService {
             } else {
                 false
             };
+        let verified_reduce_position = match &protection_adjustment {
+            ProtectionAdjustment::Shrink(readback) if !readback.is_pending() => signed_position_qty,
+            _ => None,
+        };
         let central_release = if original_partial_unacked {
             CentralRelease::Pending {
                 reason_code: "ENTRY_PARTIAL_SQL_ACK_PENDING".into(),
@@ -1970,9 +1974,16 @@ impl TradeService {
         } else if i.state.terminal() && financial {
             CentralRelease::from_terminal(
                 &i.intent_id,
-                None,
-                self.release_terminal(r, &i, order.as_ref(), venue_flat_verified, invocation)
-                    .await,
+                verified_reduce_position.map(|_| "LOCAL_REDUCE_TERMINAL_RELEASE"),
+                self.release_terminal(
+                    r,
+                    &i,
+                    order.as_ref(),
+                    venue_flat_verified,
+                    verified_reduce_position,
+                    invocation,
+                )
+                .await,
             )
         } else {
             CentralRelease::NotEvaluated

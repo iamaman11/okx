@@ -74,12 +74,22 @@ impl AccountStore {
                 intent.instrument_id,
                 intent.request_hash,
             ),
-            TradeIntentReadback::Contract(intent) => (
-                Self::local_terminal_close_evidence_sql(tx, scope, id, order_id, filled, venue_at)?
-                    .4,
-                intent.instrument_id,
-                intent.request_hash,
-            ),
+            TradeIntentReadback::Contract(intent) => {
+                let proof = Self::local_terminal_close_evidence_sql(
+                    tx, scope, id, order_id, filled, venue_at,
+                )?
+                .4;
+                // The ordinary flat-close path cannot bypass the owner
+                // proof of resized/retired stops for a positive position.
+                if intent.plan.operation == "reduce"
+                    && Self::active_lots_sql(tx, scope, &intent.instrument_id)?
+                        .iter()
+                        .any(|lot| lot.remaining_qty > Decimal::ZERO)
+                {
+                    return Err(StoreError::Invalid("LOCAL_REDUCE_PROTECTION_REQUIRED"));
+                }
+                (proof, intent.instrument_id, intent.request_hash)
+            }
             TradeIntentReadback::CashSpot(_) => {
                 return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
             }

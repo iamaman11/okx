@@ -94,6 +94,7 @@ impl TradeService {
         i: &StoredIntent,
         order: Option<&okx_api::TradeOrderDetails>,
         venue_flat_verified: bool,
+        verified_reduce_position: Option<Decimal>,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
     ) -> Result<(), TerminalReleaseError> {
         self.release_terminal_inner(
@@ -101,6 +102,7 @@ impl TradeService {
             i,
             order,
             venue_flat_verified,
+            verified_reduce_position,
             invocation,
             okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
                 .map(okx_trade_execution::finance::LinearUsdtContract::fill_partition),
@@ -123,6 +125,7 @@ impl TradeService {
             Some(order),
             false,
             None,
+            None,
             Some("SPOT"),
             None,
             verified_cash_terminal_order,
@@ -143,6 +146,7 @@ impl TradeService {
         i: &StoredIntent<P>,
         order: Option<&okx_api::TradeOrderDetails>,
         venue_flat_verified: bool,
+        verified_reduce_position: Option<Decimal>,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
         partition: Option<&str>,
         contract: Option<&okx_trade_execution::IntentPlan>,
@@ -210,6 +214,35 @@ impl TradeService {
             });
             facts.remaining_exposure = Some(remaining_exposure);
             if remaining_exposure {
+                if local_reduction && contract.is_some_and(|p| p.operation == "reduce") {
+                    let position_qty = verified_reduce_position
+                        .filter(|qty| *qty > Decimal::ZERO)
+                        .ok_or("LOCAL_REDUCE_PROTECTION_PENDING")?;
+                    stage = TerminalReleaseStage::VenueReadback;
+                    observe(stage, reservation_key.as_deref(), "running", None, &facts);
+                    let venue = order.ok_or("REDUCE_VENUE_READBACK_MISSING")?;
+                    let venue_at = verify_terminal_time(i, order)?;
+                    facts.terminal_order_updated_at_ms = Some(venue_at);
+                    let filled = verify_order(i, venue)?;
+                    stage = TerminalReleaseStage::LocalAcknowledgement;
+                    observe(stage, reservation_key.as_deref(), "running", None, &facts);
+                    let (owner, account) = r.execution.store.scope();
+                    owner
+                        .acknowledge_verified_partial_reduce(
+                            deadline(),
+                            account.to_owned(),
+                            okx_trade_execution::ProtectionResizeRequest {
+                                reduction_id: i.intent_id.clone(),
+                                order_id: venue.order_id.clone(),
+                                filled,
+                                venue_at,
+                                position_qty,
+                            },
+                        )
+                        .await
+                        .map_err(err)?;
+                    return Ok(());
+                }
                 if local_reduction
                     && let Some(plan) = contract
                     && plan.operation == "close"

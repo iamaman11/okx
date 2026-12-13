@@ -556,6 +556,7 @@ pub enum EffectiveProtection {
 pub struct ProtectionResizeBatch {
     pub targets: Vec<ProtectionResizeSource>,
     pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,
+    pub(crate) terminal_proof: String,
 }
 
 /// One affected original order and its exact allocation, never the net size.

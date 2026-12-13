@@ -467,7 +467,7 @@ fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_bo
             Decimal::ONE,
             7
         ),
-        Err(StoreError::Invalid("LOCAL_REDUCE_FEE_BILL_UNVERIFIED"))
+        Err(StoreError::Invalid("LOCAL_CLOSE_FEE_BILL_UNVERIFIED"))
     ));
     assert!(
         AccountStore::prove_local_partial_reduce_sql(

@@ -261,6 +261,7 @@ async fn stale_terminal_coverage_blocks_release(stale_bills: bool) {
                 &intent,
                 Some(&order),
                 true,
+                None,
                 Some(crate::diagnostics::ProtectionCleanupInvocation {
                     request_id: "terminal-status-source",
                     origin: "agent_request.trade.status",

@@ -132,7 +132,7 @@ impl AccountStore {
                 "PROTECTION_SHRINK_REDUCTION_UNVERIFIED",
             ));
         }
-        let (fee, count, _) =
+        let (fee, count, terminal_proof) =
             Self::prove_local_partial_reduce_sql(db, scope, id, order, filled, venue_at)?;
         if count == 0 || fee > Decimal::ZERO {
             return Err(StoreError::Invalid(
@@ -207,7 +207,11 @@ impl AccountStore {
                 .reverse()
                 .then_with(|| a.opening.intent_id.cmp(&b.opening.intent_id))
         });
-        Ok(ProtectionResizeBatch { targets, siblings })
+        Ok(ProtectionResizeBatch {
+            targets,
+            siblings,
+            terminal_proof,
+        })
     }
 
     fn resize_target_sql(
@@ -434,6 +438,8 @@ impl AccountStore {
         ))?;
         Ok((opening, stop))
     }
+    /// A fully executed Reduce has the same original monetary sources as
+    /// Close, with additional exact request size and all-order attribution.
     pub(crate) fn prove_local_partial_reduce_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
@@ -442,12 +448,8 @@ impl AccountStore {
         venue_qty: Decimal,
         venue_at: i64,
     ) -> StoreResult<(Decimal, u64, String)> {
-        use sha2::{Digest, Sha256};
-        let meta = Self::entry_settlement_identity_sql(db, scope)?;
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_REDUCE_INTENT_MISSING"))?;
-        let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
-            .ok_or(StoreError::Invalid("LOCAL_REDUCE_TERMINAL_PROOF_INVALID"))?;
         if intent.risk_increase
             || intent.plan.operation != "reduce"
             || intent.state != IntentState::Filled
@@ -458,134 +460,8 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("LOCAL_REDUCE_TERMINAL_PROOF_INVALID"));
         }
-        // A dated reduction is an ordinary reducing fill, exactly as for
-        // terminal Close. Reuse its original signed fill/bill proof, which
-        // additionally checks the dated history frontier and POST identity.
-        // Keep Reduce's stricter filled-state/exact-size and all-order checks.
-        if contract.is_dated() {
-            let (_, count, bills, fee, proof) = Self::local_terminal_close_evidence_sql(
-                db, scope, id, order_id, venue_qty, venue_at,
-            )?;
-            let attributed: i64 = db.query_row(
-                entry_read!("SELECT COUNT(*) FROM fills WHERE intent_id=?3"),
-                rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
-                |r| r.get(0),
-            )?;
-            if count != bills || attributed != count as i64 {
-                return Err(StoreError::Invalid(
-                    "LOCAL_REDUCE_OTHER_ORDER_FILLS_UNVERIFIED",
-                ));
-            }
-            return Ok((fee, count, proof));
-        }
-        let local = Self::reservation_receipt_sql(db, scope, id, CentralReceiptView::Retained)?
-            .ok_or(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISSING"))?;
-        if local.reservation_key != format!("local:{id}")
-            || local.account_key != meta.account_key
-            || local.plan_hash != intent.plan_hash
-        {
-            return Err(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISMATCH"));
-        }
-        for (source, partition) in [("fills", "SWAP"), ("bills", "account")] {
-            let cursor = Self::entry_settlement_cursor_sql(db, scope, source, partition)?
-                .ok_or(StoreError::Invalid("LOCAL_REDUCE_SOURCE_MISSING"))?;
-            if cursor.generation <= 0
-                || !cursor.cursor.is_empty()
-                || !cursor.coverage_gaps.is_empty()
-                || cursor.watermark < venue_at
-            {
-                return Err(StoreError::Invalid("LOCAL_REDUCE_SOURCE_INCOMPLETE"));
-            }
-        }
-        let mut rows = db.prepare(if scope.is_some() {
-            entry_read!(
-                "SELECT f.fill_id,f.qty,f.fee,f.currency,f.trade_id,
-                    s.bill_id,s.direction
-             FROM fills f LEFT JOIN swap_fill_sources s ON s.fill_id=f.fill_id
-             WHERE f.intent_id=?3 AND f.exchange_order_id=?4
-             ORDER BY f.fill_id LIMIT 1001"
-            )
-        } else {
-            "SELECT f.fill_id,f.qty,f.fee,f.currency,f.trade_id,
-                    s.bill_id,s.direction
-             FROM fills f LEFT JOIN swap_fill_sources s ON s.fill_id=f.fill_id
-             WHERE f.intent_id=?1 AND f.exchange_order_id=?2
-             ORDER BY f.fill_id LIMIT 1001"
-        })?;
-        let mut page = rows.query(rusqlite::params_from_iter(entry_source_values(
-            scope,
-            vec![id.to_owned().into(), order_id.to_owned().into()],
-        )))?;
-        let mut qty = Decimal::ZERO;
-        let mut fee = Decimal::ZERO;
-        let mut proof_rows = Vec::new();
-        while let Some(row) = page.next()? {
-            if proof_rows.len() >= 1000 {
-                return Err(StoreError::Invalid("LOCAL_REDUCE_FILLS_UNBOUNDED"));
-            }
-            let fill: String = row.get(0)?;
-            let amount = decimal(row.get::<_, String>(1)?)?;
-            let charge = decimal(row.get::<_, String>(2)?)?;
-            let currency: String = row.get(3)?;
-            let trade: String = row.get(4)?;
-            let bill: Option<String> = row.get(5)?;
-            let direction: Option<String> = row.get(6)?;
-            if amount <= Decimal::ZERO
-                || direction.as_deref() != Some("CLOSE")
-                || trade.is_empty()
-                || bill.as_deref().is_none_or(str::is_empty)
-            {
-                return Err(StoreError::Invalid("LOCAL_REDUCE_FILL_OR_BILL_UNVERIFIED"));
-            }
-            let bill = bill.unwrap();
-            let mut check = db.prepare(if scope.is_some() {
-                entry_read!(
-                    "SELECT e.amount,e.currency FROM bill_order_sources o
-                 JOIN bills b ON b.bill_id=o.bill_id
-                 JOIN finance_entries e ON e.economic_event_key=b.economic_event_key
-                   AND e.component='FEE' AND e.allocation_leg='account'
-                 WHERE o.bill_id=?3 AND o.instrument_id=?4
-                   AND o.exchange_order_id=?5 AND o.trade_id=?6 LIMIT 2"
-                )
-            } else {
-                "SELECT e.amount,e.currency FROM bill_order_sources o
-                 JOIN bills b ON b.bill_id=o.bill_id
-                 JOIN finance_entries e ON e.economic_event_key=b.economic_event_key
-                   AND e.component='FEE' AND e.allocation_leg='account'
-                 WHERE o.bill_id=?1 AND o.instrument_id=?2
-                   AND o.exchange_order_id=?3 AND o.trade_id=?4 LIMIT 2"
-            })?;
-            let linked = check
-                .query_map(
-                    rusqlite::params_from_iter(entry_source_values(
-                        scope,
-                        vec![
-                            bill.to_owned().into(),
-                            intent.instrument_id.clone().into(),
-                            order_id.to_owned().into(),
-                            trade.clone().into(),
-                        ],
-                    )),
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )?
-                .collect::<Result<Vec<_>, _>>()?;
-            if linked.len() != 1
-                || decimal(linked[0].0.clone())? != charge
-                || linked[0].1 != currency
-            {
-                return Err(StoreError::Invalid("LOCAL_REDUCE_FEE_BILL_UNVERIFIED"));
-            }
-            qty = qty
-                .checked_add(amount)
-                .ok_or(StoreError::Invalid("LOCAL_REDUCE_QUANTITY_OVERFLOW"))?;
-            fee = fee
-                .checked_add(charge)
-                .ok_or(StoreError::Invalid("LOCAL_REDUCE_FEE_OVERFLOW"))?;
-            proof_rows.push((fill, trade, bill, amount.to_string(), charge.to_string()));
-        }
-        if proof_rows.is_empty() || qty != venue_qty {
-            return Err(StoreError::Invalid("LOCAL_REDUCE_FILL_SUM_MISMATCH"));
-        }
+        let (_, count, bills, fee, proof) =
+            Self::local_terminal_close_evidence_sql(db, scope, id, order_id, venue_qty, venue_at)?;
         let attributed: i64 = db.query_row(
             if scope.is_some() {
                 entry_read!("SELECT COUNT(*) FROM fills WHERE intent_id=?3")
@@ -595,27 +471,110 @@ impl AccountStore {
             rusqlite::params_from_iter(entry_source_values(scope, vec![id.to_owned().into()])),
             |r| r.get(0),
         )?;
-        if attributed != proof_rows.len() as i64 {
+        if count != bills || attributed != count as i64 {
             return Err(StoreError::Invalid(
                 "LOCAL_REDUCE_OTHER_ORDER_FILLS_UNVERIFIED",
             ));
         }
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(
-                    "okx.local-partial-reduce/v1",
-                    meta.account_key.as_str(),
-                    meta.installation_id.as_str(),
-                    id,
-                    order_id,
-                    intent.plan_hash.as_str(),
-                    venue_qty.to_string(),
-                    &proof_rows,
-                ))
-                .map_err(|_| StoreError::Invalid("LOCAL_REDUCE_PROOF_SERIALIZATION"))?
-            )
-        );
-        Ok((fee, proof_rows.len() as u64, digest))
+        Ok((fee, count, proof))
+    }
+
+    /// Finalize ONLY the reduction's zero-loss local marker. The signed
+    /// remaining position and all original protection proofs must agree
+    /// with the current SQL lots inside the same immediate transaction.
+    /// No opening receipt, RiskBook grant or financial capacity is released.
+    pub(crate) fn acknowledge_verified_partial_reduce_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        request: &ProtectionResizeRequest,
+        now: i64,
+    ) -> StoreResult<()> {
+        let batch = Self::protection_resize_source_sql(
+            tx,
+            Some(scope),
+            &request.reduction_id,
+            &request.order_id,
+            request.filled,
+            request.venue_at,
+            request.position_qty,
+        )?;
+        if batch.targets.is_empty()
+            || !batch
+                .targets
+                .iter()
+                .all(ProtectionResizeSource::is_confirmed)
+        {
+            return Err(StoreError::Invalid("LOCAL_REDUCE_PROTECTION_PENDING"));
+        }
+        let intent = Self::find_intent_sql(tx, Some(scope), "intent_id", &request.reduction_id)?
+            .ok_or(StoreError::Invalid("LOCAL_REDUCE_INTENT_MISSING"))?;
+        let local = Self::reservation_receipt_sql(
+            tx,
+            Some(scope),
+            &request.reduction_id,
+            CentralReceiptView::Retained,
+        )?
+        .ok_or(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISSING"))?;
+        if local.requested_loss_usd != Decimal::ZERO
+            || local.reservation_key != format!("local:{}", request.reduction_id)
+            || local.plan_hash != intent.plan_hash
+        {
+            return Err(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISMATCH"));
+        }
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+             USING(installation_id,account_key,fill_id)
+             WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?3)",
+            params![scope.0, scope.1, intent.instrument_id],
+            |r| r.get(0),
+        )?;
+        if pending {
+            return Err(StoreError::Invalid("LOCAL_REDUCE_POSITION_UNRECONCILED"));
+        }
+        Self::acknowledge_local_terminal_proof_sql(
+            tx,
+            Some(scope),
+            &request.reduction_id,
+            &intent.request_hash,
+            &batch.terminal_proof,
+            now,
+        )
+    }
+}
+
+impl ProtectionResizeSource {
+    /// A single causal predicate shared by SQL ordering and finalization.
+    pub(crate) fn is_confirmed(&self) -> bool {
+        let (Some(begin), Some(verified)) = (&self.prior, &self.verified) else {
+            return false;
+        };
+        if begin.kind != "protection_shrink"
+            || verified.kind != "protection_shrink_verified"
+            || begin.request_hash != self.request_hash
+            || verified.request_hash != self.request_hash
+            || begin.committed_at <= 0
+            || verified.committed_at < begin.committed_at
+        {
+            return false;
+        }
+        if self.remaining_quantity.is_zero() {
+            matches!(begin.result_ref.as_str(), "POSTING" | "ACK_SOURCE_PENDING")
+                && serde_json::from_str::<ProtectionRetirementEvidence>(&verified.result_ref)
+                    .is_ok_and(|proof| {
+                        proof.original_intent_id == self.opening.intent_id
+                            && proof.algo_id == self.old_stop.algo_id
+                            && proof.venue_updated_at_ms > 0
+                            && proof.detail_observed_at_ms >= begin.committed_at
+                            && proof.inventory_observed_at_ms >= proof.detail_observed_at_ms
+                            && proof.position_observed_at_ms >= proof.inventory_observed_at_ms
+                            && proof.position_observed_at_ms <= verified.committed_at
+                            && proof.source_digest.len() == 64
+                            && proof.source_digest.bytes().all(|v| v.is_ascii_hexdigit())
+                    })
+        } else {
+            begin.result_ref == "ACK_SOURCE_PENDING"
+                && verified.result_ref == "VERIFIED"
+                && self.old_stop.quantity == self.remaining_quantity
+        }
     }
 }

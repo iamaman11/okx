@@ -809,6 +809,39 @@ async fn reduce_across_origins(
                     "PROTECTION_ADJUSTMENT_PREDECESSOR_PENDING"
                 ))
             ));
+            assert!(matches!(
+                owner
+                    .acknowledge_verified_partial_reduce(
+                        Instant::now() + Duration::from_secs(3),
+                        account.into(),
+                        okx_trade_execution::ProtectionResizeRequest {
+                            reduction_id: reducing.intent_id.clone(),
+                            order_id: REDUCE.into(),
+                            filled: Decimal::from_str(quantity).unwrap(),
+                            venue_at: at,
+                            position_qty: Decimal::from_str(remainder).unwrap(),
+                        },
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "LOCAL_REDUCE_PROTECTION_PENDING"
+                ))
+            ));
+            assert!(matches!(
+                owner
+                    .acknowledge_local_terminal_close(
+                        Instant::now() + Duration::from_secs(3),
+                        account.into(),
+                        reducing.intent_id.clone(),
+                        REDUCE.into(),
+                        Decimal::from_str(quantity).unwrap(),
+                        at,
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "LOCAL_REDUCE_PROTECTION_REQUIRED"
+                ))
+            ));
             amend_request_id = second.request_hash[..32].to_owned();
         }
         let adjustment = &status["data"]["protection_adjustment"];
@@ -821,6 +854,40 @@ async fn reduce_across_origins(
             },
             "{status}"
         );
+        let local = fixture
+            ._account
+            .execution
+            .store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!("local-terminal-release:{id}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if phase < 3 {
+            assert!(
+                local.is_none(),
+                "pending protection cannot complete the local marker"
+            );
+            assert_eq!(
+                status["data"]["central_release"]["reason_code"], "LOCAL_REDUCE_PROTECTION_PENDING",
+                "{status}"
+            );
+        } else {
+            let local = local.expect("original local marker completed");
+            assert_eq!(local.kind, "LOCAL_TERMINAL_RELEASE");
+            assert_eq!(local.request_hash, reducing.request_hash);
+            assert_eq!(
+                status["data"]["central_release"]["state"], "verified",
+                "{status}"
+            );
+            assert_eq!(
+                status["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+                "{status}"
+            );
+            assert_eq!(status["data"]["financial_complete"], true, "{status}");
+        }
         let origins = adjustment["origins"].as_array().unwrap();
         assert_eq!(origins.len(), 2);
         assert_eq!(origins[0]["original_intent_id"], entry);

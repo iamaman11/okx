@@ -34,24 +34,7 @@ fn matching_source(
         }
         // The SQL owner also enforces ordering. A caller cannot claim
         // another mutation merely by supplying a later target's hash.
-        let confirmed = target.verified.as_ref().is_some_and(|verified| {
-            if verified.kind != "protection_shrink_verified"
-                || verified.request_hash != target.request_hash
-            {
-                return false;
-            }
-            if target.remaining_quantity.is_zero() {
-                serde_json::from_str::<ProtectionRetirementEvidence>(&verified.result_ref)
-                    .is_ok_and(|proof| {
-                        proof.original_intent_id == target.opening.intent_id
-                            && proof.algo_id == target.old_stop.algo_id
-                    })
-            } else {
-                verified.result_ref == "VERIFIED"
-                    && target.old_stop.quantity == target.remaining_quantity
-            }
-        });
-        if !confirmed {
+        if !target.is_confirmed() {
             return Err(StoreError::Invalid(
                 "PROTECTION_ADJUSTMENT_PREDECESSOR_PENDING",
             ));
@@ -73,6 +56,32 @@ impl UnifiedFinanceHandle {
             let result = resize_source(&tx, (&installation, &account), &request)?;
             tx.commit()?;
             Ok(result)
+        })
+        .await
+    }
+
+    /// A local reducing order has no central grant. Retire its marker
+    /// only after the original owner confirms every allocated stop.
+    pub async fn acknowledge_verified_partial_reduce(
+        &self,
+        deadline: Instant,
+        account: String,
+        request: ProtectionResizeRequest,
+    ) -> StoreResult<()> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            AccountStore::acknowledge_verified_partial_reduce_sql(
+                &tx,
+                (&installation, &account),
+                &request,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(())
         })
         .await
     }
