@@ -564,15 +564,34 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     } else {
         "ack_source_pending"
     };
-    for (size, expected) in [
-        ("0.1", pending),
-        ("0.06", "verified"),
-        ("0.06", "historical_terminal"),
-    ] {
+    let mut observations = vec![("0.1", pending, None)];
+    if lost_amend {
+        // Correct size alone is insufficient: absent or older exchange
+        // update times cannot resolve a durable, unknown amendment.
+        observations.extend([
+            ("0.06", "blocked", None),
+            ("0.06", "blocked", Some(reduced_at)),
+        ]);
+    }
+    observations.extend([
+        ("0.06", "verified", Some(0)),
+        ("0.06", "historical_terminal", None),
+    ]);
+    for (size, expected, venue_update) in observations {
         reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
         status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
         if expected != "historical_terminal" {
             if lost_amend && size == "0.06" {
+                let update = venue_update
+                    .map(|at| {
+                        if at == 0 {
+                            jiff::Timestamp::now().as_millisecond()
+                        } else {
+                            at
+                        }
+                    })
+                    .map(|at| at.to_string())
+                    .unwrap_or_default();
                 get(
                     &fixture.feed,
                     "fixture-executor-a",
@@ -583,7 +602,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
                         "state":"live","sz":size,"side":direction.exit(),
                         "posSide":direction.position(),"tdMode":"cross","ordType":"conditional",
                         "slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1",
-                        "uTime":jiff::Timestamp::now().as_millisecond().to_string()
+                        "uTime":update
                     }]),
                 );
             } else {
@@ -616,7 +635,90 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
                 readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{readback}"
             );
+        } else {
+            assert_eq!(
+                account
+                    .execution
+                    .store
+                    .protection(Instant::now() + Duration::from_secs(3), entry.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .quantity,
+                Decimal::new(1, 1),
+                "unconfirmed source must not change the durable stop"
+            );
+            if lost_amend {
+                assert_eq!(
+                    readback["data"]["protection_adjustment"]["reason_code"],
+                    "PROTECTION_SHRINK_OUTCOME_UNKNOWN_NO_RESUBMIT",
+                    "{readback}"
+                );
+            }
         }
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
+    }
+    if lost_amend {
+        let store = &account.execution.store;
+        let key = format!("protection-shrink:{entry}:0.06");
+        let operation = || crate::execution_store::OperationId::new(key.clone()).unwrap();
+        let original_begin = store
+            .operation(Instant::now() + Duration::from_secs(3), operation())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original_begin.result_ref, "POSTING");
+        let confirmation = store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!("{key}:verified")).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(confirmation.result_ref, "VERIFIED_FROM_SOURCE");
+        assert_eq!(confirmation.request_hash, original_begin.request_hash);
+
+        // Model the owner receiving the original delayed ACK concurrently
+        // from two callers. The actual venue mutation was already proven
+        // from the independent source; neither delivery may rewrite BEGIN.
+        let (owner, account_key) = store.scope();
+        let (a, b) = tokio::join!(
+            owner.acknowledge_protection_resize(
+                Instant::now() + Duration::from_secs(3),
+                account_key.into(),
+                key.clone(),
+                original_begin.request_hash.clone(),
+            ),
+            owner.acknowledge_protection_resize(
+                Instant::now() + Duration::from_secs(3),
+                account_key.into(),
+                key.clone(),
+                original_begin.request_hash.clone(),
+            ),
+        );
+        a.unwrap();
+        b.unwrap();
+        let after = store
+            .operation(Instant::now() + Duration::from_secs(3), operation())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.result_ref, original_begin.result_ref);
+        assert_eq!(after.committed_at, original_begin.committed_at);
+        assert_eq!(after.request_hash, original_begin.request_hash);
+        let after_confirmation = store
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(format!("{key}:verified")).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_confirmation.result_ref, confirmation.result_ref);
+        assert_eq!(after_confirmation.committed_at, confirmation.committed_at);
+        assert_eq!(after_confirmation.request_hash, confirmation.request_hash);
+        assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 3);
     }
     assert_eq!(
         account
