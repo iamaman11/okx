@@ -24,6 +24,19 @@ pub(super) fn campaign_opening_bound_breach_decision(
     })
 }
 
+// History cursors can commit before account NAV in the same capture turn.
+// An initial opening must not certify a later cutoff than the financial
+// snapshot that the independent live census can actually use.
+fn opening_nav_through(
+    history_through: i64,
+    nav: &okx_trade_execution::FinancialRisk,
+) -> Result<i64, &'static str> {
+    if !nav.nav_complete || nav.source_as_of <= 0 {
+        return Err("ENTRY_BASELINE_CAPTURE_PENDING");
+    }
+    Ok(history_through.min(nav.source_as_of))
+}
+
 pub(crate) struct ProducedOpening {
     command: RiskCommand,
     census: NativeRiskCensus,
@@ -204,6 +217,15 @@ impl TradeService {
                     .completed_through_ms()
                     .ok_or("ENTRY_BASELINE_CAPTURE_PENDING")?,
             );
+            if !refresh {
+                let (nav, _) = resource
+                    .execution
+                    .store
+                    .financial_readiness(until, None)
+                    .await
+                    .map_err(err)?;
+                through = opening_nav_through(through, &nav)?;
+            }
             captured_cohort.push((account, resource));
         }
         if through <= from
@@ -325,5 +347,29 @@ impl TradeService {
 impl ProducedOpening {
     pub(crate) fn into_parts(self) -> (RiskCommand, NativeRiskCensus) {
         (self.command, self.census)
+    }
+}
+
+#[cfg(test)]
+mod opening_cutoff_tests {
+    use super::*;
+
+    #[test]
+    fn initial_opening_cannot_outrun_committed_nav() {
+        let mut nav = okx_trade_execution::FinancialRisk {
+            daily_loss_usd: Decimal::ZERO,
+            drawdown_ratio: Decimal::ZERO,
+            nav_complete: true,
+            source_as_of: 100,
+        };
+        assert_eq!(opening_nav_through(120, &nav), Ok(100));
+        assert_eq!(opening_nav_through(90, &nav), Ok(90));
+        nav.source_as_of = 130;
+        assert_eq!(opening_nav_through(120, &nav), Ok(120));
+        nav.nav_complete = false;
+        assert_eq!(
+            opening_nav_through(120, &nav),
+            Err("ENTRY_BASELINE_CAPTURE_PENDING")
+        );
     }
 }

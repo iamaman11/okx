@@ -133,6 +133,17 @@ impl RiskBookStore {
                 < i64::try_from(source.as_of_ms).map_err(|_| RiskStoreError::CensusUnproven)?
             || !valid_digest(&census.source_digest)
         {
+            // Numeric operands distinguish a stale census from a history
+            // cutoff ahead of its oldest source. No account IDs or money.
+            eprintln!(
+                "OKX_OPENING_CENSUS_V1 complete={} generation_matches={} source_as_of_ms={} census_floor_ms={} census_generated_ms={} owner_now_ms={}",
+                census.complete,
+                census.generation == meta.generation,
+                source.as_of_ms,
+                census.read_floor_ms,
+                census.generated_at_ms,
+                now_ms
+            );
             return Err(RiskStoreError::CensusUnproven);
         }
         let limit = RiskAmount::parse_positive(&source.limit_usd)?;
