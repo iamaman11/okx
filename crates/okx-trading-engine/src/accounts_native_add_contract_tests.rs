@@ -39,6 +39,21 @@ async fn risk_book_contract_native_public_reduce_across_two_original_orders() {
     public_add(false, LifecycleSide::Long, false, true).await;
 }
 
+#[tokio::test]
+async fn risk_book_contract_native_public_short_reduce_across_two_original_orders() {
+    public_add(false, LifecycleSide::Short, false, true).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_public_dated_long_reduce_across_two_original_orders() {
+    public_add(false, LifecycleSide::Long, true, true).await;
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_public_dated_short_reduce_across_two_original_orders() {
+    public_add(false, LifecycleSide::Short, true, true).await;
+}
+
 async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool, multi: bool) {
     let mut fixture = fixture().await;
     let (market_stop, market_task, socket, public, instrument, swap_reference, dated_reference) =
@@ -49,7 +64,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                     direction,
                     2,
                     "0.05",
-                    "0.10",
+                    // The separate multi-origin witness needs a valid
+                    // 0.05 remaining stop; existing Add precision stays 0.10.
+                    if multi { "0.05" } else { "0.10" },
                 )
                 .await;
             (
@@ -516,6 +533,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_across_origins(
                 &fixture,
+                instrument,
                 direction,
                 &entry,
                 &increment,
@@ -586,10 +604,11 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     fixture.finish().await;
 }
 
-// One Reduce spans the original .1 Open and .04 of the .1 Add.
+// One Reduce spans the original .1 Open and part of the .1 Add.
 // The original canceled stop must be proven before the Add amendment.
 async fn reduce_across_origins(
     fixture: &NativeFixture,
+    instrument: &str,
     direction: LifecycleSide,
     entry: &str,
     increment: &str,
@@ -597,24 +616,33 @@ async fn reduce_across_origins(
     added_stop: &str,
 ) {
     const REDUCE: &str = "native-multi-origin-reduce";
+    let dated = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .fill_partition()
+        == "FUTURES";
+    let (quantity, remainder, fee, equity) = if dated {
+        ("0.15", "0.05", "-0.00075", "99.99825")
+    } else {
+        ("0.14", "0.06", "-0.0007", "99.9983")
+    };
     let feed = &fixture.feed;
     feed.expect_current_public_clock();
-    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
-    snapshot_for_side(feed, INSTRUMENT, "99.999", "0.2", direction);
+    snapshot_for_side(feed, instrument, "99.999", "0.2", direction);
+    snapshot_for_side(feed, instrument, "99.999", "0.2", direction);
     feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
-        expected_body: json!({"instId":INSTRUMENT,"tdMode":"cross",
+        expected_body: json!({"instId":instrument,"tdMode":"cross",
             "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),"posSide":direction.position(),
-            "ordType":"ioc","sz":"0.14","px":direction.exit_price()}),
+            "ordType":"ioc","sz":quantity,"px":direction.exit_price()}),
         raw_response: envelope(json!([{"ordId":REDUCE,
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     feed.arm_lost_next_create_ack();
     let request: TradeRequest = serde_json::from_value(json!({
         "action":"execute","idempotency_key":"native_multi_origin_reduce",
-        "operation":"reduce","strategy_instance":"manual","instrument":INSTRUMENT,
-        "side":direction.position(),"sizing":{"contracts":"0.14"},
+        "operation":"reduce","strategy_instance":"manual","instrument":instrument,
+        "side":direction.position(),"sizing":{"contracts":quantity},
         "order":{"type":"ioc","max_slippage_bps":10},"protection":null,"expires_in_ms":10000
     }))
     .unwrap();
@@ -629,43 +657,61 @@ async fn reduce_across_origins(
     );
     let id = sent["intent_id"].as_str().unwrap();
     let reducing = lookup(fixture, id).await;
-    let at = recorded_fill_before_snapshot(INSTRUMENT);
-    snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
-    history_amount_for_contract(
-        feed,
-        INSTRUMENT,
-        Some((REDUCE, "multi-origin-reduce", direction.exit(), at)),
-        "0.14",
-        "-0.0007",
-        direction,
-    );
-    capture_at(fixture, "multi_origin_reduce_fill").await;
-    let remaining = lots(fixture, INSTRUMENT).await;
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].intent_id.as_deref(), Some(increment));
-    assert_eq!(remaining[0].remaining_qty, Decimal::new(6, 2));
-    let mut canceled_at = None;
-    let mut amend_request_id = String::new();
-    for phase in 0..4 {
+    let at = recorded_fill_before_snapshot(instrument);
+    let record_reduce_order = || {
         get(
             feed,
             "fixture-executor-a",
             "/api/v5/trade/order",
-            vec![("instId", INSTRUMENT)],
-            json!([{"instId":INSTRUMENT,"ordId":REDUCE,"clOrdId":"__REQUEST_CL_ORD_ID__",
+            vec![("instId", instrument)],
+            json!([{"instId":instrument,"ordId":REDUCE,"clOrdId":"__REQUEST_CL_ORD_ID__",
                 "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
-                "ordType":"ioc","px":direction.exit_price(),"sz":"0.14","accFillSz":"0.14",
+                "ordType":"ioc","px":direction.exit_price(),"sz":quantity,"accFillSz":quantity,
                 "avgPx":"1000","state":"filled","cTime":at.to_string(),"uTime":at.to_string()}]),
         );
-        snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
-        snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
-        history_for_side(feed, INSTRUMENT, None, direction);
+    };
+    if dated {
+        // Dated financial replay requires original signed order attribution
+        // before capture. Same rule as the accepted single-origin Reduce.
+        record_reduce_order();
+        let (observed, _) = fixture
+            .trade
+            .observe_intent_order(&fixture._account, reducing.clone())
+            .await
+            .unwrap();
+        assert_eq!(observed.exchange_order_id.as_deref(), Some(REDUCE));
+        assert_eq!(observed.state, okx_trade_execution::IntentState::Filled);
+    }
+    snapshot_for_side(feed, instrument, equity, remainder, direction);
+    history_amount_for_contract(
+        feed,
+        instrument,
+        Some((REDUCE, "multi-origin-reduce", direction.exit(), at)),
+        quantity,
+        fee,
+        direction,
+    );
+    capture_at(fixture, "multi_origin_reduce_fill").await;
+    let remaining = lots(fixture, instrument).await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].intent_id.as_deref(), Some(increment));
+    assert_eq!(
+        remaining[0].remaining_qty,
+        Decimal::from_str(remainder).unwrap()
+    );
+    let mut canceled_at = None;
+    let mut amend_request_id = String::new();
+    for phase in 0..4 {
+        record_reduce_order();
+        snapshot_for_side(feed, instrument, equity, remainder, direction);
+        snapshot_for_side(feed, instrument, equity, remainder, direction);
+        history_for_side(feed, instrument, None, direction);
         get(
             feed,
             "fixture-executor-a",
             "/api/v5/trade/order-algo",
             vec![("algoClOrdId", original_stop)],
-            json!([{"instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":original_stop,
+            json!([{"instId":instrument,"algoId":STOP,"algoClOrdId":original_stop,
                 "state":if phase < 2 {"live"} else {"canceled"},"sz":"0.1",
                 "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
                 "ordType":"conditional","slTriggerPx":direction.stop(),
@@ -676,20 +722,20 @@ async fn reduce_across_origins(
             feed.expect_post(RecordedPost {
                 access_key: "fixture-executor-a".into(),
                 path: "/api/v5/trade/cancel-algos".into(),
-                expected_body: json!([{"instId":INSTRUMENT,"algoId":STOP}]),
+                expected_body: json!([{"instId":instrument,"algoId":STOP}]),
                 raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
             });
         }
         if phase >= 2 {
-            inventory_for_side(feed, INSTRUMENT, &[(ADD_STOP, added_stop)], direction);
-            snapshot_for_side(feed, INSTRUMENT, "99.9983", "0.06", direction);
+            inventory_for_side(feed, instrument, &[(ADD_STOP, added_stop)], direction);
+            snapshot_for_side(feed, instrument, equity, remainder, direction);
             get(
                 feed,
                 "fixture-executor-a",
                 "/api/v5/trade/order-algo",
                 vec![("algoClOrdId", added_stop)],
-                json!([{"instId":INSTRUMENT,"algoId":ADD_STOP,"algoClOrdId":added_stop,
-                    "state":"live","sz":if phase == 2 {"0.1"} else {"0.06"},
+                json!([{"instId":instrument,"algoId":ADD_STOP,"algoClOrdId":added_stop,
+                    "state":"live","sz":if phase == 2 {"0.1"} else {remainder},
                     "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
                     "ordType":"conditional","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}]),
             );
@@ -698,8 +744,8 @@ async fn reduce_across_origins(
                 feed.expect_post(RecordedPost {
                     access_key: "fixture-executor-a".into(),
                     path: "/api/v5/trade/amend-algos".into(),
-                    expected_body: json!({"instId":INSTRUMENT,"algoId":ADD_STOP,
-                        "reqId":amend_request_id,"newSz":"0.06","cxlOnFail":false}),
+                    expected_body: json!({"instId":instrument,"algoId":ADD_STOP,
+                        "reqId":amend_request_id,"newSz":remainder,"cxlOnFail":false}),
                     raw_response: envelope(json!([{"algoId":ADD_STOP,
                         "reqId":amend_request_id,"sCode":"0"}])),
                 });
@@ -722,9 +768,9 @@ async fn reduce_across_origins(
             let request = okx_trade_execution::ProtectionResizeRequest {
                 reduction_id: reducing.intent_id.clone(),
                 order_id: REDUCE.into(),
-                filled: Decimal::new(14, 2),
+                filled: Decimal::from_str(quantity).unwrap(),
                 venue_at: at,
-                position_qty: Decimal::new(6, 2),
+                position_qty: Decimal::from_str(remainder).unwrap(),
             };
             let batch = owner
                 .protection_resize_source(
@@ -742,8 +788,14 @@ async fn reduce_across_origins(
             assert_eq!(first.reduced_quantity, Decimal::new(1, 1));
             assert_eq!(first.remaining_quantity, Decimal::ZERO);
             assert_eq!(second.opening.intent_id, increment);
-            assert_eq!(second.reduced_quantity, Decimal::new(4, 2));
-            assert_eq!(second.remaining_quantity, Decimal::new(6, 2));
+            assert_eq!(
+                second.reduced_quantity,
+                Decimal::from_str(quantity).unwrap() - Decimal::new(1, 1)
+            );
+            assert_eq!(
+                second.remaining_quantity,
+                Decimal::from_str(remainder).unwrap()
+            );
             assert!(matches!(
                 owner
                     .begin_protection_resize(
@@ -818,7 +870,7 @@ async fn reduce_across_origins(
             )
             .await
             .unwrap(),
-        okx_trade_execution::EffectiveProtection::Live(Decimal::new(6, 2))
+        okx_trade_execution::EffectiveProtection::Live(Decimal::from_str(remainder).unwrap())
     );
 }
 

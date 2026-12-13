@@ -411,6 +411,18 @@ const MULTI_ORIGIN_REDUCE: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders",
 };
+const MULTI_ORIGIN_REDUCE_SHORT: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_reduce_across_two_original_orders",
+};
+const MULTI_ORIGIN_REDUCE_DATED_LONG: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_reduce_across_two_original_orders",
+};
+const MULTI_ORIGIN_REDUCE_DATED_SHORT: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_reduce_across_two_original_orders",
+};
 const DATED_LONG_ADD: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_add_preserves_both_owned_lots_and_stops",
@@ -884,6 +896,9 @@ pub const CONTRACTS: &[Contract] = &[
             DATED_LONG_ADD,
             DATED_SHORT_ADD,
             MULTI_ORIGIN_REDUCE,
+            MULTI_ORIGIN_REDUCE_SHORT,
+            MULTI_ORIGIN_REDUCE_DATED_LONG,
+            MULTI_ORIGIN_REDUCE_DATED_SHORT,
         ],
         missing: None,
     },
