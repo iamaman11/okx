@@ -370,7 +370,7 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
             .await;
         super::native_add::create_entry(&fixture, instrument, direction).await
     } else {
-        create_entry_for_side(&fixture, direction).await
+        create_entry_for_side(&fixture, direction, false).await
     };
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;
@@ -1046,10 +1046,14 @@ async fn assert_reduce_allocation(
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
-    create_entry_for_side(fixture, LifecycleSide::Long).await
+    create_entry_for_side(fixture, LifecycleSide::Long, true).await
 }
 
-async fn create_entry_for_side(fixture: &NativeFixture, direction: LifecycleSide) -> String {
+async fn create_entry_for_side(
+    fixture: &NativeFixture,
+    direction: LifecycleSide,
+    independent_market: bool,
+) -> String {
     // The fixture already obtained a verified private connection generation
     // and an installed opening. This named capture owns the original finite
     // source feed while refreshing readiness, rather than contending with a
@@ -1104,17 +1108,41 @@ async fn create_entry_for_side(fixture: &NativeFixture, direction: LifecycleSide
             });
         }
     }
+    // Failure-fence witnesses only need a fresh market during their
+    // opening. Run the existing independent raw WS source during Execute
+    // so an unrelated account read or CI scheduling delay cannot exhaust
+    // the one-shot quote. Other lifecycle witnesses retain their named
+    // book sequence for later reductions.
+    let market = if independent_market {
+        Some(fixture.market_boundary.start_independent_market().await)
+    } else {
+        None
+    };
     let sent = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
-        .await
-        .unwrap();
+        .await;
+    if let Some((stop, task)) = market {
+        fixture
+            .market_boundary
+            .stop_independent_market(stop, task)
+            .await;
+        assert_eq!(
+            fixture
+                .market_boundary
+                .independent_inventory_scans
+                .load(Ordering::SeqCst),
+            2
+        );
+    } else {
+        assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
+    }
+    let sent = sent.unwrap();
     assert_eq!(
         sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
         "{sent}"
     );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     sent["intent_id"].as_str().unwrap().to_owned()
 }
 

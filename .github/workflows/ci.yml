@@ -694,7 +694,10 @@ jobs:
           export OKX_RESEARCH_SERVICE_TEST_EXE="$PWD/target/debug/okx-research-service"
           cargo test --locked -p okx-research-service --lib -- --test-threads 2 | tee "$RUNNER_TEMP/research-worker-unit.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/research-worker-unit.log"
-          cargo test --locked -p okx-research-service --test ipc_process -- --nocapture | tee "$RUNNER_TEMP/research-worker-ipc.log"
+          # Match the Windows real-process gate: separate test installations
+          # do not compete for one runner's CPU. Each saturation witness
+          # retains its own concurrent workers and unchanged IPC deadline.
+          cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1 | tee "$RUNNER_TEMP/research-worker-ipc.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/research-worker-ipc.log"
           cargo test --locked -p okx-research-service --doc
           # Former Engine T06–T10 IPC/causality witnesses now live in the

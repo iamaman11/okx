@@ -278,12 +278,13 @@ async fn verify_contract(spec: ContractFixture) {
         bid: spec.bid,
     });
     *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public.clone()));
-    // Two named negative planning quotes, one positive planning quote, then
-    // the two actual pre-reserve/post-HELD inventory quote observations.
+    // Two named negative planning quotes. The positive Execute uses the
+    // independently delivered market stream, not inventory-triggered
+    // freshness that expires when account reads or scheduling take longer.
     fixture
         .market_boundary
         .market_updates_expected
-        .store(5, Ordering::SeqCst);
+        .store(2, Ordering::SeqCst);
     for (key, size, reason) in [
         (
             "second_spec_off_grid_002",
@@ -304,10 +305,6 @@ async fn verify_contract(spec: ContractFixture) {
         refused(spec, &fixture, &request(spec, key, size), reason).await;
     }
 
-    fixture
-        .market_boundary
-        .publish_market_observation(deadline())
-        .await;
     // The strictly verified exchange clock must be fresh when Execute actually
     // requests it, after the independent planning/source observations complete.
     fixture.feed.expect_current_public_clock();
@@ -331,11 +328,23 @@ async fn verify_contract(spec: ContractFixture) {
     });
     fixture.feed.arm_lost_next_create_ack();
     let positive = request(spec, "second_spec_permitted_004", "0.10");
+    let (market_stop, market_source) = fixture.market_boundary.start_independent_market().await;
     let result = fixture
         .trade
         .trade(&fixture.config.alias, &positive, Some(&fixture.authority))
-        .await
-        .expect("public Execute must authorize its actual permitted contract spec");
+        .await;
+    fixture
+        .market_boundary
+        .stop_independent_market(market_stop, market_source)
+        .await;
+    let result = result.expect("public Execute must authorize its actual permitted contract spec");
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     fixture
         .expect_trade_reason(&result, "EXCHANGE_POST_OUTCOME_UNKNOWN")
         .await;
@@ -437,7 +446,7 @@ async fn verify_contract(spec: ContractFixture) {
     assert_eq!(recovered.reserved_entry_usd, spec.total);
     assert_eq!(recovered.reserved_loss_usd, spec.risk);
     assert_eq!(recovered.consumed_entry_usd, "0");
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 5);
+    assert!(fixture.market_boundary.updates.load(Ordering::SeqCst) >= 3);
     if spec.expiry.is_some() || spec.direction == LifecycleSide::Short {
         use super::filled_fixture::{
             capture, cleanup_for_side, close_market_for_instrument, history_for_side,
