@@ -2,7 +2,7 @@
 //! Production owns no Connection here. Historical standalone storage and
 //! leases exist only in component tests; live proofs come from AccountStore.
 #[cfg(test)]
-use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease};
+use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease, FinanceWriterLease};
 use crate::risk::{
     model::{CampaignCapacity, RiskProposal, ScopeCapacity},
     money::{MoneyError, RiskAmount},
@@ -18,7 +18,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::{
-    fs::{File, OpenOptions},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -642,7 +641,7 @@ pub(super) struct RiskBookStore {
     #[cfg(test)]
     connection: Connection,
     #[cfg(test)]
-    _lease: File,
+    _lease: FinanceWriterLease,
     #[cfg(test)]
     _mode_lease: Option<AuthorityModeLease>,
 }
@@ -686,7 +685,6 @@ impl RiskBookStore {
             _mode_lease,
         } = self;
         drop(connection);
-        let _ = _lease.unlock();
         drop(_lease);
         // Last release: legacy shared installation mode, after all SQL work.
         drop(_mode_lease);
@@ -708,17 +706,18 @@ impl RiskBookStore {
                     RiskStoreError::Invalid("LEGACY_FINANCE_OWNER_DISABLED")
                 }
             })?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(format!("{}.writer.lock", canonical.display()))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(RiskStoreError::WriterBusy),
-            Err(std::fs::TryLockError::Error(error)) => return Err(RiskStoreError::Io(error)),
-        }
+        // Use the same RAII lease as the native owner. Every failure after
+        // acquisition (including identity mismatch) explicitly unlocks,
+        // even if a concurrent Unix child temporarily inherited the file.
+        let lock =
+            FinanceWriterLease::acquire(Path::new(&format!("{}.writer.lock", canonical.display())))
+                .map_err(|error| match error {
+                    crate::StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY") => {
+                        RiskStoreError::WriterBusy
+                    }
+                    crate::StoreError::Io(error) => RiskStoreError::Io(error),
+                    _ => RiskStoreError::Invalid("RISK_WRITER_LEASE_UNAVAILABLE"),
+                })?;
         let mut connection =
             Connection::open_with_flags(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         connection.busy_timeout(Duration::from_millis(250))?;
