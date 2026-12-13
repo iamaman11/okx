@@ -1294,20 +1294,38 @@ impl TradeService {
             Ok(claim) => claim,
             Err(reason) => return Self::reject_held_before_send(r, &prepared, &reason).await,
         };
-        let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
-        let timing = clock
-            .mutation_timing(
-                until
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
-            )
-            .map_err(err)?;
-        if r.private_ws.status().await.connection_generation != generation
-            || !r.source_identity_ready().await
-        {
-            return Ok(uncertain(&id, "SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT"));
+        let preflight = async {
+            let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
+            let timing = clock
+                .mutation_timing(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(crate::config::ACCOUNT_MAX_AGE_MS as u128) as u64,
+                )
+                .map_err(err)?;
+            if r.private_ws.status().await.connection_generation != generation
+                || !r.source_identity_ready().await
+            {
+                return Err("SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT".into());
+            }
+            Ok(timing)
         }
+        .await;
+        let timing = match preflight {
+            Ok(timing) => timing,
+            Err(reason) => {
+                submission::reject_preflight(
+                    &owner,
+                    self.accounts.installation_id(),
+                    account,
+                    &prepared,
+                    claim,
+                )
+                .await?;
+                return Err(reason);
+            }
+        };
         let result = self
             .send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
             .await?;
@@ -1642,7 +1660,7 @@ impl TradeService {
             Ok(ready) => ready,
             Err(reason) => {
                 let owner = self.risk.finance_owner();
-                submission::reject_contract_preflight(
+                submission::reject_preflight(
                     &owner,
                     self.accounts.installation_id(),
                     &r.configuration.account_key.wire(),
@@ -1667,7 +1685,21 @@ impl TradeService {
         until: Instant,
         claim: okx_trade_execution::CommittedVenueSend,
     ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
-        let rate = r.execution.trade.admit_place_order(venue).map_err(err)?;
+        let rate = match r.execution.trade.admit_place_order(venue) {
+            Ok(rate) => rate,
+            Err(error) => {
+                let owner = self.risk.finance_owner();
+                submission::reject_preflight(
+                    &owner,
+                    self.accounts.installation_id(),
+                    &r.configuration.account_key.wire(),
+                    prepared,
+                    claim,
+                )
+                .await?;
+                return Err(err(error));
+            }
+        };
         self.send_admitted_claimed_order(r, prepared, venue, timing, &rate, until, claim)
             .await
     }
@@ -1683,7 +1715,7 @@ impl TradeService {
         until: Instant,
         claim: okx_trade_execution::CommittedVenueSend,
     ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
-        let send = || async {
+        let guard = || async {
             if self
                 .governance
                 .read()
@@ -1693,9 +1725,9 @@ impl TradeService {
             {
                 return Err("POLICY_CHANGED_BEFORE_SEND".into());
             }
-            if Instant::now() >= until {
-                return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
-            }
+            Ok(())
+        };
+        let send = || async {
             r.execution
                 .trade
                 .place_order_after_admission(venue, timing, rate)
@@ -1710,6 +1742,7 @@ impl TradeService {
             prepared,
             claim,
             until,
+            guard,
             send,
         )
         .await

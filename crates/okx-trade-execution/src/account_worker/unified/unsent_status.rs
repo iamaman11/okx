@@ -13,7 +13,7 @@ impl UnifiedFinanceHandle {
     /// after BEGIN_POST. A lost claim or a durable readback cannot call this.
     /// Both local reductions and central entry reservations are released
     /// by their original financial owners in this same transaction.
-    pub async fn abandon_contract_preflight(
+    pub async fn abandon_preflight(
         &self,
         deadline: Instant,
         account: String,
@@ -29,7 +29,7 @@ impl UnifiedFinanceHandle {
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             require_verified_live_finance_authority(&tx, &installation)?;
-            AccountStore::reject_claimed_contract_unsent_sql(
+            AccountStore::reject_claimed_unsent_sql(
                 &tx,
                 (&installation, &account),
                 &intent,

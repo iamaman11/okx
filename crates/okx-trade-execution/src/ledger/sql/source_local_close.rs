@@ -933,6 +933,46 @@ impl AccountStore {
                 if unsent {
                     continue;
                 }
+                // A proven post-claim abandonment has no venue execution.
+                // Keep the original BEGIN_POST history and verify the exact
+                // local release before excluding it from sold-base totals.
+                if let Some(proof) =
+                    Self::unsent_release_receipt_sql(tx, Some(scope.0), scope.1, &sale_id)?
+                {
+                    let receipt = Self::reservation_receipt_sql(
+                        tx,
+                        Some(scope),
+                        &sale_id,
+                        CentralReceiptView::Retained,
+                    )?
+                    .ok_or_else(denied)?;
+                    let release = Self::operation_sql(
+                        tx,
+                        Some(scope),
+                        &format!("central-release:{}", proof.reservation_key),
+                    )?
+                    .ok_or_else(denied)?;
+                    let encoded = serde_json::to_vec(&proof).map_err(|_| denied())?;
+                    let expected = format!("local-unsent-sql:{:x}", Sha256::digest(encoded));
+                    let released: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM risk_receipts WHERE installation_id=?1
+                         AND account_key=?2 AND intent_id=?3 AND state='RELEASED'
+                         AND reservation_key='local:'||intent_id)",
+                        params![scope.0, scope.1, sale_id],
+                        |row| row.get(0),
+                    )?;
+                    if !released
+                        || proof.reservation_key != format!("local:{sale_id}")
+                        || receipt.reservation_key != proof.reservation_key
+                        || release.kind != "CENTRAL_RELEASE"
+                        || release.request_hash != receipt.receipt_hash
+                        || release.result_ref != expected
+                        || release.committed_at >= read_floor
+                    {
+                        return Err(denied());
+                    }
+                    continue;
+                }
                 let terminal =
                     Self::operation_sql(tx, Some(scope), &format!("terminal:{sale_id}"))?
                         .ok_or_else(denied)?;

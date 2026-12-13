@@ -327,7 +327,7 @@ impl AccountStore {
     /// The caller consumed the original in-memory claim. Never erase the
     /// committed POST fence; seal a distinct original no-send receipt.
     /// Verify the original local or central reservation before recording.
-    pub(crate) fn reject_claimed_contract_unsent_sql(
+    pub(crate) fn reject_claimed_unsent_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         id: &str,
@@ -336,18 +336,37 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let original = Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        let TradeIntentReadback::Contract(intent) = original else {
-            return Err(StoreError::Invalid("POST_UNSENT_CONTRACT_REQUIRED"));
-        };
-        let operation_matches = if intent.risk_increase {
-            matches!(intent.plan.operation.as_str(), "open" | "add" | "replace")
-        } else {
-            matches!(intent.plan.operation.as_str(), "close" | "reduce")
+        let (operation_matches, plan_hash, state, exchange_id, request_hash) = match original {
+            TradeIntentReadback::Contract(intent) => (
+                if intent.risk_increase {
+                    matches!(intent.plan.operation.as_str(), "open" | "add" | "replace")
+                } else {
+                    matches!(intent.plan.operation.as_str(), "close" | "reduce")
+                },
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.risk_increase,
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(intent) => (
+                !intent.risk_increase,
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
         };
         if !operation_matches
-            || intent.plan_hash != plan
-            || intent.state != IntentState::Posting
-            || intent.exchange_order_id.is_some()
+            || plan_hash != plan
+            || state != IntentState::Posting
+            || exchange_id.is_some()
         {
             return Err(StoreError::Invalid("POST_UNSENT_UNPROVEN"));
         }
@@ -404,7 +423,7 @@ impl AccountStore {
                 scope.0,
                 scope.1,
                 format!("terminal:{id}"),
-                intent.request_hash,
+                request_hash,
                 reason,
                 now
             ],

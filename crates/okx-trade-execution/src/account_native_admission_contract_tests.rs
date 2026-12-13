@@ -262,7 +262,7 @@ fn risk_book_contract_native_reserve_post_unknown_reopen_no_second_authorization
                 .is_none()
         );
         assert!(
-            AccountStore::reject_claimed_contract_unsent_sql(
+            AccountStore::reject_claimed_unsent_sql(
                 &tx,
                 scope,
                 "intent_0001",
@@ -271,7 +271,7 @@ fn risk_book_contract_native_reserve_post_unknown_reopen_no_second_authorization
             )
             .is_err()
         );
-        AccountStore::reject_claimed_contract_unsent_sql(
+        AccountStore::reject_claimed_unsent_sql(
             &tx,
             scope,
             "intent_0001",

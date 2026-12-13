@@ -150,6 +150,14 @@ impl TradeService {
             if r.private_ws.status().await.connection_generation != generation
                 || !r.source_identity_ready().await
             {
+                super::super::submission::reject_preflight(
+                    owner,
+                    owner.installation_id(),
+                    account,
+                    &prepared,
+                    claim,
+                )
+                .await?;
                 return Err("SPOT_SALE_POST_SOURCE_CHANGED".into());
             }
             self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
