@@ -122,36 +122,16 @@ async fn pinned_source() -> (
     (root, service, transport, source)
 }
 
-/// The completed-job marker may briefly precede Windows releasing the last
-/// SQLite/artifact handle. Drain the runner, then retry bounded Windows
-/// sharing violations. Persistent failures remain hard test failures.
+/// Close the original owner after its physical runners have drained.
 async fn cleanup_fixture(root: std::path::PathBuf, service: AnalyticsService) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if service.begin_drain().await.unwrap().active_jobs == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("Research runners did not drain before fixture cleanup");
+    super::artifact_job_fixtures::drain(&service).await;
     drop(service);
-
-    for attempt in 0..20 {
-        match std::fs::remove_dir_all(&root) {
-            Ok(()) => return,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(error) => panic!(
-                "could not remove Research fixture {}: {error}",
-                root.display()
-            ),
-        }
-    }
-    unreachable!("last fixture cleanup attempt must return or panic")
+    std::fs::remove_dir_all(&root).unwrap_or_else(|error| {
+        panic!(
+            "could not remove Research fixture {}: {error}",
+            root.display()
+        )
+    });
 }
 
 #[tokio::test]

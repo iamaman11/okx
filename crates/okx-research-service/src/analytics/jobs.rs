@@ -167,6 +167,16 @@ impl ResultRetirement {
     }
 }
 
+/// Release the root lease explicitly on every exit after acquisition,
+/// including failed catalog initialization. A temporary inherited OS handle
+/// must not keep the original exclusive lock alive after its owner exits.
+struct CatalogRootLease(std::fs::File);
+impl Drop for CatalogRootLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The SQLite connection is the sole metadata owner. The in-memory map contains
 /// only cancellers for currently running requests. The diagnostic projection
 /// retains bounded, non-authoritative observations, never the complete catalog.
@@ -174,7 +184,7 @@ impl ResultRetirement {
 pub struct Jobs {
     db: Arc<Mutex<Connection>>,
     producer: Option<crate::producer::Producer>,
-    _root_lock: Arc<std::fs::File>,
+    _root_lock: Arc<CatalogRootLease>,
     cancel: Arc<Mutex<BTreeMap<String, Arc<super::cpu_executor::Cancel>>>>,
     diagnostic: Arc<job_diagnostics::Projection>,
     draining: Arc<AtomicBool>,
@@ -247,6 +257,7 @@ impl Jobs {
         root_lock
             .try_lock()
             .map_err(|_| "RESEARCH_ROOT_LOCKED".to_string())?;
+        let root_lock = CatalogRootLease(root_lock);
         let mut connection = if existing {
             use rusqlite::OpenFlags;
             Connection::open_with_flags(

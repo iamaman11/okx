@@ -85,29 +85,28 @@ use retention_dto::{RetentionCollectionCounts, RetentionCollectionReceipt, Reten
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 
 #[cfg(test)]
 use result::verify_export_manifest;
 
-struct RunnerGuard(Arc<AtomicUsize>);
+// One existing runner count, now observable without polling or sleeps.
+// A runner is drained only after releasing its service and resource handles.
+struct RunnerGuard(tokio::sync::watch::Sender<usize>);
 impl RunnerGuard {
-    fn new(count: Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
+    fn new(count: tokio::sync::watch::Sender<usize>) -> Self {
+        count.send_modify(|active| *active += 1);
         Self(count)
     }
 }
 impl Drop for RunnerGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.send_modify(|active| *active -= 1);
     }
 }
-fn drain_count(durable: u64, runners: &AtomicUsize) -> u64 {
-    durable.max(runners.load(Ordering::SeqCst) as u64)
+fn drain_count(durable: u64, runners: &tokio::sync::watch::Sender<usize>) -> u64 {
+    durable.max(*runners.borrow() as u64)
 }
 
 /// The last startup-only sweep result is immutable after service admission.
@@ -181,7 +180,7 @@ pub struct AnalyticsService {
     artifacts: ResearchArtifactStore,
     heavy: Arc<tokio::sync::Semaphore>,
     research_memory: Arc<tokio::sync::Semaphore>,
-    runners: Arc<AtomicUsize>,
+    runners: tokio::sync::watch::Sender<usize>,
     signal_slots: Arc<tokio::sync::Semaphore>,
     orphan_sweep: StartupOrphanSweep,
 }
@@ -284,7 +283,7 @@ impl AnalyticsService {
             cpu: Default::default(),
             jobs,
             producer: None,
-            runners: Arc::new(AtomicUsize::new(0)),
+            runners: tokio::sync::watch::channel(0).0,
             signal_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             artifacts: ResearchArtifactStore::at(root),
             heavy: Arc::new(tokio::sync::Semaphore::new(2)),
