@@ -576,7 +576,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             );
             phases.mark("multi_reduce");
             close_market_for_instrument(&socket, &public, 7, instrument).await;
-            close_remaining_origins(
+            finish_remaining_origins(
                 &fixture,
                 instrument,
                 direction,
@@ -982,10 +982,11 @@ async fn reduce_across_origins(
     );
 }
 
-// Finish the same multi-origin witness through ordinary Close and the
-// existing per-reservation release path. The retired Open and live Add
-// remain independent obligations even when the instrument is flat.
-async fn close_remaining_origins(
+// Finish the same multi-origin witness through ordinary Close (Long) or
+// a full Reduce of the remaining exposure (Short). Both must use the
+// existing per-reservation release path, without freeing either original
+// reservation merely because the local reducing order finished.
+async fn finish_remaining_origins(
     fixture: &NativeFixture,
     instrument: &str,
     direction: LifecycleSide,
@@ -1018,10 +1019,22 @@ async fn close_remaining_origins(
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     feed.arm_lost_next_create_ack();
-    let close = TradeRequest::Close {
-        idempotency_key: "native_multi_origin_final_close".into(),
-        reference: increment.0.into(),
-        expires_in_ms: 10_000,
+    let full_reduce = direction == LifecycleSide::Short;
+    let close = if full_reduce {
+        serde_json::from_value::<TradeRequest>(json!({
+            "action":"execute","idempotency_key":"native_multi_origin_final_reduce",
+            "operation":"reduce","strategy_instance":"manual","instrument":instrument,
+            "side":direction.position(),"sizing":{"contracts":quantity},
+            "order":{"type":"ioc","max_slippage_bps":10},"protection":null,
+            "expires_in_ms":10000
+        }))
+        .unwrap()
+    } else {
+        TradeRequest::Close {
+            idempotency_key: "native_multi_origin_final_close".into(),
+            reference: increment.0.into(),
+            expires_in_ms: 10_000,
+        }
     };
     let sent = fixture
         .trade
@@ -1033,6 +1046,11 @@ async fn close_remaining_origins(
         "{sent}"
     );
     let id = sent["intent_id"].as_str().unwrap();
+    let original = lookup(fixture, id).await;
+    assert_eq!(
+        original.plan.operation,
+        if full_reduce { "reduce" } else { "close" }
+    );
     let at = recorded_fill_before_snapshot(instrument);
     let order = || {
         get(
@@ -1086,6 +1104,7 @@ async fn close_remaining_origins(
     );
     assert!(lots(fixture, instrument).await.is_empty());
     assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
+    assert_finance(fixture, Decimal::new(2, 3), 2).await;
     assert_consumed(fixture);
     phases.mark("final_close_settled");
 
@@ -1151,6 +1170,46 @@ async fn close_remaining_origins(
             .unwrap();
         assert_eq!(account.active_reservations, reservations);
         assert_consumed(fixture);
+        if phase == 3 && full_reduce {
+            // The flat path must preserve the same immutable terminal
+            // Reduce receipt as the partial path. Replay after BOTH opening
+            // grants have been released cannot re-read or mutate any stop.
+            order();
+            for _ in 0..2 {
+                snapshot_for_side(feed, instrument, "99.998", "0", direction);
+            }
+            history_for_side(feed, instrument, None, direction);
+            let replay = fixture
+                .trade
+                .trade(
+                    &fixture.config.alias,
+                    &TradeRequest::Status {
+                        reference: id.into(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                replay["data"]["protection_adjustment"]["state"], "historical_terminal",
+                "{replay}"
+            );
+            assert_eq!(
+                replay["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+                "{replay}"
+            );
+            assert_eq!(replay["data"]["financial_complete"], true, "{replay}");
+            assert_eq!(feed.outbound_posts.lock().unwrap().len(), 7);
+            assert_eq!(
+                fixture
+                    .owner
+                    .campaign_summary(fixture.campaign.clone())
+                    .await
+                    .unwrap(),
+                summary
+            );
+            assert_consumed(fixture);
+        }
         phases.mark(match phase {
             0 => "peer_pending",
             1 => "first_release",
