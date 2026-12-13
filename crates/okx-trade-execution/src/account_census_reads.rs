@@ -618,9 +618,15 @@ impl AccountStore {
         let mut verified_terminal_peers = BTreeSet::new();
         if let Some(releasing) = request.terminal_peer_release_intent {
             for intent in &intents {
+                let Some(contract) =
+                    crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+                else {
+                    continue;
+                };
                 if !intent.risk_increase
                     || intent.state != IntentState::Filled
-                    || !intent.instrument_id.ends_with("-USDT-SWAP")
+                    || intent.plan.inverse
+                    || intent.plan.settlement_currency != "USDT"
                     || releasing == intent.intent_id
                     || pending_central.binary_search(&intent.intent_id).is_err()
                 {
@@ -640,7 +646,7 @@ impl AccountStore {
                         installation,
                         account,
                         "fills",
-                        "SWAP",
+                        contract.fill_partition(),
                     )?,
                     bills: Self::scoped_source_cursor_sql(
                         db,
@@ -706,7 +712,15 @@ impl AccountStore {
         let (Some(fills), Some(bills)) = (&sources.fills, &sources.bills) else {
             return Ok(false);
         };
-        if fills.generation <= 0
+        let Some(contract) = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+        else {
+            return Ok(false);
+        };
+        if fills.source != "fills"
+            || fills.stream_partition != contract.fill_partition()
+            || bills.source != "bills"
+            || bills.stream_partition != "account"
+            || fills.generation <= 0
             || bills.generation <= 0
             || !fills.cursor.is_empty()
             || !bills.cursor.is_empty()

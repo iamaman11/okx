@@ -549,6 +549,16 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                     .unwrap(),
                 after
             );
+            close_market_for_instrument(&socket, &public, 7, instrument).await;
+            close_remaining_origins(
+                &fixture,
+                instrument,
+                direction,
+                (&entry, opened_at),
+                (&increment, added_at),
+                &add_stop_client,
+            )
+            .await;
         } else if !dated {
             close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_added_position(
@@ -939,6 +949,184 @@ async fn reduce_across_origins(
             .unwrap(),
         okx_trade_execution::EffectiveProtection::Live(Decimal::from_str(remainder).unwrap())
     );
+}
+
+// Finish the same multi-origin witness through ordinary Close and the
+// existing per-reservation release path. The retired Open and live Add
+// remain independent obligations even when the instrument is flat.
+async fn close_remaining_origins(
+    fixture: &NativeFixture,
+    instrument: &str,
+    direction: LifecycleSide,
+    entry: (&str, i64),
+    increment: (&str, i64),
+    added_stop: &str,
+) {
+    const FINAL_ORDER: &str = "native-multi-origin-final-close";
+    let dated = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
+        .unwrap()
+        .is_dated();
+    let (quantity, fee, equity) = if dated {
+        ("0.05", "-0.00025", "99.99825")
+    } else {
+        ("0.06", "-0.0003", "99.9983")
+    };
+    let feed = &fixture.feed;
+    feed.expect_current_public_clock();
+    snapshot_for_side(feed, instrument, equity, quantity, direction);
+    snapshot_for_side(feed, instrument, equity, quantity, direction);
+    feed.expect_post(RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({"instId":instrument,"tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),
+            "posSide":direction.position(),"ordType":"ioc","sz":quantity,
+            "px":direction.exit_price()}),
+        raw_response: envelope(json!([{"ordId":FINAL_ORDER,
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
+    });
+    feed.arm_lost_next_create_ack();
+    let close = TradeRequest::Close {
+        idempotency_key: "native_multi_origin_final_close".into(),
+        reference: increment.0.into(),
+        expires_in_ms: 10_000,
+    };
+    let sent = fixture
+        .trade
+        .trade(&fixture.config.alias, &close, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "{sent}"
+    );
+    let id = sent["intent_id"].as_str().unwrap();
+    let at = recorded_fill_before_snapshot(instrument);
+    let order = || {
+        get(
+            feed,
+            "fixture-executor-a",
+            "/api/v5/trade/order",
+            vec![("instId", instrument)],
+            json!([{"instId":instrument,"ordId":FINAL_ORDER,
+                "clOrdId":"__REQUEST_CL_ORD_ID__","side":direction.exit(),
+                "posSide":direction.position(),"tdMode":"cross","ordType":"ioc",
+                "px":direction.exit_price(),"sz":quantity,"accFillSz":quantity,
+                "avgPx":"1000","state":"filled","cTime":at.to_string(),
+                "uTime":at.to_string()}]),
+        );
+    };
+    if dated {
+        order();
+        let original = lookup(fixture, id).await;
+        let (observed, _) = fixture
+            .trade
+            .observe_intent_order(&fixture._account, original)
+            .await
+            .unwrap();
+        assert_eq!(observed.exchange_order_id.as_deref(), Some(FINAL_ORDER));
+        assert_eq!(observed.state, okx_trade_execution::IntentState::Filled);
+    }
+    snapshot_for_side(feed, instrument, "99.998", "0", direction);
+    history_amount_for_contract(
+        feed,
+        instrument,
+        Some((FINAL_ORDER, "multi-origin-final-fill", direction.exit(), at)),
+        quantity,
+        fee,
+        direction,
+    );
+    capture_at(fixture, "multi_origin_final_fill").await;
+    order();
+    for _ in 0..2 {
+        snapshot_for_side(feed, instrument, "99.998", "0", direction);
+    }
+    history_for_side(feed, instrument, None, direction);
+    let settled = fixture
+        .trade
+        .trade(&fixture.config.alias, &close, None)
+        .await
+        .unwrap();
+    assert_eq!(settled["data"]["intent"]["intent_id"], id, "{settled}");
+    assert_eq!(
+        settled["data"]["central_release"]["state"], "verified",
+        "{settled}"
+    );
+    assert!(lots(fixture, instrument).await.is_empty());
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
+    assert_consumed(fixture);
+
+    // Cleanup of Add consumes its exact final stop, not the retired Open's
+    // old stop. Its first settlement leaves the other opening unverified.
+    cleanup_stop_for_side(feed, ADD_STOP, added_stop, quantity, instrument, direction);
+    for (phase, (original, time, order_id, snapshots, reservations)) in [
+        (increment.0, increment.1, ADD_ORDER, 5, 2),
+        (entry.0, entry.1, OPEN_ORDER, 3, 1),
+        (increment.0, increment.1, ADD_ORDER, 3, 0),
+        (increment.0, increment.1, ADD_ORDER, 2, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        order_for_side(
+            feed,
+            instrument,
+            order_id,
+            direction.entry(),
+            time,
+            direction,
+        );
+        for _ in 0..snapshots {
+            snapshot_for_side(feed, instrument, "99.998", "0", direction);
+        }
+        history_for_side(feed, instrument, None, direction);
+        let status = fixture
+            .trade
+            .trade(
+                &fixture.config.alias,
+                &TradeRequest::Status {
+                    reference: original.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        if phase == 0 {
+            assert_eq!(
+                status["data"]["central_release"]["reason_code"],
+                "COHORT_OTHER_TERMINAL_RISK_RELEASE_PENDING",
+                "{status}"
+            );
+        } else {
+            assert_eq!(
+                status["data"]["central_release"]["state"], "verified",
+                "{status}"
+            );
+            assert_eq!(status["data"]["financial_complete"], true, "{status}");
+        }
+        assert_eq!(feed.outbound_posts.lock().unwrap().len(), 7);
+        let summary = fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap();
+        assert_eq!(summary.consumed_entry_usd, "2.001");
+        let account = fixture
+            .owner
+            .stopped_account_summary(fixture.campaign.clone(), fixture.config.account_key.wire())
+            .await
+            .unwrap();
+        assert_eq!(account.active_reservations, reservations);
+        assert_consumed(fixture);
+    }
+    let final_summary = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    assert_eq!(final_summary.reserved_entry_usd, "0");
+    assert_eq!(final_summary.reserved_loss_usd, "0");
+    assert_finance(fixture, Decimal::new(2, 3), 0).await;
 }
 
 // A partial FIFO reduction affects only the original Open. The Add stop

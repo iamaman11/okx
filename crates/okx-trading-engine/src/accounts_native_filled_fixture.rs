@@ -1079,6 +1079,17 @@ pub(super) fn cleanup_for_side(
     instrument: &str,
     direction: LifecycleSide,
 ) {
+    cleanup_stop_for_side(feed, STOP, stop_client, "0.1", instrument, direction);
+}
+
+pub(super) fn cleanup_stop_for_side(
+    feed: &RecordedAccountHttp,
+    algo_id: &str,
+    stop_client: &str,
+    quantity: &str,
+    instrument: &str,
+    direction: LifecycleSide,
+) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
@@ -1107,19 +1118,19 @@ pub(super) fn cleanup_for_side(
                 raw_response: envelope(data),
             };
             before.push(page(if kind == product && order_type == "conditional" {json!([{
-                "instType":product,"instId":instrument,"algoId":STOP,"algoClOrdId":stop_client,
+                "instType":product,"instId":instrument,"algoId":algo_id,"algoClOrdId":stop_client,
                 "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
-                "sz":"0.1","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
+                "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
             after.push(page(json!([])));
         }
     }
-    feed.expect_causal_algo_inventory(STOP, before, after);
+    feed.expect_causal_algo_inventory(algo_id, before, after);
     feed.expect_current_public_clock();
     feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/cancel-algos".into(),
-        expected_body: json!([{"instId":instrument,"algoId":STOP}]),
-        raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
+        expected_body: json!([{"instId":instrument,"algoId":algo_id}]),
+        raw_response: envelope(json!([{"algoId":algo_id,"sCode":"0"}])),
     });
 }
 
