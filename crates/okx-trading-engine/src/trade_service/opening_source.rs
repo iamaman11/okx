@@ -83,6 +83,7 @@ impl TradeService {
         if through <= from {
             return Err("ENTRY_OPENING_CAPTURE_PENDING".into());
         }
+        let mut cohort = Vec::new();
         for account in state.state.accounts.iter().filter(|a| {
             a.environment == okx_ipc_contracts::account_governance::AccountEnvironment::Real
         }) {
@@ -90,30 +91,30 @@ impl TradeService {
                 return Err("COMMAND_EXPIRED".into());
             }
             let resource = self.resources(&account.account_key).await?;
+            self.verify_runtime_finance_route(&resource)?;
             if !resource.source_identity_ready().await {
                 return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
             }
-            let campaign = campaign.clone();
-            resource
-                .execution
-                .store
-                .verify_campaign_entry_readiness(until, campaign, from, through)
-                .await
-                .map_err(|error| {
-                    if let okx_trade_execution::StoreError::CampaignReadiness(evidence) = &error {
-                        tracing::warn!(
-                            owner = "execution.unified_finance",
-                            stage = "campaign_readiness",
-                            reason = okx_trade_execution::CampaignReadinessEvidence::REASON_CODE,
-                            ?evidence,
-                            "campaign readiness refused"
-                        );
-                        #[cfg(test)]
-                        eprintln!("NATIVE_FINANCE_CAMPAIGN_READINESS {evidence:?}");
-                    }
-                    err(error)
-                })?;
+            cohort.push(account.account_key.clone());
         }
+        self.risk
+            .finance_owner()
+            .verify_campaign_cohort_readiness(until, cohort, campaign, from, through)
+            .await
+            .map_err(|error| {
+                if let okx_trade_execution::StoreError::CampaignReadiness(evidence) = &error {
+                    tracing::warn!(
+                        owner = "execution.unified_finance",
+                        stage = "campaign_readiness",
+                        reason = okx_trade_execution::CampaignReadinessEvidence::REASON_CODE,
+                        ?evidence,
+                        "campaign readiness refused"
+                    );
+                    #[cfg(test)]
+                    eprintln!("NATIVE_FINANCE_CAMPAIGN_READINESS {evidence:?}");
+                }
+                err(error)
+            })?;
         Ok(CampaignOpeningDecision::VerifyNativeReadiness)
     }
 

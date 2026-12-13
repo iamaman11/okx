@@ -138,6 +138,15 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         ("readback", "source_cursor") => Some("source_cursor"),
         ("readback", "capital_state") => Some("capital_state"),
         ("census_reads", "census_snapshot") => Some("census_snapshot"),
+        ("campaign_readiness", "verify_campaign_cohort_readiness") => {
+            Some("verify_campaign_cohort_readiness")
+        }
+        ("campaign_readiness", "refresh_campaign_entry_readiness") => {
+            Some("refresh_campaign_entry_readiness")
+        }
+        ("campaign_readiness", "seal_captured_campaign_baseline") => {
+            Some("seal_captured_campaign_baseline")
+        }
         ("source_stops", "resolve_source_stop") => Some("resolve_source_stop"),
         _ => None,
     }

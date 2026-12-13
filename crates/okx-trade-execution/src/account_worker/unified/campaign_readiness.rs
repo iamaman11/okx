@@ -13,28 +13,40 @@ fn commit_progress(result: &StoreResult<impl Sized>) -> bool {
         )
 }
 impl UnifiedFinanceHandle {
-    pub async fn verify_campaign_entry_readiness(
+    /// Check every requested cohort member on one original read-only
+    /// SQLite snapshot. No readiness receipt or trading grant is created.
+    pub async fn verify_campaign_cohort_readiness(
         &self,
         deadline: Instant,
-        account: String,
+        accounts: Vec<String>,
         campaign: String,
         from: i64,
         through: i64,
     ) -> StoreResult<()> {
+        if accounts.is_empty()
+            || accounts.len() > 32
+            || accounts
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != accounts.len()
+        {
+            return Err(StoreError::Invalid("ENTRY_OPENING_COHORT_INVALID"));
+        }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-            let result = AccountStore::verify_campaign_entry_readiness_sql(
-                &tx,
-                Some((&installation, &account)),
-                &campaign,
-                from,
-                through,
-            );
-            if result.is_ok() {
-                tx.commit()?;
+            for account in accounts {
+                AccountStore::verify_campaign_entry_readiness_sql(
+                    &tx,
+                    Some((&installation, &account)),
+                    &campaign,
+                    from,
+                    through,
+                )?;
             }
-            result
+            tx.commit()?;
+            Ok(())
         })
         .await
     }

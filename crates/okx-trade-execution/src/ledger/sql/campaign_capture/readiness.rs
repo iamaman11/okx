@@ -255,6 +255,12 @@ impl CampaignCapture<'_> {
             && prior_generations == generations
         {
             if revision == epoch {
+                // All source frontiers, provenance, origin and economic epoch
+                // have already been checked on this transaction. Identical
+                // coverage needs no write; only actual progress is persisted.
+                if covered == through_ms {
+                    return Ok(());
+                }
                 // Cursor-only advance: the immutable economic input is unchanged.
                 self.connection.execute(
                     self.sql("UPDATE campaign_entry_readiness SET covered_through_ms=?2

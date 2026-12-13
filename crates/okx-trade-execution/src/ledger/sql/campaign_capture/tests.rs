@@ -72,6 +72,20 @@ fn scoped_campaign_baselines_and_readiness_preserve_two_accounts_same_campaign()
         .unwrap();
     assert_eq!(count, 2);
     let tx = db.transaction().unwrap();
+    let before = tx.total_changes();
+    AccountStore::refresh_campaign_entry_readiness_sql(
+        &tx,
+        Some((INSTALLATION, "account-A")),
+        &campaign,
+        2,
+        90,
+    )
+    .unwrap();
+    assert_eq!(
+        tx.total_changes(),
+        before,
+        "identical verified coverage must not write"
+    );
     AccountStore::refresh_campaign_entry_readiness_sql(
         &tx,
         Some((INSTALLATION, "account-A")),
@@ -80,6 +94,11 @@ fn scoped_campaign_baselines_and_readiness_preserve_two_accounts_same_campaign()
         95,
     )
     .unwrap();
+    assert_eq!(
+        tx.total_changes(),
+        before + 1,
+        "new coverage advances exactly once"
+    );
     let covered: i64 = tx
         .query_row(
             "SELECT covered_through_ms FROM campaign_entry_readiness WHERE account_key='account-B'",

@@ -587,27 +587,6 @@ impl ExecutionStore {
             .await
     }
 
-    /// Observe the original campaign source boundary through the existing
-    /// account scope; never expose the owner's SQL connection to Execute.
-    pub async fn verify_campaign_entry_readiness(
-        &self,
-        deadline: Instant,
-        campaign: String,
-        from: i64,
-        through: i64,
-    ) -> StoreResult<()> {
-        let Self { owner, account } = self;
-        owner
-            .verify_campaign_entry_readiness(
-                deadline,
-                account.wire.clone(),
-                campaign,
-                from,
-                through,
-            )
-            .await
-    }
-
     /// Source refresh commits on the one finance writer before any opening.
     pub async fn refresh_campaign_entry_readiness(
         &self,
