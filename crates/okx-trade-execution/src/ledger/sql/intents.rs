@@ -1143,13 +1143,23 @@ impl AccountStore {
                         (r.reservation_key IS NULL AND a.result_ref IS NOT NULL))
                    AND ((i.begin_post_at IS NULL AND o.kind='REJECTED_UNSENT')
                      OR (i.begin_post_at>0 AND o.kind='REJECTED_POST_UNSENT'
-                       AND i.risk_increase=0 AND i.incident='POST_PREFLIGHT_FAILED'
-                       AND r.reservation_key='local:'||i.intent_id
+                       AND i.incident='POST_PREFLIGHT_FAILED'
                        AND r.policy_revision=i.policy_revision
-                       AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
-                           AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
-                       AND NOT EXISTS(SELECT 1 FROM operation_receipts a2 WHERE a2.installation_id=i.installation_id
-                           AND a2.account_key=i.account_key AND a2.operation_id='risk-reserve:'||i.intent_id)
+                       AND ((i.risk_increase=0 AND r.reservation_key='local:'||i.intent_id
+                           AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
+                               AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
+                           AND NOT EXISTS(SELECT 1 FROM operation_receipts a2 WHERE a2.installation_id=i.installation_id
+                               AND a2.account_key=i.account_key AND a2.operation_id='risk-reserve:'||i.intent_id))
+                         OR (i.risk_increase=1 AND EXISTS(
+                             SELECT 1 FROM risk_entries e JOIN account_policy p
+                               ON p.installation_id=e.installation_id AND p.account_key=e.account_key
+                               AND p.campaign_id=e.campaign_id AND p.singleton=1
+                             WHERE e.installation_id=i.installation_id AND e.account_key=i.account_key
+                               AND e.intent_id=i.intent_id AND e.reservation_key=r.reservation_key
+                               AND e.plan_sha256=i.plan_hash AND e.policy_revision=i.policy_revision
+                               AND e.state IN('POSTED','RELEASED') AND e.post_sequence>e.book_sequence
+                               AND e.post_authorized_at_ms>0 AND e.entry_settlement_revision=0
+                               AND e.entry_settled_usd='0' AND e.entry_settlement_digest='')) )
                        AND NOT EXISTS(SELECT 1 FROM orders o2 WHERE o2.installation_id=i.installation_id
                            AND o2.account_key=i.account_key AND o2.intent_id=i.intent_id)
                        AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
@@ -2295,31 +2305,10 @@ impl AccountStore {
                 }));
             }
         }
+        // A generic outcome string cannot replace the original one-shot
+        // capability or create the dedicated post-claim no-send proof.
         if evidence == "owner-confirmed-unsent:POST_PREFLIGHT_FAILED" {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("POST_PREFLIGHT_SCOPE_INVALID"))?;
-            // This proof is deliberately contract-only. Contradictory signed
-            // orders/fills or a missing original POST fence must fail closed.
-            if cash || state != IntentState::Rejected || exchange_order_id.is_some() {
-                return Err(StoreError::Invalid("POST_PREFLIGHT_NO_SEND_UNPROVEN"));
-            }
-            let proved: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
-                 USING(installation_id,account_key,intent_id)
-                 WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
-                   AND i.state='POSTING' AND i.begin_post_at>0 AND i.exchange_order_id IS NULL
-                   AND r.state='POSTED' AND r.plan_hash=i.plan_hash
-                   AND r.policy_revision=i.policy_revision
-                   AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
-                       AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
-                   AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
-                       AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
-                params![installation, account, id],
-                |row| row.get(0),
-            )?;
-            if !proved {
-                return Err(StoreError::Invalid("POST_PREFLIGHT_NO_SEND_UNPROVEN"));
-            }
+            return Err(StoreError::Invalid("POST_PREFLIGHT_REQUIRES_ORIGINAL_CLAIM"));
         }
         if cash_sale_rejected {
             let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;

@@ -315,9 +315,38 @@ impl RiskBookStore {
             if expected_sequence != meta.sequence {
                 return Err(RiskStoreError::StaleSequence);
             }
-            // A POSTED fence is not a venue no-send witness. The existing
-            // AccountStore source-binding for that state must be proven first.
-            if state != "HELD" {
+            // POSTED alone is never a no-send witness. Only the original
+            // scoped post-claim abandonment proof can authorize its release.
+            let abandoned_post = if state == "POSTED"
+                && let Some((installation, campaign)) = scope
+            {
+                let original = crate::account_store::AccountStore::unsent_release_receipt_sql(
+                    tx,
+                    Some(installation),
+                    &proof.account_key,
+                    &proof.intent_id,
+                )
+                .map_err(RiskStoreError::from)?
+                .map(UnsentSqlProof::from_account_receipt)
+                .transpose()?;
+                let bound: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM risk_entries e
+                     JOIN intents i USING(installation_id,account_key,intent_id)
+                     JOIN operation_receipts o ON o.installation_id=i.installation_id
+                       AND o.account_key=i.account_key AND o.operation_id='terminal:'||i.intent_id
+                     WHERE e.installation_id=?1 AND e.campaign_id=?2 AND e.reservation_key=?3
+                       AND e.state='POSTED' AND e.entry_settlement_revision=0
+                       AND e.entry_settled_usd='0' AND e.entry_settlement_digest=''
+                       AND i.begin_post_at>0 AND i.risk_increase=1
+                       AND o.kind='REJECTED_POST_UNSENT')",
+                    rusqlite::params![installation, campaign, &proof.reservation_key],
+                    |row| row.get(0),
+                )?;
+                bound && original.as_ref() == Some(proof)
+            } else {
+                false
+            };
+            if state != "HELD" && !abandoned_post {
                 return Err(RiskStoreError::AlreadyResolved);
             }
             let held_sql = if scope.is_some() {
@@ -379,7 +408,13 @@ impl RiskBookStore {
             let strategy_remaining = amount(strategy_total)?
                 .checked_sub(&reserved_usdt)?
                 .canonical()?;
-            let update_entry_sql = if scope.is_some() {
+            let update_entry_sql = if abandoned_post {
+                "UPDATE risk_entries SET state='RELEASED',
+                       reserved_usdt='0',reserved_loss_usd='0',reserved_entry_usd='0',
+                       release_proof_digest=?2,release_request_hash=?3,release_reason=?4
+                 WHERE reservation_key=?1 AND state='POSTED' AND entry_settlement_revision=0
+                   AND installation_id=?5 AND campaign_id=?6"
+            } else if scope.is_some() {
                 "UPDATE risk_entries SET state='RELEASED',
                        reserved_usdt='0',reserved_loss_usd='0',reserved_entry_usd='0',
                        release_proof_digest=?2,release_request_hash=?3,release_reason=?4
