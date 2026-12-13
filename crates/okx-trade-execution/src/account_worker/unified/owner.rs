@@ -218,10 +218,22 @@ impl UnifiedFinanceHandle {
         start_deadline: Option<Instant>,
         operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
     ) -> StoreResult<T> {
+        self.submit_named_before(
+            start_deadline,
+            std::any::type_name_of_val(&operation),
+            operation,
+        )
+        .await
+    }
+
+    async fn submit_named_before<T: Send + 'static>(
+        &self,
+        start_deadline: Option<Instant>,
+        operation_name: &'static str,
+        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
+    ) -> StoreResult<T> {
         use std::sync::atomic::Ordering;
-        // The closure type is a static code location; never log arguments,
-        // SQL, account identities or financial contents.
-        let operation_name = std::any::type_name_of_val(&operation);
+        // Static operation identity only; never log arguments or SQL contents.
         let enqueued = Instant::now();
         let timings = self.owner.timings.clone();
         if start_deadline.is_some_and(|deadline| enqueued >= deadline) {
@@ -304,7 +316,7 @@ impl UnifiedFinanceHandle {
         // A queued mutation is safe to reject BEFORE the SQL owner starts it.
         // After start, neither a dropped caller nor a late reply can cancel the
         // transaction or authorize a blind retry of a financial/venue command.
-        self.submit_before(Some(deadline), move |db| {
+        self.submit_named_before(Some(deadline), command.operation_name(), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             super::source_permission::require_command_permission(&tx, &installation, &command)?;
             let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;

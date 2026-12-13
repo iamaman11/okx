@@ -385,6 +385,14 @@ async fn execute(
                     && !output.success
                 {
                     reporting::record_failures(report, package, &output.stdout, &group.names);
+                    reporting::record_group_failure_evidence(
+                        report,
+                        package,
+                        group.label,
+                        &output.stdout,
+                        &output.stderr,
+                        &group.names,
+                    );
                 }
                 if snapshot(repo).await? != *baseline {
                     return Err("GIT_TREE_CHANGED");

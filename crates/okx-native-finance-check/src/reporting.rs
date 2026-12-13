@@ -81,6 +81,45 @@ pub(super) fn record_failures(
 // The async closure spelling is emitted by the current native compiler.
 // Unknown names and payloads are omitted, not published as arbitrary text.
 fn queue_operation(value: &str) -> Option<&'static str> {
+    // Exact variant names from the original financial command enum.
+    const WRITES: &[&str] = &[
+        "write.ReserveNative",
+        "write.ReserveCashSpot",
+        "write.InstallReportedOpening",
+        "write.AssignBoundCapital",
+        "write.AssignCapital",
+        "write.CommitStrategyNav",
+        "write.ProjectAccountNav",
+        "write.ProjectPendingFills",
+        "write.AttributePendingFunding",
+        "write.RecordFuturesEventPrice",
+        "write.ReconcileFuturesActive",
+        "write.ReconcileFuturesDelivery",
+        "write.IngestCapturedBills",
+        "write.IngestCapturedFills",
+        "write.IngestSourcePageUsd",
+        "write.IngestSourcePage",
+        "write.RecordSourceBills",
+        "write.RecordSourceFills",
+        "write.Prepare",
+        "write.PrepareCashSpot",
+        "write.PrepareCashSpotSale",
+        "write.ApplyPolicy",
+        "write.InstallEntryOpening",
+        "write.Reserve",
+        "write.BeginPost",
+        "write.SettleEntry",
+        "write.SettleBoundEntry",
+        "write.ReleaseBoundUnsent",
+        "write.ResolveTerminal",
+        "write.ReleaseUnsent",
+        "write.RecoverPosting",
+        "write.RecoverInstallation",
+        "write.RecordOutcome",
+    ];
+    if let Some(name) = WRITES.iter().copied().find(|name| *name == value) {
+        return Some(name);
+    }
     let path = value.strip_prefix("okx_trade_execution::account_worker::unified::")?;
     let (module, method) = path.split_once(
         "::<impl okx_trade_execution::account_worker::unified::UnifiedFinanceHandle>::",
@@ -98,6 +137,7 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         ("readback", "source_capture_state") => Some("source_capture_state"),
         ("readback", "source_cursor") => Some("source_cursor"),
         ("readback", "capital_state") => Some("capital_state"),
+        ("census_reads", "census_snapshot") => Some("census_snapshot"),
         ("source_stops", "resolve_source_stop") => Some("resolve_source_stop"),
         _ => None,
     }
@@ -167,6 +207,37 @@ fn queue_evidence(section: &str) -> Vec<Value> {
         events.push_back(event);
     }
     events.into_iter().collect()
+}
+
+/// A killed libtest group may never print the failed witness's captured
+/// section. Preserve the observed group-wide stderr events separately;
+/// never attribute them to a particular witness or grant partial PASS.
+pub(super) fn record_group_failure_evidence(
+    report: &mut Value,
+    package: &str,
+    group: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+    expected: &BTreeSet<String>,
+) {
+    let completed: BTreeSet<_> = std::str::from_utf8(stdout)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (name, status) = line.strip_prefix("test ")?.rsplit_once(" ... ")?;
+            (matches!(status, "ok" | "FAILED" | "ignored") && expected.contains(name))
+                .then_some(name.to_owned())
+        })
+        .collect();
+    let incomplete: Vec<_> = expected.difference(&completed).collect();
+    let events = queue_evidence(std::str::from_utf8(stderr).unwrap_or_default());
+    report["failed_group_evidence"] = json!({
+        "package":package,
+        "group":group,
+        "quality":"GROUP_OBSERVATION_NOT_WITNESS_ATTRIBUTION_OR_PASS",
+        "witnesses_without_terminal_line":incomplete,
+        "sql_queue_events":events,
+    });
 }
 
 // Closed repository-relative allowlist. Never emit arbitrary panic paths,
@@ -728,6 +799,41 @@ pub(super) fn contracts(report: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn killed_group_reports_unfinished_witnesses_without_inventing_attribution() {
+        let expected = BTreeSet::from([
+            "native::ok".to_owned(),
+            "native::failed".to_owned(),
+            "native::unfinished".to_owned(),
+        ]);
+        let stdout = b"test native::ok ... ok\ntest native::failed ... FAILED\ntest foreign::secret ... FAILED\n";
+        let stderr = b"OKX_FINANCE_QUEUE_V1 operation=write.ProjectAccountNav phase=COMPLETED queue_ms=1212 owner_ms=348 success=true\nOKX_FINANCE_QUEUE_V1 operation=write.SECRET_ACCOUNT phase=COMPLETED queue_ms=0 owner_ms=333 success=true\n";
+        let mut report = json!({"overall":"FAIL"});
+        record_group_failure_evidence(
+            &mut report,
+            "okx-trading-engine",
+            "clock_sensitive",
+            stdout,
+            stderr,
+            &expected,
+        );
+        let evidence = &report["failed_group_evidence"];
+        assert_eq!(
+            evidence["witnesses_without_terminal_line"],
+            json!(["native::unfinished"])
+        );
+        assert_eq!(evidence["sql_queue_events"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            evidence["sql_queue_events"][0]["operation"],
+            "write.ProjectAccountNav"
+        );
+        assert_eq!(evidence["sql_queue_events"][0]["queue_ms"], 1212);
+        assert!(report["observed_witnesses"].is_null());
+        assert!(report["failed_witnesses"].is_null());
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        assert!(!report.to_string().contains("foreign::secret"));
+    }
+
     #[test]
     fn queue_evidence_is_bounded_and_preserves_only_known_owner_fields() {
         let test = "native::queue_failure";
