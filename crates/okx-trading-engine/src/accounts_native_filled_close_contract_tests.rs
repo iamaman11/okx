@@ -807,16 +807,11 @@ async fn filled_close(
     let root = fixture.root.clone();
     let installation = fixture.owner.installation_id().to_owned();
     let campaign = fixture.campaign.clone();
-    let mut stopped = fixture.owner.termination_signal();
+    let stopped = fixture.owner.termination_signal();
+    let phase = fixture.owner.shutdown_phase();
     drop(original);
     drop(fixture);
-    // This is test-harness teardown after all Native Close and release proofs,
-    // not a trading or SQL deadline. Match NativeFixture::finish's existing
-    // bounded owner-shutdown window before the cold reopen verification.
-    tokio::time::timeout(Duration::from_secs(10), stopped.wait_for(|v| *v))
-        .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
-        .unwrap();
+    await_owner_termination(stopped, phase, Duration::from_secs(10), "before_reopen").await;
     let owner = UnifiedFinanceHandle::open_native(root.clone(), installation)
         .await
         .unwrap();
@@ -889,12 +884,10 @@ async fn filled_close(
                 .is_none()
         );
     }
-    let mut stopped = owner.termination_signal();
+    let stopped = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), stopped.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    await_owner_termination(stopped, phase, Duration::from_secs(3), "after_reopen").await;
     std::fs::remove_dir_all(root).unwrap();
     mark("cold_reopen");
     if let Some(phases) = phases {

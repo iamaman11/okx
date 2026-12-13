@@ -588,26 +588,25 @@ async fn fixture_for_product(
     )
     .await
     .unwrap();
-    let mut initial_closed = initial_owner.termination_signal();
-    let shutdown_phase = initial_owner.shutdown_phase();
-    let shutdown_started = Instant::now();
-    drop(initial_owner);
-    tokio::time::timeout(Duration::from_secs(3), initial_closed.wait_for(|v| *v))
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={} phase={:?}",
-                shutdown_started.elapsed().as_millis(),
-                *shutdown_phase.borrow()
-            )
-        })
-        .expect("NATIVE_INITIAL_OWNER_TERMINATION_CHANNEL_CLOSED");
-
+    // Initialization already verified the schema and committed the receipt.
+    // Do not close and reopen the same sole owner just to compose a fresh
+    // trading fixture. The explicit cold-reopen and startup witnesses still
+    // exercise physical close, lease release and open_native independently.
     let budget = RateBudget::new();
-    let (registry, owner) =
-        AccountRuntimeRegistry::open_native_catalog(&root, budget.clone(), &campaign)
-            .await
-            .unwrap();
+    let initial_closed = initial_owner.termination_signal();
+    let (registry, owner) = AccountRuntimeRegistry::compose_native_catalog(
+        &root,
+        budget.clone(),
+        &campaign,
+        account_catalog_store::load(&root).unwrap(),
+        initial_owner,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !*initial_closed.borrow(),
+        "fresh fixture must retain its original initialized owner"
+    );
     let registry = Arc::new(registry);
     let feed = Arc::new(RecordedAccountHttp::default());
     if cash {
@@ -967,17 +966,37 @@ impl NativeFixture {
         );
         self.registry.shutdown().await;
         let root = self.root.clone();
-        let mut closed = self.owner.termination_signal();
+        let closed = self.owner.termination_signal();
         let phase = self.owner.shutdown_phase();
         drop(self);
-        tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
-            .await
-            .expect("FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP")
-            .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
-        assert_eq!(
+        await_owner_termination(closed, phase, Duration::from_secs(10), "fixture").await;
+        root
+    }
+}
+
+/// Wait for the original owner's physical termination, not a task/handle drop.
+/// Preserve its last reported phase on either timeout or a closed channel.
+pub(super) async fn await_owner_termination(
+    mut closed: watch::Receiver<bool>,
+    phase: watch::Receiver<okx_trade_execution::account_worker::FinanceShutdownPhase>,
+    limit: Duration,
+    stage: &'static str,
+) {
+    let started = Instant::now();
+    match tokio::time::timeout(limit, closed.wait_for(|v| *v)).await {
+        Ok(Ok(_)) => assert_eq!(
             *phase.borrow(),
             okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
-        );
-        root
+        ),
+        Ok(Err(_)) => panic!(
+            "FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED stage={stage} elapsed_ms={} owner_phase={:?}",
+            started.elapsed().as_millis(),
+            *phase.borrow()
+        ),
+        Err(_) => panic!(
+            "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) stage={stage} elapsed_ms={} owner_phase={:?}",
+            started.elapsed().as_millis(),
+            *phase.borrow()
+        ),
     }
 }

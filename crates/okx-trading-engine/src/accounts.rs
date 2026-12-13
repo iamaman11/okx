@@ -9,7 +9,7 @@ use crate::{
 };
 use okx_api::{AccountApi, Credentials, OkxEnvironment, OkxRestClient, RateBudget};
 use okx_ipc_contracts::accounts::{
-    AccountKey, Environment, VerifiedAccountConfig, valid_reference,
+    AccountCatalog, AccountKey, Environment, VerifiedAccountConfig, valid_reference,
 };
 use okx_market_runtime::{LiveWsConnector, PrivateWsCoordinator, PrivateWsHandle, WsConnector};
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
@@ -271,6 +271,23 @@ impl AccountRuntimeRegistry {
             catalog.installation_id.clone(),
         )
         .await?;
+        Self::compose_native_catalog(root, rate_budget, campaign, catalog, owner).await
+    }
+
+    // Compose only an already initialized or reopened original SQL owner.
+    // Both paths retain the same catalog, campaign and later policy gates.
+    async fn compose_native_catalog(
+        root: &Path,
+        rate_budget: RateBudget,
+        campaign: &str,
+        catalog: AccountCatalog,
+        owner: UnifiedFinanceHandle,
+    ) -> AgentResult<(Self, UnifiedFinanceHandle)> {
+        if owner.installation_id() != catalog.installation_id {
+            return Err(AgentError::FinancialCaptureTask(
+                "FINANCE_CATALOG_INSTALLATION_MISMATCH".into(),
+            ));
+        }
         if !campaign.is_empty()
             && let Some(configured) = owner
                 .configured_campaign(Instant::now() + std::time::Duration::from_secs(2))
