@@ -1519,6 +1519,7 @@ async fn reduce_added_position(
                         request,
                         receipt,
                         source.request_hash.clone(),
+                        None,
                     )
                     .await,
                 Err(okx_trade_execution::StoreError::Invalid(
