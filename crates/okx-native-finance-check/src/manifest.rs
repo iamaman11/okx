@@ -267,6 +267,14 @@ const POST_REPLY: Witness = Witness {
     package: "okx-trade-execution",
     test: "account_worker::unified::owner_reserve_reply_tests::risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_claim_or_send",
 };
+const CONTRACT_POST_CLAIM_NO_SEND: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_contract_post_claim_clock_refusal_releases",
+};
+const CASH_POST_CLAIM_NO_SEND: Witness = Witness {
+    package: "okx-trading-engine",
+    test: "accounts::native_trade_contracts::risk_book_contract_native_cash_buy_post_claim_clock_refusal_releases",
+};
 const BOUND_REJECTION: Witness = Witness {
     package: "okx-trading-engine",
     test: "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
@@ -673,7 +681,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "RB05.committed_begin_post_reply_loss_and_single_claim",
-        witnesses: &[POST_REPLY, PERSISTED_EXPIRY, CLAIM_EXPIRY, GATEWAY_EXPIRY],
+        witnesses: &[
+            POST_REPLY,
+            PERSISTED_EXPIRY,
+            CLAIM_EXPIRY,
+            GATEWAY_EXPIRY,
+            CONTRACT_POST_CLAIM_NO_SEND,
+            CASH_POST_CLAIM_NO_SEND,
+        ],
         missing: None,
     },
     Contract {

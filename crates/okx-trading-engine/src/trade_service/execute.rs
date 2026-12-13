@@ -1316,7 +1316,7 @@ impl TradeService {
             Ok(timing) => timing,
             Err(reason) => {
                 submission::reject_preflight(
-                    &owner,
+                    owner,
                     self.accounts.installation_id(),
                     account,
                     &prepared,

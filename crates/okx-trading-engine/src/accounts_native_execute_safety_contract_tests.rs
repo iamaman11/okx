@@ -6,9 +6,8 @@ use super::filled_fixture::{
 };
 use super::*;
 
-fn expect_create(fixture: &NativeFixture, envelope_code: &str, ack: Value) {
+fn record_entry_sources(fixture: &NativeFixture) {
     let now = jiff::Timestamp::now().as_millisecond().to_string();
-    fixture.feed.expect_current_public_clock();
     // The plan, pre-reserve quote and post-HELD quote each own their reads.
     record_fee(&fixture.feed, &now);
     record_leverage(&fixture.feed);
@@ -16,6 +15,11 @@ fn expect_create(fixture: &NativeFixture, envelope_code: &str, ack: Value) {
     record_fee(&fixture.feed, &now);
     record_fee(&fixture.feed, &now);
     record_leverage(&fixture.feed);
+}
+
+fn expect_create(fixture: &NativeFixture, envelope_code: &str, ack: Value) {
+    fixture.feed.expect_current_public_clock();
+    record_entry_sources(fixture);
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
@@ -51,6 +55,58 @@ async fn original_intent(fixture: &NativeFixture) -> okx_trade_execution::Stored
         .await
         .unwrap()
         .expect("public Execute must persist its original intent")
+}
+
+#[tokio::test]
+async fn risk_book_contract_native_contract_post_claim_clock_refusal_releases() {
+    let mut fixture = fixture().await;
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let (stop, task, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    fixture
+        .feed
+        .expect_public_clock(envelope(json!([{"ts":"1607428137715"}])));
+    record_entry_sources(&fixture);
+    let result = fixture
+        .trade
+        .trade(&fixture.config.alias, &request(), Some(&fixture.authority))
+        .await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    assert!(
+        result.unwrap_err().contains("unsafe mutation clock evidence"),
+        "the recorded clock, not a financial admission refusal, must stop POST"
+    );
+    let saved = original_intent(&fixture).await;
+    assert_eq!(saved.state, okx_trade_execution::IntentState::Rejected);
+    assert!(saved.exchange_order_id.is_none());
+    let capture = fixture._account.recorded_capture_gate.write().await;
+    let snapshot = fixture
+        .owner
+        .inspect_intent_operation(
+            Instant::now() + Duration::from_secs(3),
+            fixture.config.account_key.wire(),
+            saved.intent_id.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(snapshot.begin_post_at_ms.is_some());
+    assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+    super::assert_post_claim_no_send(&fixture, &saved.intent_id, &saved.plan_hash).await;
+    drop(capture);
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    fixture.finish().await;
 }
 
 #[tokio::test]
