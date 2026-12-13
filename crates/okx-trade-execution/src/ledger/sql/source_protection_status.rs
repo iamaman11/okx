@@ -31,12 +31,12 @@ impl AccountStore {
         Ok(ack.request_hash == receipt.receipt_hash)
     }
 
-    pub fn effective_protected_quantity(
+    pub fn effective_protection(
         &self,
         id: &str,
         filled: Decimal,
-    ) -> StoreResult<Option<Decimal>> {
-        Self::effective_protected_quantity_sql(&self.connection, None, id, filled)
+    ) -> StoreResult<EffectiveProtection> {
+        Self::effective_protection_sql(&self.connection, None, id, filled)
     }
     pub(crate) fn verify_protection_sql(
         db: &Connection,
@@ -54,6 +54,19 @@ impl AccountStore {
                 return Err(StoreError::Invalid("SPOT_STOP_ORIGINAL_BUY_REQUIRED"));
             }
             TradeIntentReadback::Contract(intent) => {
+                // A late live receipt cannot resurrect an independently
+                // retired origin or overwrite its historical stop identity.
+                if Self::operation_sql(
+                    db,
+                    scope,
+                    &format!("protection-shrink:{}:0:verified", p.intent_id),
+                )?
+                .is_some()
+                {
+                    return Err(StoreError::Invalid(
+                        "PROTECTION_RETIREMENT_ALREADY_VERIFIED",
+                    ));
+                }
                 let required_side = if intent.plan.side == "buy" {
                     "sell"
                 } else {
@@ -172,12 +185,12 @@ impl AccountStore {
         }
         Ok(true)
     }
-    pub(crate) fn effective_protected_quantity_sql(
+    pub(crate) fn effective_protection_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,
         id: &str,
         filled: Decimal,
-    ) -> StoreResult<Option<Decimal>> {
+    ) -> StoreResult<EffectiveProtection> {
         let intent = Self::find_intent_sql(db, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
         let lots = Self::active_lots_sql(db, scope, &intent.instrument_id)?;
@@ -218,15 +231,63 @@ impl AccountStore {
                         release.as_ref(),
                     )?
                 {
-                    return Ok(None);
+                    return Ok(EffectiveProtection::Released);
                 }
             }
+        }
+        let retirement_key = format!("protection-shrink:{id}:0");
+        if let Some(verified) =
+            Self::operation_sql(db, scope, &format!("{retirement_key}:verified"))?
+        {
+            let invalid = || StoreError::Invalid("PROTECTION_RETIREMENT_RECEIPT_MISMATCH");
+            let begin = Self::operation_sql(db, scope, &retirement_key)?.ok_or_else(invalid)?;
+            let stop = Self::protection_sql(db, scope, id)?.ok_or_else(invalid)?;
+            let evidence: ProtectionRetirementEvidence =
+                serde_json::from_str(&verified.result_ref).map_err(|_| invalid())?;
+            if own != Decimal::ZERO
+                || !intent.risk_increase
+                || !matches!(intent.state, IntentState::Filled | IntentState::Cancelled)
+                || filled <= Decimal::ZERO
+                || stop.quantity <= Decimal::ZERO
+                || stop.quantity > filled
+                || verified.kind != "protection_shrink_verified"
+                || begin.kind != "protection_shrink"
+                || !matches!(begin.result_ref.as_str(), "POSTING" | "ACK_SOURCE_PENDING")
+                || begin.request_hash.len() != 64
+                || begin.request_hash != verified.request_hash
+                || evidence.original_intent_id != id
+                || evidence.algo_id != stop.algo_id
+                || begin.committed_at <= 0
+                || evidence.venue_updated_at_ms <= 0
+                || evidence.detail_observed_at_ms < begin.committed_at
+                || evidence.inventory_observed_at_ms < evidence.detail_observed_at_ms
+                || evidence.position_observed_at_ms < evidence.inventory_observed_at_ms
+                || verified.committed_at < evidence.position_observed_at_ms
+                || evidence.source_digest.len() != 64
+                || !evidence
+                    .source_digest
+                    .bytes()
+                    .all(|v| v.is_ascii_hexdigit())
+                || scope.is_none()
+            {
+                return Err(invalid());
+            }
+            let contract = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+                .ok_or_else(invalid)?;
+            let covered =
+                Self::entry_settlement_cursor_sql(db, scope, "fills", contract.fill_partition())?
+                    .ok_or_else(invalid)?;
+            let gross = Self::intent_fill_cost_evidence_sql(db, scope, id, covered.watermark)?;
+            if gross.filled_quantity != filled {
+                return Err(invalid());
+            }
+            return Ok(EffectiveProtection::Retired(evidence));
         }
         if own <= Decimal::ZERO || own > filled {
             return Err(StoreError::Invalid("PROTECTION_ORIGINAL_SQL_LOT_MISMATCH"));
         }
         if own == filled {
-            return Ok(Some(own));
+            return Ok(EffectiveProtection::Live(own));
         }
         let receipt = Self::protection_sql(db, scope, id)?.ok_or(StoreError::Invalid(
             "PROTECTION_REDUCED_LOT_RECEIPT_MISSING",
@@ -243,6 +304,6 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("PROTECTION_REDUCE_SOURCE_MISMATCH"));
         }
-        Ok(Some(own))
+        Ok(EffectiveProtection::Live(own))
     }
 }

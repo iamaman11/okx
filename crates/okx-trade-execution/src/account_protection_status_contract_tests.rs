@@ -209,17 +209,17 @@ fn risk_book_contract_protection_quantity_and_incident_use_one_account_snapshot(
     let b = Some(("installation", B));
     let tx = db.transaction().unwrap();
     assert_eq!(
-        AccountStore::effective_protected_quantity_sql(&tx, a, "intent", Decimal::ONE).unwrap(),
-        Some(Decimal::ONE)
+        AccountStore::effective_protection_sql(&tx, a, "intent", Decimal::ONE).unwrap(),
+        EffectiveProtection::Live(Decimal::ONE)
     );
     assert!(matches!(
-        AccountStore::effective_protected_quantity_sql(&tx, b, "intent", Decimal::ONE),
+        AccountStore::effective_protection_sql(&tx, b, "intent", Decimal::ONE),
         Err(StoreError::Invalid(
             "PROTECTION_REDUCED_LOT_RECEIPT_MISSING"
         ))
     ));
     assert!(matches!(
-        AccountStore::effective_protected_quantity_sql(&tx, a, "intent", Decimal::new(5, 1)),
+        AccountStore::effective_protection_sql(&tx, a, "intent", Decimal::new(5, 1)),
         Err(StoreError::Invalid("PROTECTION_ORIGINAL_SQL_LOT_MISMATCH"))
     ));
     AccountStore::protection_incident_sql(

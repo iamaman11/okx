@@ -304,6 +304,8 @@ pub(in crate::trade_service) struct ReconciledStatus {
     entry_fill_evidence: EntryFillEvidence,
     incremental_entry_settlement: IncrementalEntrySettlement,
     protection: Option<okx_trade_execution::ProtectionReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection_retirement: Option<okx_trade_execution::ProtectionRetirementEvidence>,
     central_release: CentralRelease,
     protection_adjustment: ProtectionAdjustment,
     protection_remediation: ProtectionRemediation,
@@ -1376,6 +1378,7 @@ impl TradeService {
         let mut protection_failed = false;
         let mut protection_failure_observed_at = None;
         let mut protection_source_pending = false;
+        let mut protection_retirement = None;
         let mut aggregate_protection_blocker: Option<String> = None;
         let mut venue_flat_verified = false;
         let mut signed_position_qty = None;
@@ -1612,13 +1615,15 @@ impl TradeService {
                 // the still-owned SQL lot quantity with a verified durable
                 // single-send amendment receipt. An unsigned/synthetic
                 // smaller live stop is always rejected.
-                let effective_protected = r
+                let effective = r
                     .execution
                     .store
-                    .effective_protected_quantity(deadline(), i.intent_id.clone(), filled)
+                    .effective_protection(deadline(), i.intent_id.clone(), filled)
                     .await
                     .map_err(err)?;
-                if let Some(effective_protected) = effective_protected {
+                if let okx_trade_execution::EffectiveProtection::Live(effective_protected) =
+                    effective
+                {
                     let algo_client = i
                         .client_order_id
                         .get(..31)
@@ -1756,6 +1761,10 @@ impl TradeService {
                                 .map_err(err)?;
                         }
                     }
+                } else if let okx_trade_execution::EffectiveProtection::Retired(evidence) =
+                    effective
+                {
+                    protection_retirement = Some(evidence);
                 }
             }
         }
@@ -1945,6 +1954,21 @@ impl TradeService {
                 diagnostic_reference: None,
                 diagnostic: None,
             }
+        } else if financial
+            && protection_retirement.is_some()
+            && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO)
+        {
+            // The original owner has proved retirement, not financial
+            // release. The existing terminal RiskBook gate requires the
+            // instrument flat; don't launch a knowingly impossible RELEASE.
+            CentralRelease::Pending {
+                reason_code: "TERMINAL_INSTRUMENT_EXPOSURE_REMAINS".into(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference: None,
+                diagnostic: None,
+            }
         } else if i.state.terminal() && financial {
             CentralRelease::from_terminal(
                 &i.intent_id,
@@ -1966,13 +1990,17 @@ impl TradeService {
             .iter()
             .filter(|l| l.intent_id.as_deref() == Some(&i.intent_id))
             .fold(Decimal::ZERO, |s, l| s + l.remaining_qty);
-        let id = i.intent_id.clone();
-        let protection = r
-            .execution
-            .store
-            .protection(deadline(), id)
-            .await
-            .map_err(err)?;
+        let protection = if protection_retirement.is_some() {
+            // Historical positive stop is retained in SQL; it is not a
+            // current protection receipt for this exhausted opening.
+            None
+        } else {
+            r.execution
+                .store
+                .protection(deadline(), i.intent_id.clone())
+                .await
+                .map_err(err)?
+        };
         // Expose the immutable, cursor-covered source ledger for this intent,
         // not an estimate from venue order status or a permission to settle
         // central USD entry spend. Missing coverage remains explicitly blocked.
@@ -2175,6 +2203,8 @@ impl TradeService {
                 "pending_source_coherence"
             } else if aggregate_protection_blocker.is_some() {
                 "own_verified_cohort_blocked"
+            } else if protection_retirement.is_some() {
+                "original_stop_retired"
             } else {
                 "evaluated"
             },
@@ -2195,6 +2225,7 @@ impl TradeService {
                 entry_fill_evidence,
                 incremental_entry_settlement: incremental_entry,
                 protection,
+                protection_retirement,
                 central_release,
                 protection_adjustment,
                 protection_remediation,

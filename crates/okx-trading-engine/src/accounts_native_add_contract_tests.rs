@@ -526,6 +526,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 &increment,
                 &original_stop_client,
                 &add_stop_client,
+                opened_at,
             )
             .await;
             assert_eq!(
@@ -789,6 +790,7 @@ async fn retire_reduced_origin(
     increment: &str,
     original_stop: &str,
     added_stop: &str,
+    original_at: i64,
 ) {
     const REDUCE: &str = "native-add-retire-004";
     let feed = &fixture.feed;
@@ -952,8 +954,38 @@ async fn retire_reduced_origin(
                 serde_json::from_str(&receipt.result_ref).unwrap();
             assert_eq!(proof.original_intent_id, entry);
             assert_eq!(proof.algo_id, STOP);
+            let effective = fixture
+                ._account
+                .execution
+                .store
+                .effective_protection(
+                    Instant::now() + Duration::from_secs(3),
+                    entry.into(),
+                    Decimal::new(1, 1),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                effective,
+                okx_trade_execution::EffectiveProtection::Retired(proof)
+            );
         } else {
             assert!(receipt.is_none());
+            assert!(matches!(
+                fixture
+                    ._account
+                    .execution
+                    .store
+                    .effective_protection(
+                        Instant::now() + Duration::from_secs(3),
+                        entry.into(),
+                        Decimal::new(1, 1)
+                    )
+                    .await,
+                Err(okx_trade_execution::StoreError::Invalid(
+                    "PROTECTION_ORIGINAL_SQL_LOT_MISMATCH"
+                ))
+            ));
         }
         assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
         assert_consumed(fixture);
@@ -968,6 +1000,72 @@ async fn retire_reduced_origin(
         .unwrap();
     assert_eq!(stop.algo_id, ADD_STOP);
     assert_eq!(stop.quantity, Decimal::new(1, 1));
+    let historical = fixture
+        ._account
+        .execution
+        .store
+        .protection(Instant::now() + Duration::from_secs(3), entry.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(historical.quantity, Decimal::new(6, 2));
+    assert!(matches!(
+        fixture
+            ._account
+            .execution
+            .store
+            .verify_protection(Instant::now() + Duration::from_secs(3), historical,)
+            .await,
+        Err(okx_trade_execution::StoreError::Invalid(
+            "PROTECTION_RETIREMENT_ALREADY_VERIFIED"
+        ))
+    ));
+    // Original Status consumes the retirement proof without pretending the
+    // Add's exposure belongs to the exhausted Open or releasing its reserve.
+    order_for_side(
+        feed,
+        INSTRUMENT,
+        OPEN_ORDER,
+        direction.entry(),
+        original_at,
+        direction,
+    );
+    snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+    snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
+    history_for_side(feed, INSTRUMENT, None, direction);
+    let status = fixture
+        .trade
+        .trade(
+            &fixture.config.alias,
+            &TradeRequest::Status {
+                reference: entry.into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status["data"]["remaining_exposure"], "0", "{status}");
+    assert!(status["data"]["protection"].is_null(), "{status}");
+    assert_eq!(
+        status["data"]["protection_retirement"]["original_intent_id"], entry,
+        "{status}"
+    );
+    assert_eq!(
+        status["data"]["protection_retirement"]["algo_id"], STOP,
+        "{status}"
+    );
+    assert_eq!(status["data"]["protection_incident"], false, "{status}");
+    assert_eq!(
+        status["data"]["central_release"]["reason_code"], "TERMINAL_INSTRUMENT_EXPOSURE_REMAINS",
+        "{status}"
+    );
+    assert_eq!(
+        status["data"]["central_release"]["state"], "pending",
+        "{status}"
+    );
+    assert_eq!(status["data"]["financial_complete"], false, "{status}");
+    assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
+    assert_consumed(fixture);
 }
 
 // Two real public REST envelopes for one stale-reference refresh. This source

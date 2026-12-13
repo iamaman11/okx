@@ -541,6 +541,15 @@ pub struct ProtectionRetirementEvidence {
     pub source_digest: String,
 }
 
+/// The protection of this original intent, not the net account exposure
+/// or a permission to release its reservation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveProtection {
+    Live(Decimal),
+    Retired(ProtectionRetirementEvidence),
+    Released,
+}
+
 /// One affected original order and the untouched sibling stops, all read
 /// from the original financial owner in the same SQL snapshot.
 #[derive(Debug)]

@@ -328,15 +328,15 @@ impl ExecutionStore {
             .operation_receipt(deadline, account.wire.clone(), id.0, hash, kind, result)
             .await
     }
-    pub async fn effective_protected_quantity(
+    pub async fn effective_protection(
         &self,
         deadline: Instant,
         intent: String,
         filled: rust_decimal::Decimal,
-    ) -> StoreResult<Option<rust_decimal::Decimal>> {
+    ) -> StoreResult<okx_trade_execution::EffectiveProtection> {
         let Self { owner, account } = self;
         owner
-            .effective_protected_quantity(deadline, account.wire.clone(), intent, filled)
+            .effective_protection(deadline, account.wire.clone(), intent, filled)
             .await
     }
     pub async fn verify_protection(
