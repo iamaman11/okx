@@ -1741,7 +1741,7 @@ async fn risk_book_contract_native_maintenance_reads_are_scoped_and_survive_reop
         .resolved()
         .await
         .unwrap();
-    assert!(!reloaded.campaign.is_empty());
+    assert!(!reloaded.campaign_id().unwrap().is_empty());
     drop(reloaded);
     let instances = owner
         .strategy_instances(deadline(), account_key.clone())
