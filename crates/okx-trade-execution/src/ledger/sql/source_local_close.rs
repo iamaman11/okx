@@ -60,7 +60,7 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
-        let (proof, instrument, request_hash) = match product {
+        let (proof, request_hash) = match product {
             TradeIntentReadback::CashSpotSale(intent) => (
                 Self::cash_sale_terminal_proof_sql(
                     tx,
@@ -71,7 +71,6 @@ impl AccountStore {
                     venue_at,
                 )?
                 .0,
-                intent.instrument_id,
                 intent.request_hash,
             ),
             TradeIntentReadback::Contract(intent) => {
@@ -79,29 +78,41 @@ impl AccountStore {
                     tx, scope, id, order_id, filled, venue_at,
                 )?
                 .4;
-                // The ordinary flat-close path cannot bypass the owner
-                // proof of resized/retired stops for a positive position.
-                if intent.plan.operation == "reduce"
-                    && Self::active_lots_sql(tx, scope, &intent.instrument_id)?
-                        .iter()
-                        .any(|lot| lot.remaining_qty > Decimal::ZERO)
-                {
-                    return Err(StoreError::Invalid("LOCAL_REDUCE_PROTECTION_REQUIRED"));
-                }
-                (proof, intent.instrument_id, intent.request_hash)
+                Self::require_local_contract_flat_sql(tx, scope, &intent)?;
+                (proof, intent.request_hash)
             }
             TradeIntentReadback::CashSpot(_) => {
                 return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
             }
         };
-        // A dated reduction may have a valid execution proof while its
-        // position still awaits a lifecycle reconciliation. Do not release
-        // the local marker until the original owner has projected all fills.
-        if crate::finance::LinearUsdtContract::parse(&instrument)
-            .is_some_and(crate::finance::LinearUsdtContract::is_dated)
+        Self::acknowledge_local_terminal_proof_sql(tx, scope, id, &request_hash, &proof, now)
+    }
+
+    /// Flat completion must be proved again inside the original SQL write
+    /// transaction for both contract products. A venue snapshot observed by
+    /// Engine before this transaction cannot exclude a newly projected lot.
+    fn require_local_contract_flat_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        intent: &StoredIntent,
+    ) -> StoreResult<()> {
+        let dated = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+            .is_some_and(crate::finance::LinearUsdtContract::is_dated);
+        let reason = if dated {
+            "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED"
+        } else {
+            "LOCAL_CLOSE_POSITION_UNRECONCILED"
+        };
+        let lots = Self::active_lots_sql(tx, scope, &intent.instrument_id)?;
+        if intent.plan.operation == "reduce"
+            && lots.iter().any(|lot| lot.remaining_qty > Decimal::ZERO)
         {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+            return Err(StoreError::Invalid("LOCAL_REDUCE_PROTECTION_REQUIRED"));
+        }
+        if lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO) {
+            return Err(StoreError::Invalid(reason));
+        }
+        if let Some((installation, account)) = scope {
             let unresolved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
                  USING(installation_id,account_key,fill_id)
@@ -109,16 +120,16 @@ impl AccountStore {
                  OR EXISTS(SELECT 1 FROM position_lots
                  WHERE installation_id=?1 AND account_key=?2 AND instrument_id=?3
                  AND remaining_qty<>'0')",
-                params![installation, account, instrument],
+                params![installation, account, intent.instrument_id],
                 |r| r.get(0),
             )?;
             if unresolved {
-                return Err(StoreError::Invalid(
-                    "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED",
-                ));
+                return Err(StoreError::Invalid(reason));
             }
+        } else if dated {
+            return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
         }
-        Self::acknowledge_local_terminal_proof_sql(tx, scope, id, &request_hash, &proof, now)
+        Ok(())
     }
 
     pub(super) fn acknowledge_local_terminal_proof_sql(

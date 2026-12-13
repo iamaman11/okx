@@ -270,7 +270,7 @@ fn risk_book_contract_protection_quantity_and_incident_use_one_account_snapshot(
 #[test]
 fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_borrow_sibling_bill()
 {
-    fn reduction(account: &str, with_bill: bool) -> AccountStore {
+    fn reduction(account: &str, with_bill: bool, operation: &str) -> AccountStore {
         let mut s = store_with_account(account);
         let definition = s.ensure_manual_instance(1).unwrap();
         let decision = Decision {
@@ -286,7 +286,7 @@ fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_bo
                 strategy_definition_id: definition.definition_id,
                 strategy_definition_version: definition.version,
                 strategy_parameters_digest: definition.parameters_digest,
-                operation: "reduce".into(),
+                operation: operation.into(),
                 side: "sell".into(),
                 quantity: Decimal::ONE,
                 limit_price: Decimal::from(100),
@@ -422,18 +422,22 @@ fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_bo
         .unwrap();
         s
     }
-    let a = reduction(A, true);
-    let b = reduction(B, false);
+    const C: &str = "protection-C";
+    let a = reduction(A, true, "reduce");
+    let b = reduction(B, false, "reduce");
+    let c = reduction(C, true, "close");
     let expected = a
         .prove_local_partial_reduce("intent", "venue-order", Decimal::ONE, 7)
         .unwrap();
     assert_eq!(expected.0, Decimal::new(-1, 2));
     assert_eq!(expected.1, 1);
-    let (ap, bp) = (a.path.clone(), b.path.clone());
+    let (ap, bp, cp) = (a.path.clone(), b.path.clone(), c.path.clone());
     drop(a);
     drop(b);
+    drop(c);
     let sa = Connection::open_with_flags(ap, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let sb = Connection::open_with_flags(bp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let sc = Connection::open_with_flags(cp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut db = Connection::open(path()).unwrap();
     db.pragma_update(None, "journal_mode", "WAL").unwrap();
     db.pragma_update(None, "synchronous", "FULL").unwrap();
@@ -441,7 +445,7 @@ fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_bo
     super::super::sql::unified_financial::importer::import_stopped_accounts_into_empty_finance(
         &mut db,
         "installation",
-        &[&sa, &sb],
+        &[&sa, &sb, &sc],
     )
     .unwrap();
     let tx = db.transaction().unwrap();
@@ -497,6 +501,42 @@ fn risk_book_contract_partial_reduce_scoped_sources_match_original_and_cannot_bo
         tx.total_changes(),
         before,
         "proof reads cannot mutate positions, receipts or budget"
+    );
+    // Simulate a lot projected after Engine's flat observation. The owner
+    // must not acknowledge either operation while its own account is nonflat.
+    lot(&tx, A, "0.5");
+    lot(&tx, C, "0.5");
+    let before = tx.total_changes();
+    for (account, reason) in [
+        (A, "LOCAL_REDUCE_PROTECTION_REQUIRED"),
+        (C, "LOCAL_CLOSE_POSITION_UNRECONCILED"),
+    ] {
+        assert!(matches!(
+            AccountStore::acknowledge_local_terminal_close_sql(
+                &tx,
+                Some(("installation", account)),
+                "intent",
+                "venue-order",
+                Decimal::ONE,
+                7,
+                11,
+            ),
+            Err(StoreError::Invalid(actual)) if actual == reason
+        ));
+        assert!(
+            AccountStore::operation_sql(
+                &tx,
+                Some(("installation", account)),
+                "local-terminal-release:intent",
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    assert_eq!(
+        tx.total_changes(),
+        before,
+        "denied acknowledgements must not mutate receipts or budget"
     );
     tx.rollback().unwrap();
 }
