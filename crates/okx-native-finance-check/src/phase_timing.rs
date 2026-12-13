@@ -1,7 +1,7 @@
 //! Clock-sensitive fixture phase observations. These are diagnostics, never
 //! substitutes for successful financial witnesses or measured resource stages.
 //! Each fixture writes one fixed-name sidecar, avoiding changes to libtest's
-//! strictly verified stdout protocol or to its single-threaded execution.
+//! strictly verified stdout protocol or to its bounded execution schedule.
 use super::Result;
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -30,13 +30,29 @@ const FEE_PHASES: [&str; 9] = [
     "shutdown",
 ];
 
+const MULTI_PHASES: [&str; 13] = [
+    "fixture_setup",
+    "market_open",
+    "open_settled",
+    "source_cutoffs",
+    "readiness",
+    "add_settled",
+    "multi_reduce",
+    "final_close_settled",
+    "peer_pending",
+    "first_release",
+    "second_release",
+    "repeat_status",
+    "shutdown",
+];
+
 struct Fixture {
     slug: &'static str,
     witness: &'static str,
     phases: &'static [&'static str],
 }
 
-const FIXTURES: [Fixture; 4] = [
+const FIXTURES: [Fixture; 8] = [
     Fixture {
         slug: "filled_close_reopen",
         witness: "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_filled_close_settlement_release_and_cold_reopen",
@@ -56,6 +72,26 @@ const FIXTURES: [Fixture; 4] = [
         slug: "late_fee_rebate",
         witness: "accounts::native_trade_contracts::native_fee_correction::risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutable_revisions",
         phases: &FEE_PHASES,
+    },
+    Fixture {
+        slug: "multi_swap_long",
+        witness: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders",
+        phases: &MULTI_PHASES,
+    },
+    Fixture {
+        slug: "multi_swap_short",
+        witness: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_reduce_across_two_original_orders",
+        phases: &MULTI_PHASES,
+    },
+    Fixture {
+        slug: "multi_dated_long",
+        witness: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_reduce_across_two_original_orders",
+        phases: &MULTI_PHASES,
+    },
+    Fixture {
+        slug: "multi_dated_short",
+        witness: "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_reduce_across_two_original_orders",
+        phases: &MULTI_PHASES,
     },
 ];
 
@@ -102,7 +138,7 @@ fn validate(receipt: &Value, run_id: &str, fixture: &Fixture) -> Result<()> {
     Ok(())
 }
 
-/// Read and remove only the four expected same-run files. The owning workload
+/// Read and remove only the expected same-run files. The owning workload
 /// directory must be empty after its separate owner-workload receipt is read.
 pub(super) fn collect(dir: &Path, run_id: &str) -> Result<Vec<Value>> {
     let mut receipts = Vec::with_capacity(FIXTURES.len());
@@ -154,9 +190,9 @@ mod tests {
     }
 
     #[test]
-    fn all_four_receipts_bind_exact_clock_witnesses_and_ordered_phases() {
+    fn all_receipts_bind_exact_clock_witnesses_and_ordered_phases() {
         let fixture_witnesses = FIXTURES.iter().map(|f| f.witness).collect::<BTreeSet<_>>();
-        assert_eq!(fixture_witnesses.len(), 4);
+        assert_eq!(fixture_witnesses.len(), FIXTURES.len());
         assert!(
             fixture_witnesses.is_subset(
                 &CLOCK_SENSITIVE_AGENT_WITNESSES
@@ -235,7 +271,7 @@ mod tests {
         for fixture in &FIXTURES {
             fs::write(dir.join(name(fixture.slug)), sample(fixture).to_string()).unwrap();
         }
-        assert_eq!(collect(&dir, "abc_0").unwrap().len(), 4);
+        assert_eq!(collect(&dir, "abc_0").unwrap().len(), FIXTURES.len());
         assert!(fs::read_dir(&dir).unwrap().next().is_none());
         assert_eq!(collect(&dir, "abc_0"), Err("CLOCK_PHASE_RECEIPT_MISSING"));
         fs::remove_dir(&dir).unwrap();

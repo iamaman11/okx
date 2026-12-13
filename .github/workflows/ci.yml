@@ -1086,16 +1086,16 @@ jobs:
             foreach ($group in $report.stages | Where-Object { $_.stage -eq 'libtest' }) {
               "- $($group.package) / $($group.group): $($group.wall_ms) ms" >> $env:GITHUB_STEP_SUMMARY
             }
-            # Four reviewed fixtures each carry nine validated phase timings.
+            # Eight reviewed fixtures carry bounded, validated phase timings.
             # Print only bounded, finite labels and milliseconds, never raw
             # libtest output, request bodies, account identifiers or secrets.
             $clockReceipts = @($report.clock_sensitive_phase_timings)
             if ($clockReceipts.Count -gt 0) {
               'Clock-sensitive phase durations (diagnostic only):' >> $env:GITHUB_STEP_SUMMARY
-              foreach ($receipt in $clockReceipts | Select-Object -First 4) {
+              foreach ($receipt in $clockReceipts | Select-Object -First 8) {
                 $fixture = [string]$receipt.test
                 if ($fixture -cnotmatch '^[a-z0-9_]{1,64}$') { continue }
-                foreach ($phase in @($receipt.phases) | Select-Object -First 9) {
+                foreach ($phase in @($receipt.phases) | Select-Object -First 13) {
                   $label = [string]$phase.phase
                   $elapsed = $phase.wall_ms -as [long]
                   if ($label -cmatch '^[a-z0-9_]{1,48}$' -and

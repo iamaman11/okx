@@ -55,7 +55,18 @@ async fn risk_book_contract_native_public_dated_short_reduce_across_two_original
 }
 
 async fn public_add(external_increment: bool, direction: LifecycleSide, dated: bool, multi: bool) {
+    let mut phases = multi.then(|| {
+        ClockPhaseTimings::new(match (dated, direction) {
+            (false, LifecycleSide::Long) => ClockFixture::MultiSwapLong,
+            (false, LifecycleSide::Short) => ClockFixture::MultiSwapShort,
+            (true, LifecycleSide::Long) => ClockFixture::MultiDatedLong,
+            (true, LifecycleSide::Short) => ClockFixture::MultiDatedShort,
+        })
+    });
     let mut fixture = fixture().await;
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("fixture_setup");
+    }
     let (market_stop, market_task, socket, public, instrument, swap_reference, dated_reference) =
         if dated {
             let (stop, task, socket, public, reference, instrument) =
@@ -98,6 +109,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 None,
             )
         };
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("market_open");
+    }
     // The opening/reference setup may outlast the five-second NAV bound.
     // Re-capture the finite original flat account before the first Execute.
     capture_at(&fixture, "add_flat").await;
@@ -165,6 +179,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     assert_eq!(before.reserved_entry_usd, "0");
     assert_eq!(before.reserved_loss_usd, "0.102");
 
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("open_settled");
+    }
     // Entry settlement changed the economic epoch after initial maintenance
     // stopped. Its own completed receipt must enter the production closed
     // history window before sequential new risk can use refreshed readiness.
@@ -203,6 +220,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
         .await;
     }
     assert!(jiff::Timestamp::now().as_millisecond() >= reference_expires_at);
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("source_cutoffs");
+    }
     snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction);
     history_for_side(
         &fixture.feed,
@@ -218,6 +238,9 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     capture_at(&fixture, "add_replay").await;
     let campaign_started_at = i64::try_from(before.campaign_started_at_ms.unwrap()).unwrap();
     refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
+    if let Some(phases) = phases.as_mut() {
+        phases.mark("readiness");
+    }
     assert_eq!(
         fixture
             .owner
@@ -530,6 +553,8 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
             "only the original and Add Creates; Status cannot send an emergency order"
         );
         if multi {
+            let phases = phases.as_mut().expect("multi-origin phase identity");
+            phases.mark("add_settled");
             close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_across_origins(
                 &fixture,
@@ -549,6 +574,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                     .unwrap(),
                 after
             );
+            phases.mark("multi_reduce");
             close_market_for_instrument(&socket, &public, 7, instrument).await;
             close_remaining_origins(
                 &fixture,
@@ -557,6 +583,7 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
                 (&entry, opened_at),
                 (&increment, added_at),
                 &add_stop_client,
+                phases,
             )
             .await;
         } else if !dated {
@@ -612,6 +639,10 @@ async fn public_add(external_increment: bool, direction: LifecycleSide, dated: b
     drop(timer_capture);
     drop(account);
     fixture.finish().await;
+    if let Some(mut phases) = phases {
+        phases.mark("shutdown");
+        phases.finish();
+    }
 }
 
 // One Reduce spans the original .1 Open and part of the .1 Add.
@@ -961,6 +992,7 @@ async fn close_remaining_origins(
     entry: (&str, i64),
     increment: (&str, i64),
     added_stop: &str,
+    phases: &mut ClockPhaseTimings,
 ) {
     const FINAL_ORDER: &str = "native-multi-origin-final-close";
     let dated = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
@@ -1055,6 +1087,7 @@ async fn close_remaining_origins(
     assert!(lots(fixture, instrument).await.is_empty());
     assert_eq!(feed.outbound_posts.lock().unwrap().len(), 6);
     assert_consumed(fixture);
+    phases.mark("final_close_settled");
 
     // Cleanup of Add consumes its exact final stop, not the retired Open's
     // old stop. Its first settlement leaves the other opening unverified.
@@ -1118,6 +1151,13 @@ async fn close_remaining_origins(
             .unwrap();
         assert_eq!(account.active_reservations, reservations);
         assert_consumed(fixture);
+        phases.mark(match phase {
+            0 => "peer_pending",
+            1 => "first_release",
+            2 => "second_release",
+            3 => "repeat_status",
+            _ => unreachable!("fixed terminal receipt phases"),
+        });
     }
     let final_summary = fixture
         .owner

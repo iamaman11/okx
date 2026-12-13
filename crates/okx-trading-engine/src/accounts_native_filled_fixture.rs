@@ -67,8 +67,8 @@ impl LifecycleSide {
     }
 }
 
-/// Test-only phase observations for the four serialized financial lifecycle
-/// witnesses. A typed identity fixes both the receipt filename and the exact
+/// Test-only phase observations for the selected clock-sensitive financial
+/// lifecycle witnesses. A typed identity fixes both the receipt filename and the exact
 /// libtest witness; no caller-controlled path or account data is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClockFixture {
@@ -76,14 +76,22 @@ pub(super) enum ClockFixture {
     StoppedClose,
     EmergencyClose,
     LateFeeRebate,
+    MultiSwapLong,
+    MultiSwapShort,
+    MultiDatedLong,
+    MultiDatedShort,
 }
 
 impl ClockFixture {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 8] = [
         Self::FilledCloseReopen,
         Self::StoppedClose,
         Self::EmergencyClose,
         Self::LateFeeRebate,
+        Self::MultiSwapLong,
+        Self::MultiSwapShort,
+        Self::MultiDatedLong,
+        Self::MultiDatedShort,
     ];
 
     const fn slug(self) -> &'static str {
@@ -92,6 +100,10 @@ impl ClockFixture {
             Self::StoppedClose => "stopped_close",
             Self::EmergencyClose => "emergency_close",
             Self::LateFeeRebate => "late_fee_rebate",
+            Self::MultiSwapLong => "multi_swap_long",
+            Self::MultiSwapShort => "multi_swap_short",
+            Self::MultiDatedLong => "multi_dated_long",
+            Self::MultiDatedShort => "multi_dated_short",
         }
     }
 
@@ -108,6 +120,18 @@ impl ClockFixture {
             }
             Self::LateFeeRebate => {
                 "accounts::native_trade_contracts::native_fee_correction::risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutable_revisions"
+            }
+            Self::MultiSwapLong => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders"
+            }
+            Self::MultiSwapShort => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_reduce_across_two_original_orders"
+            }
+            Self::MultiDatedLong => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_reduce_across_two_original_orders"
+            }
+            Self::MultiDatedShort => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_reduce_across_two_original_orders"
             }
         }
     }
@@ -1153,8 +1177,8 @@ mod clock_phase_tests {
                     .starts_with("accounts::native_trade_contracts::")
             );
         }
-        assert_eq!(slugs.len(), 4);
-        assert_eq!(witnesses.len(), 4);
+        assert_eq!(slugs.len(), ClockFixture::ALL.len());
+        assert_eq!(witnesses.len(), ClockFixture::ALL.len());
     }
 
     #[test]
