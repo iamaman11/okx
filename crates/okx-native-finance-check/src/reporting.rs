@@ -239,7 +239,31 @@ pub(super) fn record_group_failure_evidence(
         })
         .collect();
     let incomplete: Vec<_> = expected.difference(&completed).collect();
-    let events = queue_evidence(std::str::from_utf8(stderr).unwrap_or_default());
+    let stderr = std::str::from_utf8(stderr).unwrap_or_default();
+    let events = queue_evidence(stderr);
+    // Associate an immediate panic with a witness only when libtest itself
+    // recorded that exact manifest witness as FAILED. A caught panic,
+    // unrelated thread or partial stdout never becomes a failure diagnosis.
+    if let Some(rows) = report["failed_witnesses"].as_array_mut() {
+        for row in rows.iter_mut().filter(|row| row["package"] == package) {
+            let Some(test) = row["test"].as_str() else {
+                continue;
+            };
+            if !expected.contains(test) || !completed.contains(test) {
+                continue;
+            }
+            if let Some((file, line, column, reason)) = immediate_panic_site(stderr, test) {
+                let site = json!({"file":file,"line":line,"column":column});
+                if row["panic_site"].is_null() {
+                    row["panic_site"] = site.clone();
+                    row["panic_site_source"] = json!("IMMEDIATE_LIBTEST_THREAD_OBSERVATION");
+                }
+                if row["panic_site"] == site && reason != "UNCLASSIFIED" {
+                    row["immediate_panic_actual_operand"] = json!(reason);
+                }
+            }
+        }
+    }
     report["failed_group_evidence"] = json!({
         "package":package,
         "group":group,
@@ -247,6 +271,54 @@ pub(super) fn record_group_failure_evidence(
         "witnesses_without_terminal_line":incomplete,
         "sql_queue_events":events,
     });
+}
+
+fn immediate_panic_site(
+    stderr: &str,
+    test: &str,
+) -> Option<(&'static str, u64, u64, &'static str)> {
+    if !test.starts_with(
+        "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_",
+    ) {
+        return None;
+    }
+    let mut site = None;
+    for line in stderr.lines() {
+        let Some(record) = line.strip_prefix("OKX_NATIVE_WITNESS_PANIC_V1 test=") else {
+            continue;
+        };
+        let mut fields = record.split(' ');
+        if fields.next() != Some(test) {
+            continue;
+        }
+        let file = known_panic_file(fields.next()?.strip_prefix("file=")?)?;
+        let line = fields.next()?.strip_prefix("line=")?.parse::<u64>().ok()?;
+        let column = fields
+            .next()?
+            .strip_prefix("column=")?
+            .parse::<u64>()
+            .ok()?;
+        let reason = fields.next()?.strip_prefix("reason=")?;
+        let reason = match reason {
+            "UNCLASSIFIED" => "UNCLASSIFIED",
+            "ELAPSED" => "ELAPSED",
+            "INSTRUMENT_NOT_ALLOWED" => "INSTRUMENT_NOT_ALLOWED",
+            "QUANTITY_NOT_ON_VENUE_LOT" => "QUANTITY_NOT_ON_VENUE_LOT",
+            "ENTRY_BUDGET_BELOW_VENUE_MINIMUM" => "ENTRY_BUDGET_BELOW_VENUE_MINIMUM",
+            other => known_lifecycle_reason(other)
+                .or_else(|| known_opening_reason(other))
+                .or_else(|| known_capture_reason(other))?,
+        };
+        if fields.next().is_some() || !valid_panic_coordinates(line, column) {
+            return None;
+        }
+        let next = (file, line, column, reason);
+        if site.is_some_and(|previous| previous != next) {
+            return None;
+        }
+        site = Some(next);
+    }
+    site
 }
 
 // Closed repository-relative allowlist. Never emit arbitrary panic paths,
@@ -808,6 +880,66 @@ pub(super) fn contracts(report: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_panic_requires_exact_failed_witness_and_unambiguous_coordinates() {
+        let test = "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_eth_maker_short_full_lifecycle";
+        let other = "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_ltc_maker_short_full_lifecycle";
+        let path =
+            "crates/okx-trading-engine/src/accounts_native_second_instrument_contract_tests.rs";
+        let expected = BTreeSet::from([test.to_owned(), other.to_owned()]);
+        let stdout = format!("test {test} ... FAILED\ntest {other} ... ok\n");
+        let event = format!(
+            "OKX_NATIVE_WITNESS_PANIC_V1 test={test} file={path} line=340 column=25 reason=PRICE_FRESHNESS_DEADLINE"
+        );
+        let other_event = event.replace(test, other);
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            stdout.as_bytes(),
+            &expected,
+        );
+        record_group_failure_evidence(
+            &mut report,
+            "okx-trading-engine",
+            "clock_sensitive",
+            stdout.as_bytes(),
+            format!("{event}\n{other_event}\n").as_bytes(),
+            &expected,
+        );
+        let rows = report["failed_witnesses"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["panic_site"],
+            json!({"file":path,"line":340,"column":25})
+        );
+        assert_eq!(
+            rows[0]["panic_site_source"],
+            "IMMEDIATE_LIBTEST_THREAD_OBSERVATION"
+        );
+        assert_eq!(
+            rows[0]["immediate_panic_actual_operand"],
+            "PRICE_FRESHNESS_DEADLINE"
+        );
+        assert!(
+            immediate_panic_site(
+                &event.replace("PRICE_FRESHNESS_DEADLINE", "SECRET_ACCOUNT"),
+                test
+            )
+            .is_none()
+        );
+        assert_eq!(report["overall"], "FAIL");
+        assert!(
+            immediate_panic_site(
+                &format!("{event}\n{}", event.replace("line=340", "line=341")),
+                test
+            )
+            .is_none()
+        );
+        assert!(immediate_panic_site(&format!("{event} secret=SECRET_ACCOUNT"), test).is_none());
+        assert!(immediate_panic_site(&event.replace(path, "C:/private/secret.rs"), test).is_none());
+    }
+
     #[test]
     fn killed_group_reports_unfinished_witnesses_without_inventing_attribution() {
         let expected = BTreeSet::from([
