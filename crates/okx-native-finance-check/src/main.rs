@@ -33,14 +33,15 @@ const PACKAGES: [&str; 4] = [
 // Real-clock fixtures can expire under unrelated concurrent OS/SQL work;
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
-// Three isolated workers completed all 42 clock-sensitive witnesses on
-// runs 48989829097, 48991446348 and 48993167414, but the unchanged 180s
-// aggregate budget failed each time. The latest clock group used 19.297s
-// of direct CPU over 152.184s wall on four logical processors. Measure
-// four independent fixtures after the source-coherence corrections;
-// retain the separate child, original clocks, exact roster, all deadlines
-// and resource ceilings. A passing run alone is not a stability claim.
-const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
+// Three isolated workers completed all 42 earlier clock-sensitive witnesses
+// (48989829097, 48991446348, 48993167414). Run 49145562480 on four logical
+// processors with four simultaneous fixtures failed three independent
+// Execute witnesses: two history COMMITs took 3019/3229 ms with 2 ms SQL
+// bodies; one BeginPost occupied its owner for 3594 ms. All four secondary
+// instrument witnesses passed. Re-measure three-way admission with batched
+// history and the expanded 46-witness roster. Keep the 180s child guard,
+// 240s acceptance ceiling, production freshness and all assertions unchanged.
+const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
 const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 46] = [
     // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
@@ -658,7 +659,7 @@ mod timing_tests {
     #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
-        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
+        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 3);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())

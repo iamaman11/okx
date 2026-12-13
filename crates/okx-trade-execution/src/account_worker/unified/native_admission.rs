@@ -537,8 +537,28 @@ fn begin_post_with_cash_observation(
     mut request: NativePostRequest,
     cash: Option<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
 ) -> StoreResult<NativePostDecision> {
+    let started = std::time::Instant::now();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let begin_ms = started.elapsed().as_millis();
+    let permission_started = std::time::Instant::now();
     require_verified_live_finance_authority(&tx, &installation)?;
+    let permission_ms = permission_started.elapsed().as_millis();
+    let apply_started = std::time::Instant::now();
+    let commit = |tx: rusqlite::Transaction<'_>| -> StoreResult<()> {
+        let apply_ms = apply_started.elapsed().as_millis();
+        let commit_started = std::time::Instant::now();
+        let committed = tx.commit();
+        let commit_ms = commit_started.elapsed().as_millis();
+        if started.elapsed() >= std::time::Duration::from_millis(250) || committed.is_err() {
+            eprintln!(
+                "OKX_FINANCE_WRITE_PHASE_V1 operation=write.BeginPost begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
+                committed.is_ok()
+            );
+        }
+        committed.map_err(|_| {
+            StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+        })
+    };
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
     // Identify the actual reservation with an indexed lookup. Preserve the
@@ -630,9 +650,7 @@ fn begin_post_with_cash_observation(
             )? {
                 // Preserve risk stops only under the current policy. No
                 // RiskBook or AccountStore POST transition has been attempted.
-                tx.commit().map_err(|_| {
-                    StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-                })?;
+                commit(tx)?;
                 return Ok(NativePostDecision::Denied { reason });
             }
         }
@@ -679,9 +697,7 @@ fn begin_post_with_cash_observation(
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            commit(tx)?;
             Ok(NativePostDecision::Authorized {
                 claim: CommittedVenueSend::after_commit(
                     installation,
@@ -694,9 +710,7 @@ fn begin_post_with_cash_observation(
             })
         }
         UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::Denied { reason }) => {
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            commit(tx)?;
             Ok(NativePostDecision::Denied { reason })
         }
         _ => Err(StoreError::Invalid("NATIVE_POST_RECEIPT_UNEXPECTED")),
