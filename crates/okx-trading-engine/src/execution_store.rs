@@ -269,13 +269,13 @@ impl ExecutionStore {
     }
     pub async fn cursor(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         source: String,
         partition: String,
     ) -> StoreResult<Option<okx_trade_execution::SourceCursor>> {
         let Self { owner, account } = self;
         owner
-            .source_cursor(account.wire.clone(), source, partition)
+            .source_cursor(deadline, account.wire.clone(), source, partition)
             .await
     }
     /// Look up an operation using an operation ID, not an intent lookup.
@@ -568,8 +568,9 @@ impl ExecutionStore {
         page: okx_trade_execution::IngestPage,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
-        let _ = deadline;
-        owner.ingest_source_page(account.wire.clone(), page).await
+        owner
+            .ingest_source_page(deadline, account.wire.clone(), page)
+            .await
     }
 
     pub async fn recovery_position_owner(
@@ -764,6 +765,7 @@ impl ExecutionStore {
     /// this adapter never uses the account bill posting time as that identity.
     pub async fn record_futures_event_price(
         &self,
+        deadline: Instant,
         captured: okx_api::CapturedFuturesPrice,
     ) -> StoreResult<okx_trade_execution::FuturesEventPriceReceipt> {
         use okx_trade_execution::{
@@ -772,6 +774,7 @@ impl ExecutionStore {
         let Self { owner, account } = self;
         owner
             .record_futures_event_price(
+                deadline,
                 account.wire.clone(),
                 FuturesEventPriceSource {
                     kind: match captured.kind {

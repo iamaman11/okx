@@ -123,12 +123,13 @@ impl UnifiedFinanceHandle {
     /// account-local writable connection escapes to the source observer.
     pub async fn source_cursor(
         &self,
+        deadline: std::time::Instant,
         account: String,
         source: String,
         partition: String,
     ) -> StoreResult<Option<crate::SourceCursor>> {
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(deadline), move |db| {
             AccountStore::scoped_source_cursor_sql(db, &installation, &account, &source, &partition)
         })
         .await

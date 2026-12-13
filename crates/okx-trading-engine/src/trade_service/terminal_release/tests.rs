@@ -184,6 +184,7 @@ async fn stale_terminal_coverage_blocks_release(stale_bills: bool) {
         // original captured source, so the common financial frontier is short.
         f.owner
             .ingest_source_page(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
                 account.clone(),
                 okx_trade_execution::IngestPage {
                     cursor: Some(SourceCursor {

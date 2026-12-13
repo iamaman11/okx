@@ -70,6 +70,7 @@ async fn ingest_empty_history(owner: &UnifiedFinanceHandle, at: i64) {
     ] {
         owner
             .ingest_source_page(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
                 account(),
                 IngestPage {
                     cursor: Some(SourceCursor {
@@ -92,6 +93,7 @@ async fn nav(owner: &UnifiedFinanceHandle, at: i64) {
     ingest_empty_history(owner, at).await;
     owner
         .project_account_nav(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
             account(),
             AccountNavSnapshot {
                 as_of: at,

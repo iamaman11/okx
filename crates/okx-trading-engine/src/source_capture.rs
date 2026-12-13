@@ -542,6 +542,9 @@ pub(crate) async fn capture_account_sources_traced(
     )
     .await?;
     let nav_reconciliation_ms = phase_elapsed_ms(nav_started);
+    if Instant::now() >= capture_until {
+        return Err(invalid("ACCOUNT_SOURCE_DEADLINE_EXCEEDED"));
+    }
     if !complete {
         return Err(invalid("FINANCIAL_BACKFILL_PENDING"));
     }

@@ -374,16 +374,20 @@ impl UnifiedFinanceHandle {
     /// Source reconciliation, immutable NAV witnesses and coverage share one commit.
     pub async fn commit_reconciled_strategy_nav_with_cursor(
         &self,
+        deadline: Instant,
         account: String,
         evidence: crate::StrategyValuationEvidence,
         cursor: crate::SourceCursor,
     ) -> StoreResult<crate::StrategyValuationReconciliation> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::CommitStrategyNav {
-                account,
-                evidence,
-                cursor,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::CommitStrategyNav {
+                    account,
+                    evidence,
+                    cursor,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::StrategyNavCommitted(summary) => Ok(summary),
@@ -395,11 +399,15 @@ impl UnifiedFinanceHandle {
 
     pub async fn project_account_nav(
         &self,
+        deadline: Instant,
         account: String,
         snapshot: crate::AccountNavSnapshot,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ProjectAccountNav { account, snapshot })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectAccountNav { account, snapshot },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
@@ -413,9 +421,17 @@ impl UnifiedFinanceHandle {
     /// An unresolved FUTURES row leaves its own marker intact and reports
     /// incomplete projection after that commit; it does not undo other products.
     /// Repeating the operation cannot reapply an acknowledged ordinary fill.
-    pub async fn project_pending_fills(&self, account: String, limit: usize) -> StoreResult<usize> {
+    pub async fn project_pending_fills(
+        &self,
+        deadline: Instant,
+        account: String,
+        limit: usize,
+    ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ProjectPendingFills { account, limit })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectPendingFills { account, limit },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FillsProjected {
@@ -434,16 +450,20 @@ impl UnifiedFinanceHandle {
 
     pub async fn attribute_pending_funding(
         &self,
+        deadline: Instant,
         account: String,
         conversion: crate::UsdConversionEvidence,
         limit: usize,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::AttributePendingFunding {
-                account,
-                conversion,
-                limit,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::AttributePendingFunding {
+                    account,
+                    conversion,
+                    limit,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FundingAttributed { count } => Ok(count),
@@ -457,14 +477,15 @@ impl UnifiedFinanceHandle {
     /// Same financial owner, reconciling paired fills before the first reset.
     pub async fn reconcile_futures_active(
         &self,
+        deadline: Instant,
         account: String,
         evidence: crate::StrategyValuationEvidence,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesActive {
-                account,
-                evidence,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ReconcileFuturesActive { account, evidence },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
@@ -479,6 +500,7 @@ impl UnifiedFinanceHandle {
     /// does not accept a caller-built financial batch or authorize trading.
     pub async fn reconcile_futures_delivery(
         &self,
+        deadline: Instant,
         account: String,
         region: crate::FuturesSourceRegion,
         side: crate::finance::FuturesPositionSide,
@@ -486,13 +508,16 @@ impl UnifiedFinanceHandle {
         evidence: crate::StrategyValuationEvidence,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesDelivery {
-                account,
-                region,
-                side,
-                events,
-                evidence,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ReconcileFuturesDelivery {
+                    account,
+                    region,
+                    side,
+                    events,
+                    evidence,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
@@ -505,11 +530,15 @@ impl UnifiedFinanceHandle {
     /// Public price evidence only. No account position or monetary mutation.
     pub async fn record_futures_event_price(
         &self,
+        deadline: Instant,
         account: String,
         source: crate::FuturesEventPriceSource,
     ) -> StoreResult<crate::FuturesEventPriceReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::RecordFuturesEventPrice { account, source })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::RecordFuturesEventPrice { account, source },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(receipt) => Ok(receipt),
@@ -606,11 +635,15 @@ impl UnifiedFinanceHandle {
     /// remains independently required before this owner can commit.
     pub async fn ingest_source_page(
         &self,
+        deadline: Instant,
         account: String,
         page: crate::IngestPage,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestSourcePage { account, page })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestSourcePage { account, page },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),

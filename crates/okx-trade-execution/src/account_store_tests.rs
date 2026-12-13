@@ -13153,7 +13153,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     );
     for (account, expected) in [(&a_key, "cursor-A"), (&b_key, "cursor-B")] {
         let cursor = owner
-            .source_cursor(account.clone(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account.clone(),
+                "fills".into(),
+                "SWAP".into(),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -13161,7 +13166,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
         assert_eq!(cursor.watermark, 20);
         assert!(
             owner
-                .source_cursor(account.clone(), "bills".into(), "SWAP".into())
+                .source_cursor(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    account.clone(),
+                    "bills".into(),
+                    "SWAP".into()
+                )
                 .await
                 .unwrap()
                 .is_none()
@@ -13173,7 +13183,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     ));
     assert!(matches!(
         owner
-            .source_cursor("foreign-account".into(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                "foreign-account".into(),
+                "fills".into(),
+                "SWAP".into()
+            )
             .await,
         Err(StoreError::Invalid("UNIFIED_SOURCE_ACCOUNT_NOT_FOUND"))
     ));
@@ -13867,7 +13882,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     );
     assert_eq!(
         reopened
-            .source_cursor(a_key.clone(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                a_key.clone(),
+                "fills".into(),
+                "SWAP".into()
+            )
             .await
             .unwrap()
             .unwrap()

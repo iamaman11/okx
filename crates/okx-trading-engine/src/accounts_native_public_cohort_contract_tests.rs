@@ -180,7 +180,12 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
         let key = account.configuration.account_key.wire();
         let source = fixture
             .owner
-            .source_cursor(key.clone(), "bills".into(), "account".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                key.clone(),
+                "bills".into(),
+                "account".into(),
+            )
             .await
             .unwrap()
             .unwrap();

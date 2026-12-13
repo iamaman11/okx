@@ -768,7 +768,11 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
         .unwrap();
     assert_eq!(
         owner
-            .project_pending_fills(account.clone(), 1000)
+            .project_pending_fills(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account.clone(),
+                1000
+            )
             .await
             .unwrap(),
         1
@@ -787,7 +791,17 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
         Some(intent.intent_id.as_str())
     );
     assert_eq!(lots[0].remaining_qty, Decimal::new(1, 1));
-    assert_eq!(owner.project_pending_fills(account, 1000).await.unwrap(), 0);
+    assert_eq!(
+        owner
+            .project_pending_fills(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account,
+                1000
+            )
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(counts(), (1, 0, 1));
     assert_eq!(
         fee_facts(),

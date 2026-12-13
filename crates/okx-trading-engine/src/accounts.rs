@@ -1795,11 +1795,21 @@ pub(crate) mod tests {
             let scope = account.configuration.account_key.wire();
             let recorded = (
                 owner
-                    .source_cursor(scope.clone(), "fills".into(), "SWAP".into())
+                    .source_cursor(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                        scope.clone(),
+                        "fills".into(),
+                        "SWAP".into(),
+                    )
                     .await
                     .unwrap(),
                 owner
-                    .source_cursor(scope, "bills".into(), "account".into())
+                    .source_cursor(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                        scope,
+                        "bills".into(),
+                        "account".into(),
+                    )
                     .await
                     .unwrap(),
             );

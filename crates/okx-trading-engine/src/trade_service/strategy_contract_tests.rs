@@ -176,8 +176,8 @@ async fn money(fixture: &Fixture) -> Value {
         "finance": report.entries,
         "lots": owner.active_lots(account.clone(), "BTC-USDT-SWAP".into(), deadline()).await.unwrap(),
         "intents": owner.reconcilable_intents_page(account.clone(), 100, 0, deadline()).await.unwrap(),
-        "fills": owner.source_cursor(account.clone(), "fills".into(), "SWAP".into()).await.unwrap(),
-        "bills": owner.source_cursor(account, "bills".into(), "account".into()).await.unwrap(),
+        "fills": owner.source_cursor(std::time::Instant::now() + std::time::Duration::from_secs(10), account.clone(), "fills".into(), "SWAP".into()).await.unwrap(),
+        "bills": owner.source_cursor(std::time::Instant::now() + std::time::Duration::from_secs(10), account, "bills".into(), "account".into()).await.unwrap(),
     })
 }
 
@@ -1151,6 +1151,7 @@ async fn automatic_open_witness(short: bool, composition: Option<Value>) {
         let cursor = fixture
             .owner
             .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
                 account.clone(),
                 "strategy_valuation".into(),
                 "account".into(),

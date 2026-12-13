@@ -255,12 +255,20 @@ async fn risk_book_contract_native_account_initialization_scoped_replay_and_reop
         ..Default::default()
     };
     owner
-        .ingest_source_page(a.account_key.clone(), observed.clone())
+        .ingest_source_page(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            a.account_key.clone(),
+            observed.clone(),
+        )
         .await
         .unwrap();
     assert!(
         owner
-            .ingest_source_page(format!("okx:real:{}", "f".repeat(64)), observed)
+            .ingest_source_page(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                format!("okx:real:{}", "f".repeat(64)),
+                observed
+            )
             .await
             .is_err()
     );

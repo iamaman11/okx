@@ -169,6 +169,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .unwrap();
     let money_before = facts(&owner).await;
     let expired = Instant::now();
+    let expiry_before = owner.sql_timing().expired_before_enqueue;
     assert!(matches!(
         owner
             .ingest_captured_fills(expired, key('a'), fills(Decimal::new(-1, 1)), conversion())
@@ -178,6 +179,40 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     assert!(matches!(
         owner
             .ingest_captured_bills(expired, key('a'), bills(Decimal::new(-1, 1)), conversion())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
+        owner.project_pending_fills(expired, key('a'), 100).await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
+        owner
+            .attribute_pending_funding(expired, key('a'), conversion(), 100)
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    let nav = crate::AccountNavSnapshot {
+        as_of: 200,
+        generation: 1,
+        source_version: "1:expired-source".into(),
+        source_ref: "expired-source".into(),
+        equity_usd: Decimal::from(100),
+        balances: vec![("USDT".into(), Decimal::from(100))],
+        complete: true,
+    };
+    assert!(matches!(
+        owner.project_account_nav(expired, key('a'), nav).await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
+        owner
+            .source_cursor(
+                expired,
+                key('a'),
+                "strategy_valuation".into(),
+                "account".into()
+            )
             .await,
         Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
     ));
@@ -209,6 +244,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .await
         .unwrap();
     assert_eq!(counts, (0, 0));
+    assert_eq!(owner.sql_timing().expired_before_enqueue, expiry_before + 6);
     // Exactly the same order/trade/fill/bill IDs, but deliberately different
     // amounts. A global identity or accidental cross-account JOIN cannot pass.
     for (label, fee) in [('a', Decimal::new(-1, 1)), ('b', Decimal::new(-2, 1))] {
@@ -564,12 +600,16 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     let daily = FuturesEventPriceKind::DailySettlement;
     let source = make("100.01", daily, false, false);
     let first = owner
-        .record_futures_event_price(key('a'), source.clone())
+        .record_futures_event_price(source_write_deadline(), key('a'), source.clone())
         .await
         .unwrap();
     assert!(!first.replayed);
     let replay = owner
-        .record_futures_event_price(key('b'), make("100.010", daily, false, true))
+        .record_futures_event_price(
+            source_write_deadline(),
+            key('b'),
+            make("100.010", daily, false, true),
+        )
         .await
         .unwrap();
     assert!(replay.replayed);
@@ -577,7 +617,11 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     assert_eq!(replay.raw_sha256, first.raw_sha256);
     assert!(matches!(
         owner
-            .record_futures_event_price(key('a'), make("100.02", daily, false, false))
+            .record_futures_event_price(
+                source_write_deadline(),
+                key('a'),
+                make("100.02", daily, false, false)
+            )
             .await,
         Err(StoreError::Invalid(
             "IMMUTABLE_FUTURES_EVENT_PRICE_CONFLICT"
@@ -587,7 +631,7 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     false_price.price = Decimal::ONE;
     assert!(matches!(
         owner
-            .record_futures_event_price(key('a'), false_price)
+            .record_futures_event_price(source_write_deadline(), key('a'), false_price)
             .await,
         Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_CONFLICT"))
     ));
@@ -595,7 +639,7 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     wrong_time.event_at_ms = 201;
     assert!(
         owner
-            .record_futures_event_price(key('a'), wrong_time)
+            .record_futures_event_price(source_write_deadline(), key('a'), wrong_time)
             .await
             .is_err()
     );
@@ -603,13 +647,13 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     wrong_delivery.transport_send_invocations = 2;
     assert!(
         owner
-            .record_futures_event_price(key('a'), wrong_delivery)
+            .record_futures_event_price(source_write_deadline(), key('a'), wrong_delivery)
             .await
             .is_err()
     );
     assert!(
         owner
-            .record_futures_event_price(key('f'), source.clone())
+            .record_futures_event_price(source_write_deadline(), key('f'), source.clone())
             .await
             .is_err()
     );
@@ -621,7 +665,7 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
     ] {
         assert!(
             !owner
-                .record_futures_event_price(key('a'), other)
+                .record_futures_event_price(source_write_deadline(), key('a'), other)
                 .await
                 .unwrap()
                 .replayed
@@ -632,7 +676,7 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
         .await
         .unwrap();
     let replay = reopened
-        .record_futures_event_price(key('a'), source)
+        .record_futures_event_price(source_write_deadline(), key('a'), source)
         .await
         .unwrap();
     assert!(replay.replayed);
@@ -1029,7 +1073,9 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
     // The historical facts are durable, but the generic pending projector
     // must not synthesize a second fee or lot before lifecycle reconciliation.
     assert!(matches!(
-        owner.project_pending_fills(key('a'), 100).await,
+        owner
+            .project_pending_fills(source_write_deadline(), key('a'), 100)
+            .await,
         Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))
     ));
     let after = owner
@@ -1086,7 +1132,9 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
         .unwrap();
     for _ in 0..2 {
         assert!(matches!(
-            owner.project_pending_fills(key('a'), 1).await,
+            owner
+                .project_pending_fills(source_write_deadline(), key('a'), 1)
+                .await,
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))
         ));
     }
@@ -1462,6 +1510,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         complete.watermark = 152;
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key('a'),
                 crate::IngestPage {
                     cursor: Some(complete),
@@ -1475,6 +1524,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     // are not strictly ordered. Preserve the refusal and the original facts.
     owner
         .project_account_nav(
+            source_write_deadline(),
             key('a'),
             crate::AccountNavSnapshot {
                 as_of: 151,
@@ -1502,7 +1552,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         }],
     };
     let error = owner
-        .reconcile_futures_active(key('a'), equal_cutoff)
+        .reconcile_futures_active(source_write_deadline(), key('a'), equal_cutoff)
         .await
         .unwrap_err();
     assert_eq!(
@@ -1526,6 +1576,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
 
     owner
         .project_account_nav(
+            source_write_deadline(),
             key('a'),
             crate::AccountNavSnapshot {
                 as_of: 152,
@@ -1554,21 +1605,21 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     };
     assert!(matches!(
         owner
-            .reconcile_futures_active(key('a'), active.clone())
+            .reconcile_futures_active(source_write_deadline(), key('a'), active.clone())
             .await,
         Err(StoreError::Invalid("FUTURES_ACTIVE_POSITION_UNPROVEN"))
     ));
     active.venue_positions[0].signed_contracts = sign * Decimal::from(2);
     assert_eq!(
         owner
-            .reconcile_futures_active(key('a'), active.clone())
+            .reconcile_futures_active(source_write_deadline(), key('a'), active.clone())
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         owner
-            .reconcile_futures_active(key('a'), active)
+            .reconcile_futures_active(source_write_deadline(), key('a'), active)
             .await
             .unwrap(),
         0
@@ -1624,6 +1675,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         complete.watermark = 158;
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key('a'),
                 crate::IngestPage {
                     cursor: Some(complete),
@@ -1635,6 +1687,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     }
     owner
         .project_account_nav(
+            source_write_deadline(),
             key('a'),
             crate::AccountNavSnapshot {
                 as_of: 158,
@@ -1663,14 +1716,14 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     };
     assert_eq!(
         owner
-            .reconcile_futures_active(key('a'), reduced.clone())
+            .reconcile_futures_active(source_write_deadline(), key('a'), reduced.clone())
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         owner
-            .reconcile_futures_active(key('a'), reduced)
+            .reconcile_futures_active(source_write_deadline(), key('a'), reduced)
             .await
             .unwrap(),
         0
@@ -1749,6 +1802,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         .unwrap();
         owner
             .record_futures_event_price(
+                source_write_deadline(),
                 key('a'),
                 FuturesEventPriceSource {
                     kind,
@@ -1785,6 +1839,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
                 complete.watermark = as_of;
                 owner
                     .ingest_source_page(
+                        source_write_deadline(),
                         key('a'),
                         crate::IngestPage {
                             cursor: Some(complete),
@@ -1798,6 +1853,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
             let equity = Decimal::from(if at == 160 { 95 } else { 125 });
             owner
                 .project_account_nav(
+                    source_write_deadline(),
                     key('a'),
                     crate::AccountNavSnapshot {
                         as_of,
@@ -1832,6 +1888,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
             assert!(matches!(
                 owner
                     .reconcile_futures_delivery(
+                        source_write_deadline(),
                         key('a'),
                         FuturesSourceRegion::Global,
                         direction,
@@ -1846,6 +1903,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
                 assert_eq!(
                     owner
                         .reconcile_futures_delivery(
+                            source_write_deadline(),
                             key('a'),
                             FuturesSourceRegion::Global,
                             direction,
@@ -2007,6 +2065,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     assert!(matches!(
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key('a'),
                 crate::IngestPage {
                     finance: vec![loss],
@@ -2021,6 +2080,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     assert!(matches!(
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key('a'),
                 crate::IngestPage {
                     finance: results.strategy_entries.clone(),
@@ -2165,6 +2225,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
         complete.cursor.clear();
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key('a'),
                 crate::IngestPage {
                     cursor: Some(complete),
@@ -2176,6 +2237,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     }
     owner
         .project_account_nav(
+            source_write_deadline(),
             key('a'),
             crate::AccountNavSnapshot {
                 as_of: 200,
@@ -2233,6 +2295,7 @@ async fn verify_futures_settlement_sequence(direction: crate::finance::FuturesPo
     });
     let apply = |evidence| {
         owner.reconcile_futures_delivery(
+            source_write_deadline(),
             key('a'),
             FuturesSourceRegion::Global,
             direction,
@@ -2891,6 +2954,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
     .unwrap();
     owner
         .record_futures_event_price(
+            source_write_deadline(),
             key('a'),
             FuturesEventPriceSource {
                 kind: FuturesEventPriceKind::DailySettlement,
@@ -2992,6 +3056,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
             complete.watermark = as_of;
             owner
                 .ingest_source_page(
+                    source_write_deadline(),
                     key('a'),
                     crate::IngestPage {
                         cursor: Some(complete),
@@ -3004,6 +3069,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
         let source = format!("after-reset:{as_of}");
         owner
             .project_account_nav(
+                source_write_deadline(),
                 key('a'),
                 crate::AccountNavSnapshot {
                     as_of,
@@ -3042,6 +3108,7 @@ async fn native_futures_owned_entry_fee_uses_existing_financial_receipt() {
             assert_eq!(
                 owner
                     .reconcile_futures_delivery(
+                        source_write_deadline(),
                         key('a'),
                         FuturesSourceRegion::Global,
                         FuturesPositionSide::Long,
@@ -3143,6 +3210,7 @@ async fn native_dated_zero_fill_cancellation_requires_own_complete_history() {
         complete.cursor.clear();
         owner
             .ingest_source_page(
+                source_write_deadline(),
                 key(label),
                 crate::IngestPage {
                     cursor: Some(complete),

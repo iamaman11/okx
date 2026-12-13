@@ -150,6 +150,7 @@ async fn risk_book_contract_native_campaign_policy_two_accounts_replay_and_no_op
     assert_execution_blocked(&owner, &p).await;
     owner
         .ingest_source_page(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
             key('a'),
             crate::IngestPage {
                 cursor: Some(crate::SourceCursor {

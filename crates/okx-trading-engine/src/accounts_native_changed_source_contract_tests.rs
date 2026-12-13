@@ -271,7 +271,12 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
     super::filled_fixture::capture(&fixture).await;
     let source = fixture
         .owner
-        .source_cursor(account.clone(), "bills".into(), "account".into())
+        .source_cursor(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account.clone(),
+            "bills".into(),
+            "account".into(),
+        )
         .await
         .unwrap()
         .unwrap();
