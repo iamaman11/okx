@@ -1,6 +1,12 @@
 //! SQL authority: source collection, preparation, then proven execution.
 use crate::{StoreError, StoreResult};
 
+// A transaction-local verified roster, never a cached admission or a grant.
+struct VerifiedCampaignRoster {
+    campaign: String,
+    accounts: Vec<String>,
+}
+
 /// Execution requires the original policy, account connection and financial
 /// opening receipts in the same SQLite snapshot. Source collection and baseline
 /// preparation cannot grant execution. No Cloudflare financial authority applies.
@@ -8,18 +14,12 @@ pub(super) fn require_verified_live_finance_authority(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,
 ) -> StoreResult<()> {
-    if require_native_campaign_policy(tx, installation)? {
-        let campaigns: Vec<String> = tx
-            .prepare("SELECT campaign_id FROM risk_meta WHERE installation_id=?1")?
-            .query_map([installation], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        for campaign in campaigns {
+    if let Some(campaigns) = require_native_campaign_policy(tx, installation)? {
+        for VerifiedCampaignRoster { campaign, accounts } in campaigns {
             let opening = crate::risk::read_unified_campaign_opening(tx, installation, &campaign)
                 .map_err(StoreError::Invalid)?
                 .ok_or(StoreError::Invalid("FINANCE_SOURCE_ACCEPTANCE_REQUIRED"))?;
-            let roster:Vec<String>=tx.prepare("SELECT account_key FROM risk_policy_account WHERE installation_id=?1 AND campaign_id=?2 ORDER BY account_key")?
-                .query_map(rusqlite::params![installation,campaign],|r|r.get(0))?.collect::<Result<_,_>>()?;
-            if roster
+            if accounts
                 .iter()
                 .ne(opening.accounts.iter().map(|a| &a.account_key))
             {
@@ -28,6 +28,13 @@ pub(super) fn require_verified_live_finance_authority(
         }
         return Ok(());
     }
+    refuse_historical_authority(tx, installation)
+}
+
+fn refuse_historical_authority(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+) -> StoreResult<()> {
     let state: String = tx.query_row(
         "SELECT state FROM finance_import_manifest
          WHERE singleton=1 AND installation_id=?1",
@@ -42,14 +49,15 @@ pub(super) fn require_verified_live_finance_authority(
 
 /// Native policy permits preparation and proving the initial money window;
 /// only the separate original opening receipt can permit financial execution.
-/// False denotes a historical fixture, whose unchanged offline guard applies.
-pub(super) fn require_native_campaign_policy(
+/// None denotes a historical fixture, whose unchanged offline guard applies.
+/// The verified roster is reused only inside this same SQL snapshot.
+fn require_native_campaign_policy(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,
-) -> StoreResult<bool> {
+) -> StoreResult<Option<Vec<VerifiedCampaignRoster>>> {
     let fresh:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_installation')",[],|r|r.get(0))?;
     if !fresh {
-        return Ok(false);
+        return Ok(None);
     }
     super::source_permission::require_source_account(tx, installation, None)?;
     let accounts: i64 = tx.query_row(
@@ -67,13 +75,13 @@ pub(super) fn require_native_campaign_policy(
     if campaigns.is_empty() {
         return Err(StoreError::Invalid("FINANCE_CAMPAIGN_POLICY_REQUIRED"));
     }
+    let mut verified = Vec::with_capacity(campaigns.len());
     for campaign in campaigns {
-        let configured: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM risk_policy_account WHERE installation_id=?1 AND campaign_id=?2",
-            rusqlite::params![installation, campaign],
-            |r| r.get(0),
-        )?;
-        if configured != accounts {
+        let roster: Vec<String> = tx
+            .prepare("SELECT account_key FROM risk_policy_account WHERE installation_id=?1 AND campaign_id=?2 ORDER BY account_key")?
+            .query_map(rusqlite::params![installation, campaign], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if i64::try_from(roster.len()).ok() != Some(accounts) {
             return Err(StoreError::Invalid("FINANCE_CAMPAIGN_COHORT_MISMATCH"));
         }
         crate::risk::verify_unified_import_campaign(tx, installation, &campaign)
@@ -88,17 +96,21 @@ pub(super) fn require_native_campaign_policy(
         if inconsistent != 0 {
             return Err(StoreError::Invalid("FINANCE_CAMPAIGN_POLICY_UNVERIFIED"));
         }
+        verified.push(VerifiedCampaignRoster {
+            campaign,
+            accounts: roster,
+        });
     }
-    Ok(true)
+    Ok(Some(verified))
 }
 
 pub(super) fn require_preparation_authority(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,
 ) -> StoreResult<()> {
-    if require_native_campaign_policy(tx, installation)? {
+    if require_native_campaign_policy(tx, installation)?.is_some() {
         Ok(())
     } else {
-        require_verified_live_finance_authority(tx, installation)
+        refuse_historical_authority(tx, installation)
     }
 }
