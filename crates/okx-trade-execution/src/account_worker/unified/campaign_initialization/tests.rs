@@ -220,10 +220,19 @@ async fn risk_book_contract_native_campaign_policy_two_accounts_replay_and_no_op
         .apply_campaign_policy(deadline(), updated)
         .await
         .unwrap();
-    let summary = owner.campaign_summary(p.campaign_id).await.unwrap();
+    let summary = owner.campaign_summary(p.campaign_id.clone()).await.unwrap();
     assert_eq!(summary.campaign_started_at_ms, started);
     assert_eq!(summary.consumed_loss_usd, "0");
     assert!(summary.opening.is_none());
+    assert_eq!(snapshot(&owner).await, (1, 9, 4));
+    assert!(matches!(
+        owner.apply_campaign_policy(deadline(), p.clone()).await,
+        Err(StoreError::Invalid("POLICY_REVISION_CONFLICT"))
+    ));
+    assert_eq!(
+        owner.campaign_summary(p.campaign_id).await.unwrap(),
+        summary
+    );
     assert_eq!(snapshot(&owner).await, (1, 9, 4));
     close(root, owner).await;
 }

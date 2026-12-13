@@ -824,7 +824,8 @@ impl TradeService {
         // bounded retry spacing for the campaign, while independent account
         // capture keeps advancing cursors every two seconds. No archive
         // history is downloaded from trade.execute or from a new daemon.
-        if let Some(authority) = self.governance.read().await.clone()
+        let observed = self.governance.read().await.snapshot().cloned();
+        if let Some(authority) = observed
             && authority.state.campaign_entry_limit_usd.is_some()
         {
             let due = self.recovery_schedule.lock().await.due(
@@ -838,8 +839,11 @@ impl TradeService {
                     // After authenticated account connection, the original
                     // retained policy may now have a complete SQL roster.
 
-                    self.risk.apply_required_governance(&authority).await?;
-                    self.install_captured_empty_campaign_opening(&authority, until)
+                    let applied = self.require_applied_governance().await?;
+                    if applied.state != authority.state {
+                        return Err("POLICY_CHANGED".into());
+                    }
+                    self.install_captured_empty_campaign_opening(&applied, until)
                         .await
                 })
                 .await;

@@ -188,7 +188,8 @@ impl TradeService {
                 .governance
                 .read()
                 .await
-                .clone()
+                .snapshot()
+                .cloned()
                 .ok_or("AUTHORITY_UNAVAILABLE")?;
             stage = TerminalReleaseStage::Reservation;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
@@ -384,10 +385,16 @@ impl TradeService {
             }
             // A response already in flight when the authenticated session
             // changes cannot acknowledge local money in the replacement session.
-            if self.governance.read().await.as_ref().is_none_or(|latest| {
-                latest.session_generation != state.session_generation
-                    || latest.state.installation_id != state.state.installation_id
-            }) {
+            if self
+                .governance
+                .read()
+                .await
+                .snapshot()
+                .is_none_or(|latest| {
+                    latest.session_generation != state.session_generation
+                        || latest.state.installation_id != state.state.installation_id
+                })
+            {
                 return Err("TERMINAL_INSPECTION_SESSION_CHANGED".into());
             }
             if observed.reservation_state == Some(RiskReservationState::Released) {
@@ -548,10 +555,16 @@ impl TradeService {
             {
                 let (owner, account) = r.execution.store.scope();
 
-                if self.governance.read().await.as_ref().is_none_or(|latest| {
-                    latest.session_generation != state.session_generation
-                        || latest.state.installation_id != state.state.installation_id
-                }) {
+                if self
+                    .governance
+                    .read()
+                    .await
+                    .snapshot()
+                    .is_none_or(|latest| {
+                        latest.session_generation != state.session_generation
+                            || latest.state.installation_id != state.state.installation_id
+                    })
+                {
                     return Err("TERMINAL_INSPECTION_SESSION_CHANGED".into());
                 }
                 let reported =

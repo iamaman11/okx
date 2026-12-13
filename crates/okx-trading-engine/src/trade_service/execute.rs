@@ -1514,7 +1514,7 @@ impl TradeService {
             .governance
             .read()
             .await
-            .as_ref()
+            .snapshot()
             .ok_or("AUTHORITY_UNAVAILABLE")?
             .state
             .revision;
@@ -1651,7 +1651,7 @@ impl TradeService {
                 .governance
                 .read()
                 .await
-                .as_ref()
+                .snapshot()
                 .is_none_or(|v| v.state.revision != prepared.policy_revision as u64)
             {
                 return Err("POLICY_CHANGED_BEFORE_SEND".into());

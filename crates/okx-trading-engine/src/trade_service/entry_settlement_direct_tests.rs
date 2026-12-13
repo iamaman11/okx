@@ -101,7 +101,7 @@ async fn native_entry_preconditions_reject_before_financial_mutation() {
         .unwrap();
     let store = fixture._account.execution.store.clone();
     let risk = NativeRiskClient::local(NativeFinanceRisk::from_owner(fixture.owner.clone()));
-    let governance = RwLock::new(Some(fixture.authority.clone()));
+    let governance = RwLock::new(GovernanceState::Applied(fixture.authority.clone()));
     let before = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())

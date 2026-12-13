@@ -1688,17 +1688,18 @@ impl TradeService {
                             // RiskBook reservation. Reuse the sole full-cohort
                             // signed census, never simply subtract the old qty.
                             if position_qty > effective_protected {
-                                let aggregate_result = match self.governance.read().await.clone() {
-                                    Some(state) => self
-                                        .census_for_managed_protection_until(&state, deadline())
-                                        .await
-                                        .map(|_| ()),
-                                    None => {
-                                        Err(super::execute::ManagedProtectionCensusError::Denied(
-                                            "AUTHORITY_UNAVAILABLE".into(),
-                                        ))
-                                    }
-                                };
+                                let aggregate_result =
+                                    match self.governance.read().await.snapshot().cloned() {
+                                        Some(state) => self
+                                            .census_for_managed_protection_until(&state, deadline())
+                                            .await
+                                            .map(|_| ()),
+                                        None => Err(
+                                            super::execute::ManagedProtectionCensusError::Denied(
+                                                "AUTHORITY_UNAVAILABLE".into(),
+                                            ),
+                                        ),
+                                    };
                                 match aggregate_result {
                                 Ok(()) => {}
                                 Err(

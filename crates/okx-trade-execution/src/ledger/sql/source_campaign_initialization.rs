@@ -50,13 +50,19 @@ impl AccountStore {
                 receipt.kind == "NATIVE_CAMPAIGN_POLICY" && receipt.request_hash == hash,
                 "NATIVE_CAMPAIGN_POLICY_CONFLICT",
             )?;
+            let (revision, seq): (i64, i64) = tx.query_row(
+                "SELECT policy_revision,book_sequence FROM risk_meta WHERE installation_id=?1 AND campaign_id=?2",
+                params![installation, p.campaign_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            // A historical receipt proves that an earlier policy was
+            // committed, not that it is the current authorization.
+            require(
+                revision == sql_integer(p.policy_revision)?,
+                "POLICY_REVISION_CONFLICT",
+            )?;
             crate::risk::verify_unified_import_campaign(tx, installation, &p.campaign_id)
                 .map_err(StoreError::Invalid)?;
-            let seq: i64 = tx.query_row(
-                "SELECT book_sequence FROM risk_meta WHERE installation_id=?1 AND campaign_id=?2",
-                params![installation, p.campaign_id],
-                |r| r.get(0),
-            )?;
             return Ok(NativeCampaignPolicyReceipt {
                 policy_revision: p.policy_revision,
                 book_sequence: u64::try_from(seq)

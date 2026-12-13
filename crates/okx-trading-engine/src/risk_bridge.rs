@@ -22,6 +22,9 @@ enum FinanceMode {
 }
 
 impl NativeRiskClient {
+    pub(crate) fn is_active(&self) -> bool {
+        matches!(self.mode, FinanceMode::Active)
+    }
     pub(crate) fn finance_owner(&self) -> UnifiedFinanceHandle {
         self.backend.owner.clone()
     }

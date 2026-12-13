@@ -1,11 +1,11 @@
 //! Reject/release a never-sent intent through the sole financial owner.
 use super::{
-    RejectionOrigin, TradeOutcome, TradeService, deadline, err,
+    GovernanceState, RejectionOrigin, TradeOutcome, TradeService, deadline, err,
     execute::{ExecuteRiskReleaseState, completed_no_send_rejection},
     uncertain, uncertain_with_unproved_unsent_resolution,
 };
 use crate::{accounts::AccountResources, execution_store::ExecutionStore};
-use okx_ipc_contracts::{account_governance::CentralGovernanceSnapshot, accounts::Environment};
+use okx_ipc_contracts::accounts::Environment;
 use okx_trade_execution::StoredIntent;
 use serde::Serialize;
 use std::time::Instant;
@@ -32,7 +32,7 @@ pub(super) enum UnsentReleaseOutcome {
 }
 pub(super) struct UnsentReleaseDependencies<'a> {
     pub store: &'a ExecutionStore,
-    pub governance: &'a RwLock<Option<CentralGovernanceSnapshot>>,
+    pub governance: &'a RwLock<GovernanceState>,
     pub sql_deadline: fn() -> Instant,
 }
 pub(super) async fn release_unsent<P>(
@@ -50,12 +50,18 @@ pub(super) async fn release_unsent<P>(
         reservation_key: None,
     };
     let (owner, account) = deps.store.scope();
-    let state = deps.governance.read().await.clone().ok_or_else(|| {
-        failure(
-            UnsentReleaseStage::Authority,
-            "AUTHORITY_UNAVAILABLE".into(),
-        )
-    })?;
+    let state = deps
+        .governance
+        .read()
+        .await
+        .snapshot()
+        .cloned()
+        .ok_or_else(|| {
+            failure(
+                UnsentReleaseStage::Authority,
+                "AUTHORITY_UNAVAILABLE".into(),
+            )
+        })?;
     if state.state.installation_id != owner.installation_id() {
         return Err(failure(
             UnsentReleaseStage::Authority,

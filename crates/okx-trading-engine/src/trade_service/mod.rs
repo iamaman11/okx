@@ -82,13 +82,38 @@ mod terminal_release;
 mod terminal_release_trace;
 pub(crate) use terminal_release_trace::{TerminalReleaseRead, TerminalReleaseTrace};
 mod unsent_release;
+
+// The existing governance lock owns delivery state as well as the frame.
+// A confirmed policy receipt is not a reservation or venue-send grant.
+enum GovernanceState {
+    Unavailable,
+    Observed(CentralGovernanceSnapshot),
+    Applied(CentralGovernanceSnapshot),
+}
+impl GovernanceState {
+    fn snapshot(&self) -> Option<&CentralGovernanceSnapshot> {
+        match self {
+            Self::Unavailable => None,
+            Self::Observed(snapshot) | Self::Applied(snapshot) => Some(snapshot),
+        }
+    }
+
+    fn applied(&self) -> bool {
+        matches!(self, Self::Applied(_))
+    }
+
+    fn same_applied_content(&self, snapshot: &CentralGovernanceSnapshot) -> bool {
+        matches!(self, Self::Applied(current) if current.state == snapshot.state)
+    }
+}
+
 pub struct TradeService {
     accounts: Arc<AccountRuntimeRegistry>,
     public_ws: PublicWsHandle,
     risk: NativeRiskClient,
     #[cfg(test)]
     recorded_cash_submission: bool,
-    governance: RwLock<Option<CentralGovernanceSnapshot>>,
+    governance: RwLock<GovernanceState>,
     live_source: RwLock<Option<okx_market_runtime::live_source::LiveCandleSource>>,
     /// Non-authoritative polling schedule only; SQLite and RiskBook retain
     /// all decision, reservation, order, and financial state.
@@ -886,7 +911,7 @@ impl TradeService {
             risk,
             #[cfg(test)]
             recorded_cash_submission: false,
-            governance: RwLock::new(None),
+            governance: RwLock::new(GovernanceState::Unavailable),
             live_source: RwLock::new(None),
             recovery_schedule: Mutex::new(RecoverySchedule::default()),
             strategy_observations: Mutex::new(HashMap::new()),
@@ -918,52 +943,71 @@ impl TradeService {
             return Err("INSTALLATION_POLICY_MISMATCH".into());
         }
         let mut latest = self.governance.write().await;
-        if latest
-            .as_ref()
-            .is_some_and(|v| v.state.revision > snapshot.state.revision)
-        {
-            return Err("POLICY_REVISION_CONFLICT".into());
-        }
-        if latest.as_ref().is_some_and(|v| {
-            v.state.revision == snapshot.state.revision && v.state != snapshot.state
+        if latest.snapshot().is_some_and(|v| {
+            v.state.revision > snapshot.state.revision
+                || (v.state.revision == snapshot.state.revision && v.state != snapshot.state)
         }) {
             return Err("POLICY_REVISION_CONFLICT".into());
         }
-        // Serialize policy delivery. An initial Native policy may be observed
-        // before accounts connect, but it cannot grant financial permission.
-        // Execution independently requires the strict SQL policy application;
-        // failures retain the prior snapshot. No partial SQL policy is visible.
-
-        // A policy frame is the authoritative update.  Persist the campaign
-        // ceiling for every currently connected account before returning the
-        // frame acknowledgement, so a restart or read-only diagnostic cannot
-        // retain an older ceiling until somebody submits a trade.
-        // #510: once TradeService is constructed with the new LOCAL finance
-        // route, the original account_policy and RiskBook revision have ONE
-        // SQL transaction owner. Native rejection is FINAL, never a fallback
-        // to the legacy per-account writer loop.
-
-        let observation = self.risk.observe_required_governance(snapshot).await?;
-        // Transport observation never grants execution. The strict financial
-        // policy application still occurs at the account's authority gate.
-        if observation == crate::native_finance_risk::NativePolicyObservation::WaitingForAccounts {
-            eprintln!(
-                "OKX_NATIVE_POLICY_V1 state=WAITING_FOR_ACCOUNTS reason=NATIVE_CAMPAIGN_ACCOUNTS_NOT_CONNECTED"
-            );
+        // Identical content already acknowledged by the sole SQL owner.
+        // Reconnect metadata may change without creating a new policy epoch.
+        if self.risk.is_active() && latest.same_applied_content(snapshot) {
+            *latest = GovernanceState::Applied(snapshot.clone());
+            return Ok(());
         }
-        *latest = Some(snapshot.clone());
+        // A new policy can have committed even if its acknowledgement
+        // is lost. Retain the previous observation, but do not claim it
+        // remains applied until the SQL owner confirms the current revision.
+        if let GovernanceState::Applied(current) = &*latest {
+            *latest = GovernanceState::Observed(current.clone());
+        }
+        let observation = self.risk.observe_required_governance(snapshot).await?;
+        *latest = match observation {
+            crate::native_finance_risk::NativePolicyObservation::WaitingForAccounts => {
+                eprintln!(
+                    "OKX_NATIVE_POLICY_V1 state=WAITING_FOR_ACCOUNTS reason=NATIVE_CAMPAIGN_ACCOUNTS_NOT_CONNECTED"
+                );
+                GovernanceState::Observed(snapshot.clone())
+            }
+            crate::native_finance_risk::NativePolicyObservation::Applied => {
+                GovernanceState::Applied(snapshot.clone())
+            }
+        };
         Ok(())
     }
+
+    // Only a retained, not-yet-applied policy needs a strict application.
+    // Recheck under the original lock so maintenance and Execute cannot
+    // submit two applications of the same pending frame.
+    async fn require_applied_governance(&self) -> Result<CentralGovernanceSnapshot, String> {
+        {
+            let latest = self.governance.read().await;
+            if self.risk.is_active() && latest.applied() {
+                return latest
+                    .snapshot()
+                    .cloned()
+                    .ok_or("AUTHORITY_UNAVAILABLE".into());
+            }
+        }
+        let mut latest = self.governance.write().await;
+        let snapshot = latest.snapshot().cloned().ok_or("AUTHORITY_UNAVAILABLE")?;
+        if !self.risk.is_active() || !latest.applied() {
+            self.risk.apply_required_governance(&snapshot).await?;
+            *latest = GovernanceState::Applied(snapshot.clone());
+        }
+        Ok(snapshot)
+    }
+
     pub async fn diagnostic_access(&self, key: &str) -> Value {
         json!(self.diagnostic_access_typed(key).await)
     }
     pub(crate) async fn diagnostic_access_typed(&self, key: &str) -> DiagnosticAccess {
         let latest = self.governance.read().await;
-        Self::diagnostic_access_snapshot(latest.as_ref(), key)
+        Self::diagnostic_access_snapshot(latest.snapshot(), key)
     }
     pub(crate) fn diagnostic_access_now(&self, key: &str) -> DiagnosticAccess {
         match self.governance.try_read() {
-            Ok(latest) => Self::diagnostic_access_snapshot(latest.as_ref(), key),
+            Ok(latest) => Self::diagnostic_access_snapshot(latest.snapshot(), key),
             Err(_) => DiagnosticAccess::Busy {
                 state: "not_evaluated",
                 reason_code: "AUTHORITY_SNAPSHOT_BUSY",
@@ -1008,7 +1052,8 @@ impl TradeService {
             .governance
             .read()
             .await
-            .clone()
+            .snapshot()
+            .cloned()
             .ok_or("AUTHORITY_UNAVAILABLE")?;
         let response = self
             .risk
@@ -1047,7 +1092,8 @@ impl TradeService {
             .governance
             .read()
             .await
-            .clone()
+            .snapshot()
+            .cloned()
             .ok_or("AUTHORITY_UNAVAILABLE")?;
         let account = state
             .state
@@ -1057,8 +1103,13 @@ impl TradeService {
             .cloned()
             .ok_or("ACCOUNT_ACCESS_MISSING")?;
 
-        self.risk.apply_required_governance(&state).await?;
-        Ok((state, account))
+        let applied = self.require_applied_governance().await?;
+        if applied.state != state.state {
+            return Err("POLICY_CHANGED".into());
+        }
+        self.verify_applied_account_policy(r, &applied, Instant::now() + Duration::from_secs(2))
+            .await?;
+        Ok((applied, account))
     }
     fn verify_runtime_finance_route(&self, resource: &AccountResources) -> Result<(), String> {
         {
@@ -1086,7 +1137,8 @@ impl TradeService {
             .governance
             .read()
             .await
-            .clone()
+            .snapshot()
+            .cloned()
             .ok_or("AUTHORITY_UNAVAILABLE")?;
         if supplied.is_some_and(|proof| !proof.valid() || proof.state != state.state) {
             return Err("PREVIEW_AUTHORITY_NOT_APPLIED".into());
@@ -1098,18 +1150,26 @@ impl TradeService {
             .find(|a| a.account_key == r.configuration.account_key.wire())
             .cloned()
             .ok_or("ACCOUNT_ACCESS_MISSING")?;
-        let policy = r
-            .execution
-            .store
-            .account_policy(deadline())
-            .await
-            .map_err(err)?;
-        if !Self::sql_policy_receipt(&policy, Some(&state), &r.configuration.account_key.wire())
+        self.verify_applied_account_policy(r, &state, deadline())
+            .await?;
+        Ok((state, account))
+    }
+
+    // Current policy remains a physical read, not an in-memory permission.
+    // PREPARE/RESERVE/BEGIN_POST still perform their own atomic SQL guards.
+    async fn verify_applied_account_policy(
+        &self,
+        r: &AccountResources,
+        state: &CentralGovernanceSnapshot,
+        until: Instant,
+    ) -> Result<(), String> {
+        let policy = r.execution.store.account_policy(until).await.map_err(err)?;
+        if !Self::sql_policy_receipt(&policy, Some(state), &r.configuration.account_key.wire())
             .matches_governance()
         {
             return Err("NATIVE_SQL_POLICY_NOT_APPLIED".into());
         }
-        Ok((state, account))
+        Ok(())
     }
     fn sql_policy_receipt(
         policy: &okx_trade_execution::AccountPolicySnapshot,
@@ -1206,7 +1266,7 @@ impl TradeService {
                     let sql_receipt = match sql {
                         Ok(policy) => Self::sql_policy_receipt(
                             &policy,
-                            governance.as_ref(),
+                            governance.snapshot(),
                             &r.configuration.account_key.wire(),
                         ),
                         Err(_) => SqlPolicyReceipt::unavailable(),
@@ -1828,6 +1888,24 @@ mod governance_sql_proof_tests {
         }))
         .unwrap()
     }
+    #[test]
+    fn governance_redelivery_distinguishes_committed_content_from_pending_policy() {
+        let policy = fixture();
+        let mut reconnect = policy.clone();
+        reconnect.session_generation += 1;
+        reconnect.issued_at_ms += 1;
+        assert!(!GovernanceState::Unavailable.same_applied_content(&policy));
+        assert!(!GovernanceState::Observed(policy.clone()).same_applied_content(&policy));
+        let applied = GovernanceState::Applied(policy.clone());
+        assert!(applied.same_applied_content(&policy));
+        assert!(applied.same_applied_content(&reconnect));
+        let mut changed = policy.clone();
+        changed.state.accounts[0].explicit_pause = true;
+        assert!(!applied.same_applied_content(&changed));
+        changed.state.revision += 1;
+        assert!(!applied.same_applied_content(&changed));
+    }
+
     #[test]
     fn physical_policy_sql_receipt_matches_account_revision_and_fails_closed() {
         let governance = fixture();
