@@ -1018,7 +1018,7 @@ async fn reduce_added_position(
         ("0.09", None, "blocked"),
         ("0.1", Some("0.1"), "ack_source_pending"),
         ("0.1", Some("0.06"), "verified"),
-        ("0.1", Some("0.06"), "verified"),
+        ("0.1", None, "historical_terminal"),
     ] {
         get(
             feed,
@@ -1049,9 +1049,11 @@ async fn reduce_added_position(
                 }]),
             );
         };
-        stop(ADD_STOP, added_stop, sibling_size);
-        if let Some(size) = original_size {
-            stop(STOP, original_stop, size);
+        if expected != "historical_terminal" {
+            stop(ADD_STOP, added_stop, sibling_size);
+            if let Some(size) = original_size {
+                stop(STOP, original_stop, size);
+            }
         }
         if expected == "ack_source_pending" {
             feed.expect_current_public_clock();
@@ -1137,6 +1139,11 @@ async fn reduce_added_position(
                     "PROTECTION_SHRINK_OWNER_ONLY"
                 ))
             ));
+        } else if expected == "historical_terminal" {
+            assert_eq!(
+                status["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+                "{status}"
+            );
         } else {
             assert_eq!(
                 status["data"]["protection_adjustment"]["remaining_quantity"],
@@ -1228,7 +1235,7 @@ async fn retire_reduced_origin(
         ("canceled", "blocked", "unexpected-child", false),
         ("canceled", "blocked", "", true),
         ("canceled", "retired", "", false),
-        ("canceled", "retired", "", false),
+        ("canceled", "historical_terminal", "", false),
     ]
     .into_iter()
     .enumerate()
@@ -1246,26 +1253,28 @@ async fn retire_reduced_origin(
         snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
         snapshot_for_side(feed, INSTRUMENT, "99.9985", "0.1", direction);
         history_for_side(feed, INSTRUMENT, None, direction);
-        get(
-            feed,
-            "fixture-executor-a",
-            "/api/v5/trade/order-algo",
-            vec![("algoClOrdId", added_stop)],
-            json!([{"instId":INSTRUMENT,"algoId":ADD_STOP,"algoClOrdId":added_stop,
-                "state":"live","sz":"0.1","side":direction.exit(),"posSide":direction.position(),
-                "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
-                "slTriggerPxType":"mark","slOrdPx":"-1"}]),
-        );
-        get(
-            feed,
-            "fixture-executor-a",
-            "/api/v5/trade/order-algo",
-            vec![("algoClOrdId", original_stop)],
-            json!([{"instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":original_stop,
-                "state":state,"sz":"0.06","side":direction.exit(),"posSide":direction.position(),
-                "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
-                "slTriggerPxType":"mark","slOrdPx":"-1","ordId":child,"uTime":canceled_at.unwrap_or(at).to_string()}]),
-        );
+        if expected != "historical_terminal" {
+            get(
+                feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order-algo",
+                vec![("algoClOrdId", added_stop)],
+                json!([{"instId":INSTRUMENT,"algoId":ADD_STOP,"algoClOrdId":added_stop,
+                    "state":"live","sz":"0.1","side":direction.exit(),"posSide":direction.position(),
+                    "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
+                    "slTriggerPxType":"mark","slOrdPx":"-1"}]),
+            );
+            get(
+                feed,
+                "fixture-executor-a",
+                "/api/v5/trade/order-algo",
+                vec![("algoClOrdId", original_stop)],
+                json!([{"instId":INSTRUMENT,"algoId":STOP,"algoClOrdId":original_stop,
+                    "state":state,"sz":"0.06","side":direction.exit(),"posSide":direction.position(),
+                    "tdMode":"cross","ordType":"conditional","slTriggerPx":direction.stop(),
+                    "slTriggerPxType":"mark","slOrdPx":"-1","ordId":child,"uTime":canceled_at.unwrap_or(at).to_string()}]),
+            );
+        }
         if phase == 0 {
             feed.expect_current_public_clock();
             feed.expect_post(RecordedPost {
@@ -1275,7 +1284,7 @@ async fn retire_reduced_origin(
                 raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
             });
         }
-        if state == "canceled" && child.is_empty() {
+        if expected != "historical_terminal" && state == "canceled" && child.is_empty() {
             if pending {
                 inventory_for_side(
                     feed,
@@ -1329,7 +1338,7 @@ async fn retire_reduced_origin(
             )
             .await
             .unwrap();
-        if expected == "retired" {
+        if matches!(expected, "retired" | "historical_terminal") {
             let receipt = receipt.unwrap();
             let proof: okx_trade_execution::ProtectionRetirementEvidence =
                 serde_json::from_str(&receipt.result_ref).unwrap();

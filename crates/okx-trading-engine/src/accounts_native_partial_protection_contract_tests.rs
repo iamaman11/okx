@@ -546,18 +546,20 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     for (size, expected) in [
         ("0.1", "ack_source_pending"),
         ("0.06", "verified"),
-        ("0.06", "verified"),
+        ("0.06", "historical_terminal"),
     ] {
         reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
         status_finance_for_contract(&fixture.feed, instrument, "99.9993", "0.06", direction);
-        live_stop_for_contract(
-            &fixture.feed,
-            instrument,
-            &stop_client,
-            size,
-            "live",
-            direction,
-        );
+        if expected != "historical_terminal" {
+            live_stop_for_contract(
+                &fixture.feed,
+                instrument,
+                &stop_client,
+                size,
+                "live",
+                direction,
+            );
+        }
         let readback = status(&fixture, reduction).await;
         assert_eq!(
             readback["data"]["protection_adjustment"]["state"], expected,
@@ -565,14 +567,14 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
         );
         assert_eq!(
             readback["data"]["central_release"]["state"],
-            if expected == "verified" {
+            if expected != "ack_source_pending" {
                 "verified"
             } else {
                 "pending"
             },
             "{readback}"
         );
-        if expected == "verified" {
+        if expected != "ack_source_pending" {
             assert_eq!(
                 readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{readback}"
@@ -655,6 +657,42 @@ async fn partial_reduce(direction: LifecycleSide, dated: bool) {
     }
     close_market_for_instrument(&socket, &public, 4, instrument).await;
     repeat_partial_reduce(&fixture, instrument, &entry, &stop_client, direction, dated).await;
+
+    // The first operation remains complete after a later reduction changes
+    // the same stop. It must not read or amend that stop as if still 0.06.
+    reduce_order_for_contract(&fixture.feed, instrument, reduced_at, direction);
+    status_finance_for_contract(&fixture.feed, instrument, "99.9992", "0.04", direction);
+    let historical = status(&fixture, reduction).await;
+    assert_eq!(
+        historical["data"]["protection_adjustment"]["state"], "historical_terminal",
+        "{historical}"
+    );
+    assert_eq!(
+        historical["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
+        "{historical}"
+    );
+    assert_eq!(
+        historical["data"]["financial_complete"], true,
+        "{historical}"
+    );
+    let (owner, account_key) = fixture._account.execution.store.scope();
+    assert!(matches!(
+        owner
+            .verified_reduce_terminal_receipt(
+                Instant::now() + Duration::from_secs(3),
+                account_key.into(),
+                reduction.into(),
+                CLOSE_ORDER.into(),
+                Decimal::new(2, 2),
+                reduced_at,
+            )
+            .await,
+        Err(okx_trade_execution::StoreError::Invalid(
+            "LOCAL_REDUCE_TERMINAL_PROOF_INVALID"
+        ))
+    ));
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 5);
+    assert_reserved_contract_lot(&fixture, instrument, &entry, Decimal::new(4, 2)).await;
     assert_eq!(
         fixture
             .owner
@@ -772,7 +810,7 @@ async fn repeat_partial_reduce(
         ("0.06", "ack_source_pending", Decimal::new(6, 2)),
         ("0.06", "ack_source_pending", Decimal::new(6, 2)),
         ("0.04", "verified", Decimal::new(4, 2)),
-        ("0.04", "verified", Decimal::new(4, 2)),
+        ("0.04", "historical_terminal", Decimal::new(4, 2)),
     ] {
         reduce_order_for_size(
             &fixture.feed,
@@ -783,14 +821,16 @@ async fn repeat_partial_reduce(
             direction,
         );
         status_finance_for_contract(&fixture.feed, instrument, "99.9992", "0.04", direction);
-        live_stop_for_contract(
-            &fixture.feed,
-            instrument,
-            stop_client,
-            size,
-            "live",
-            direction,
-        );
+        if expected != "historical_terminal" {
+            live_stop_for_contract(
+                &fixture.feed,
+                instrument,
+                stop_client,
+                size,
+                "live",
+                direction,
+            );
+        }
         let readback = status(fixture, reduction).await;
         assert_eq!(
             readback["data"]["protection_adjustment"]["state"], expected,
@@ -798,14 +838,14 @@ async fn repeat_partial_reduce(
         );
         assert_eq!(
             readback["data"]["central_release"]["state"],
-            if expected == "verified" {
+            if expected != "ack_source_pending" {
                 "verified"
             } else {
                 "pending"
             },
             "{readback}"
         );
-        if expected == "verified" {
+        if expected != "ack_source_pending" {
             assert_eq!(
                 readback["data"]["central_release"]["proof"], "LOCAL_REDUCE_TERMINAL_RELEASE",
                 "{readback}"

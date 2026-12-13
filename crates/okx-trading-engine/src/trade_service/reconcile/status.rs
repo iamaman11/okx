@@ -162,6 +162,11 @@ pub(super) enum ProtectionRemediation {
 #[serde(untagged)]
 enum ProtectionAdjustment {
     Shrink(super::super::protection_resize::ProtectionResizeReadback),
+    HistoricalTerminal {
+        state: &'static str,
+        source_digest: String,
+        no_second_post: bool,
+    },
     Blocked {
         state: &'static str,
         reason_code: String,
@@ -178,7 +183,7 @@ impl ProtectionAdjustment {
         match self {
             Self::Blocked { .. } => true,
             Self::Shrink(readback) => readback.is_pending(),
-            Self::NotApplicable { .. } => false,
+            Self::HistoricalTerminal { .. } | Self::NotApplicable { .. } => false,
         }
     }
 }
@@ -1899,12 +1904,36 @@ impl TradeService {
         } else {
             IncrementalEntrySettlement::NotEvaluated
         };
-        let protection_adjustment = if financial
+        let filled_reduce = financial
             && !i.risk_increase
             && i.plan.operation == "reduce"
-            && i.state == IntentState::Filled
-            && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO)
-        {
+            && i.state == IntentState::Filled;
+        let historical_reduce = if filled_reduce {
+            let venue = order.as_ref().ok_or("REDUCE_VENUE_READBACK_MISSING")?;
+            let filled = verified_order_readback(&i, venue)?;
+            let venue_at = verified_terminal_order_update_time(&i, Some(venue))?;
+            let (owner, account) = r.execution.store.scope();
+            owner
+                .verified_reduce_terminal_receipt(
+                    deadline(),
+                    account.into(),
+                    i.intent_id.clone(),
+                    venue.order_id.clone(),
+                    filled,
+                    venue_at,
+                )
+                .await
+                .map_err(err)?
+        } else {
+            None
+        };
+        let protection_adjustment = if let Some(source_digest) = historical_reduce {
+            ProtectionAdjustment::HistoricalTerminal {
+                state: "historical_terminal",
+                source_digest,
+                no_second_post: true,
+            }
+        } else if filled_reduce && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO) {
             match self
                 .shrink_stop_after_reduce(
                     r,
@@ -1970,6 +1999,14 @@ impl TradeService {
                 failure: None,
                 diagnostic_reference: None,
                 diagnostic: None,
+            }
+        } else if matches!(
+            &protection_adjustment,
+            ProtectionAdjustment::HistoricalTerminal { .. }
+        ) {
+            CentralRelease::Verified {
+                proof: Some("LOCAL_REDUCE_TERMINAL_RELEASE"),
+                diagnostic_reference: None,
             }
         } else if i.state.terminal() && financial {
             CentralRelease::from_terminal(

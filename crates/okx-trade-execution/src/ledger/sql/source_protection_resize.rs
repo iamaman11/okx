@@ -479,6 +479,56 @@ impl AccountStore {
         Ok((fee, count, proof))
     }
 
+    /// Replay the completed local operation, not a reconstruction of its old
+    /// stop sizes from today's lots. The immutable billed execution must
+    /// still match the original owner receipt; no current protection claim.
+    pub(crate) fn verified_reduce_terminal_receipt_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        id: &str,
+        order_id: &str,
+        filled: Decimal,
+        venue_at: i64,
+    ) -> StoreResult<Option<String>> {
+        let receipt =
+            Self::operation_sql(db, Some(scope), &format!("local-terminal-release:{id}"))?;
+        let released: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM risk_receipts WHERE installation_id=?1
+             AND account_key=?2 AND intent_id=?3 AND state='RELEASED'
+             AND reservation_key='local:'||intent_id)",
+            params![scope.0, scope.1, id],
+            |r| r.get(0),
+        )?;
+        let Some(receipt) = receipt else {
+            if released {
+                return Err(StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISSING"));
+            }
+            return Ok(None);
+        };
+        let invalid = || StoreError::Invalid("LOCAL_REDUCE_RECEIPT_MISMATCH");
+        let intent =
+            Self::find_intent_sql(db, Some(scope), "intent_id", id)?.ok_or_else(invalid)?;
+        let local =
+            Self::reservation_receipt_sql(db, Some(scope), id, CentralReceiptView::Retained)?
+                .ok_or_else(invalid)?;
+        let (fee, count, proof) =
+            Self::prove_local_partial_reduce_sql(db, Some(scope), id, order_id, filled, venue_at)?;
+        if !released
+            || local.requested_loss_usd != Decimal::ZERO
+            || local.reservation_key != format!("local:{id}")
+            || local.plan_hash != intent.plan_hash
+            || receipt.kind != "LOCAL_TERMINAL_RELEASE"
+            || receipt.request_hash != intent.request_hash
+            || receipt.result_ref != proof
+            || receipt.committed_at <= 0
+            || count == 0
+            || fee > Decimal::ZERO
+        {
+            return Err(invalid());
+        }
+        Ok(Some(proof))
+    }
+
     /// Finalize ONLY the reduction's zero-loss local marker. The signed
     /// remaining position and all original protection proofs must agree
     /// with the current SQL lots inside the same immediate transaction.

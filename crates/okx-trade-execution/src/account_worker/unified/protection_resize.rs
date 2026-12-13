@@ -60,6 +60,33 @@ impl UnifiedFinanceHandle {
         .await
     }
 
+    /// Read the immutable local terminal receipt in one owner snapshot.
+    pub async fn verified_reduce_terminal_receipt(
+        &self,
+        deadline: Instant,
+        account: String,
+        reduction_id: String,
+        order_id: String,
+        filled: rust_decimal::Decimal,
+        venue_at: i64,
+    ) -> StoreResult<Option<String>> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::verified_reduce_terminal_receipt_sql(
+                &tx,
+                (&installation, &account),
+                &reduction_id,
+                &order_id,
+                filled,
+                venue_at,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
     /// A local reducing order has no central grant. Retire its marker
     /// only after the original owner confirms every allocated stop.
     pub async fn acknowledge_verified_partial_reduce(
