@@ -234,6 +234,32 @@ pub(super) fn verify_post_held_entry_sources(
     Ok(())
 }
 
+/// Bind the same immutable plan, reservation and causal census for every
+/// central BEGIN_POST command. Product owners still verify their own terms.
+pub(super) fn begin_post_command(
+    state: &CentralGovernanceSnapshot,
+    client_order_id: &str,
+    plan_hash: &str,
+    reservation_key: &str,
+    sequence: u64,
+    census: NativeRiskCensus,
+    causal_proof: CausalPostProof,
+) -> Result<RiskCommand, String> {
+    Ok(build_risk_command(
+        state,
+        format!("fence_{client_order_id}"),
+        RiskCommandAction::BeginPost {
+            reservation_key: reservation_key.to_owned(),
+            plan_sha256: plan_hash.to_owned(),
+            policy_revision: state.state.revision,
+            expected_risk_book_sequence: sequence,
+            source_proof_sha256: digest(&census)?,
+            census,
+            causal_proof,
+        },
+    ))
+}
+
 impl TradeService {
     // PREPARED is already durable when this phase starts. Only native,
     // authenticated price/fee/funds sources may produce the immutable quote
@@ -582,19 +608,15 @@ impl TradeService {
                     Some(&selected),
                 )
                 .await?;
-            let command = self.risk_command(
+            let command = begin_post_command(
                 state,
-                format!("fence_{}", intent.client_order_id),
-                RiskCommandAction::BeginPost {
-                    reservation_key: key.clone(),
-                    plan_sha256: intent.plan_hash.clone(),
-                    policy_revision: state.state.revision,
-                    expected_risk_book_sequence: sequence,
-                    source_proof_sha256: digest(&census)?,
-                    census,
-                    causal_proof,
-                },
-            );
+                &intent.client_order_id,
+                &intent.plan_hash,
+                &key,
+                sequence,
+                census,
+                causal_proof,
+            )?;
 
             let strategy_finance = if intent.plan.strategy_instance == "manual" {
                 None
@@ -683,6 +705,52 @@ impl TradeService {
             }
         }
         Err("CENTRAL_RISK_CAS_BUSY_NO_POST".into())
+    }
+
+    // The SQL owner alone owns the durable reduction marker and its one-time
+    // POST claim. Never manufacture a second grant if the existing claim was
+    // consumed or its outcome cannot be proven.
+    #[allow(clippy::too_many_arguments)] // All fields are bound to one SQL intent.
+    pub(super) async fn claim_local_reduction_send(
+        &self,
+        r: &AccountResources,
+        state: &CentralGovernanceSnapshot,
+        plan: &IntentPlan,
+        prepared: &StoredIntent,
+        strategy_instance: &str,
+        id: &str,
+        until: Instant,
+    ) -> Result<Option<okx_trade_execution::CommittedVenueSend>, String> {
+        let receipt = CentralReceipt {
+            reservation_key: format!("local:{}", id),
+            account_key: r.configuration.account_key.wire(),
+            installation_id: self.accounts.installation_id().into(),
+            instance_id: Some(strategy_instance.to_owned()),
+            intent_id: id.to_owned(),
+            plan_hash: prepared.plan_hash.clone(),
+            policy_revision: state.state.revision as i64,
+            receipt_hash: digest(prepared)?,
+            requested_loss_usd: plan.planned_loss_usd,
+            conversion_digest: digest(plan)?,
+        };
+        let (owner, account) = r.execution.store.scope();
+        owner
+            .reserve_and_claim_local_reduction_send(until, account.to_owned(), receipt)
+            .await
+            .map_err(err)
+    }
+
+    pub(super) fn risk_reservation_key<P>(&self, r: &AccountResources, intent: &StoredIntent<P>) -> String {
+        [
+            "okx",
+            "real",
+            r.configuration.account_key.verified_uid.as_str(),
+            "continuous_engine",
+            intent.intent_id.as_str(),
+        ]
+        .iter()
+        .map(|x| format!("{}:{}", x.len(), x))
+        .collect::<String>()
     }
 }
 

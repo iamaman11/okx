@@ -1,12 +1,54 @@
 //! One owner for pre-reserve, post-HELD, protection and terminal-release
 //! cohort census. Source proof is not permission to send an exchange order.
 use super::admission_source::{PostHeldSelected, verify_post_held_selected};
-use super::execute::{
-    ManagedProtectionCensusError, classify_managed_protection_census_error, native_process_incarnation,
-    position_mismatch_reason,
-};
+use super::execute::native_process_incarnation;
 use super::*;
 use std::str::FromStr;
+
+// A more recent SQL fill cannot be judged against an older signed
+// venue-position observation. This is only SOURCE PENDING, never proof of
+// attribution or permission to increase risk.
+pub(super) const POSITION_SOURCE_BEFORE_SQL_FILL: &str = "COHORT_POSITION_SOURCE_BEFORE_SQL_FILL";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ManagedProtectionCensusError {
+    SourceBeforeLedgerFill,
+    PendingPeerPost,
+    Denied(String),
+}
+
+// New risk must still fail the complete census. For an ALREADY owned
+// position with its own independently checked live stop, a different
+// SQL intent in POSTING/UNKNOWN is an unresolved outcome, not proof
+// that this owned stop failed. Never turn that uncertainty into an
+// unverified emergency reduction. The positive protection test and
+// all other denial reasons remain unchanged.
+pub(super) fn classify_managed_protection_census_error(
+    reason: String,
+) -> ManagedProtectionCensusError {
+    match reason.as_str() {
+        POSITION_SOURCE_BEFORE_SQL_FILL => ManagedProtectionCensusError::SourceBeforeLedgerFill,
+        "COHORT_UNRESOLVED_POST_OUTCOME" => ManagedProtectionCensusError::PendingPeerPost,
+        _ => ManagedProtectionCensusError::Denied(reason),
+    }
+}
+
+pub(super) fn position_mismatch_reason(
+    venue_update_ms: Option<&str>,
+    newest_sql_lot_opened_ms: Option<i64>,
+) -> &'static str {
+    let venue_time = venue_update_ms
+        .and_then(|timestamp| timestamp.parse::<i64>().ok())
+        .filter(|timestamp| *timestamp > 0);
+    if venue_time
+        .zip(newest_sql_lot_opened_ms)
+        .is_some_and(|(venue, sql)| sql > venue)
+    {
+        POSITION_SOURCE_BEFORE_SQL_FILL
+    } else {
+        "UNATTRIBUTED_EXCHANGE_POSITION"
+    }
+}
 
 /// Assemble only signed venue objects from this original account scope.
 fn census_request(

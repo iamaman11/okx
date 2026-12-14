@@ -1696,7 +1696,7 @@ impl TradeService {
                                             .await
                                             .map(|_| ()),
                                         None => Err(
-                                            super::execute::ManagedProtectionCensusError::Denied(
+                                            super::census::ManagedProtectionCensusError::Denied(
                                                 "AUTHORITY_UNAVAILABLE".into(),
                                             ),
                                         ),
@@ -1704,7 +1704,7 @@ impl TradeService {
                                 match aggregate_result {
                                 Ok(()) => {}
                                 Err(
-                                    super::execute::ManagedProtectionCensusError::SourceBeforeLedgerFill,
+                                    super::census::ManagedProtectionCensusError::SourceBeforeLedgerFill,
                                 ) => {
                                     // A signed venue position older than an already
                                     // committed SQL fill cannot prove a missing stop
@@ -1715,7 +1715,7 @@ impl TradeService {
                                         "MANAGED_AGGREGATE_SOURCE_PENDING_V1:POSITION_BEFORE_SQL_FILL"
                                     );
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::PendingPeerPost) => {
+                                Err(super::census::ManagedProtectionCensusError::PendingPeerPost) => {
                                     // Another SQL intent is POSTING/UNKNOWN. Its venue
                                     // outcome and any attached protection are unresolved,
                                     // not a verified failure of this intent's live stop.
@@ -1727,7 +1727,7 @@ impl TradeService {
                                         "MANAGED_AGGREGATE_SOURCE_PENDING_V1:COHORT_UNRESOLVED_POST_OUTCOME"
                                     );
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::Denied(reason))
+                                Err(super::census::ManagedProtectionCensusError::Denied(reason))
                                     if reason == "UNATTRIBUTED_EXCHANGE_POSITION" => {
                                     // This branch already verified this intent's exact
                                     // live stop and committed its protection receipt.
@@ -1737,7 +1737,7 @@ impl TradeService {
                                     // authorize a safety close of these owned lots.
                                     aggregate_protection_blocker = Some(reason);
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::Denied(reason)) => {
+                                Err(super::census::ManagedProtectionCensusError::Denied(reason)) => {
                                     eprintln!("MANAGED_AGGREGATE_CENSUS_DENIAL_V1:{reason}");
                                     protection_failed = true;
                                     protection_failure_observed_at = Some(Instant::now());
