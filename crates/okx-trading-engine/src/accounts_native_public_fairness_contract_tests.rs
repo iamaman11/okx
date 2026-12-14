@@ -2,7 +2,7 @@
 //! A's inventory remains available to the original whole-cohort census; this
 //! witnesses that single HTTP boundary, not an unavailable account or venue.
 use super::filled_fixture::{
-    INSTRUMENT, keep_captured_readiness_current, opened_market, opened_market_with_public_client,
+    INSTRUMENT, keep_captured_readiness_current, opened_market_with_public_client,
     stop_captured_readiness,
 };
 use super::*;
@@ -45,15 +45,26 @@ fn leverage(feed: &RecordedAccountHttp, actor: &str) {
     });
 }
 
+// Both two-account scenarios can outlive the initially published rules.
+// Serve the same finite complete reference through the real refresh path.
+fn fairness_reference() -> okx_api::OkxPublicClient {
+    okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_held() {
     let mut fixture = fixture_for_accounts(&["a", "b"]).await;
-    let (stop, market, _socket, _public) = opened_market(&mut fixture).await;
+    let (stop, market, _socket, _public) =
+        opened_market_with_public_client(&mut fixture, Some(fairness_reference())).await;
     let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
-    fixture
-        .market_boundary
-        .market_updates_expected
-        .store(4, Ordering::SeqCst);
+    // B's planner needs fresh books BEFORE its first inventory scan. When A
+    // waits for a slow commit, B cannot rely on its own later scan to wake it.
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let mut callers = Vec::new();
     let mut gates = Vec::new();
     for label in ["a", "b"] {
@@ -82,7 +93,12 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
         tokio::select! {
             biased;
             entered = tokio::time::timeout(Duration::from_secs(8), gate.entered.notified()) => {
-                entered.expect("actual account fee read must block only after its original HELD");
+                if entered.is_err() {
+                    let scans = fixture.market_boundary.independent_inventory_scans.load(Ordering::SeqCst);
+                    let fees_left = fixture.market_boundary.planning_fee_skip.load(Ordering::SeqCst);
+                    eprintln!("NATIVE_FAIRNESS_GATE account={label} inventory_scans={scans} pre_held_fee_reads_left={fees_left}");
+                }
+                entered.expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
             }
             result = &mut caller => {
                 let reason = match &result {
@@ -97,9 +113,21 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
                 panic!("account {label} returned before its original HELD fee gate: {result:?}");
             }
         }
+        assert_eq!(
+            fixture
+                .market_boundary
+                .independent_inventory_scans
+                .load(Ordering::SeqCst),
+            2 * (callers.len() + 1),
+            "each reserve must read both original account inventories before HELD"
+        );
         callers.push(caller);
         gates.push(gate);
     }
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
     let b = fixture.registry.resolve("fixture-b").await.unwrap();
     let key_a = a.configuration.account_key.wire();
@@ -249,14 +277,8 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
 #[tokio::test]
 async fn risk_book_contract_native_public_b_executes_and_keeps_reserve_while_a_source_blocked() {
     let mut fixture = fixture_for_accounts(&["a", "b"]).await;
-    let reference = okx_api::OkxPublicClient::with_http_transport(
-        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
-        okx_api::RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
-    )
-    .unwrap();
     let (stop, market, _socket, _public) =
-        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+        opened_market_with_public_client(&mut fixture, Some(fairness_reference())).await;
     let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     // A pre-reserve plus B pre-reserve and post-HELD each read both accounts.
     // The raw venue stream is independent of all six inventory scans.
