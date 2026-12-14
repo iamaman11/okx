@@ -144,11 +144,7 @@ fn terminal_order_and_unsettled_release_are_not_complete() {
         retry_create: false,
     };
     assert_eq!(
-        unresolved_terminal_or_compensation(
-            &IntentState::Filled,
-            &verified,
-            Some(&compensation),
-        ),
+        unresolved_terminal_or_compensation(&IntentState::Filled, &verified, Some(&compensation),),
         Some("PROTECTION_COMPENSATION_PENDING")
     );
     assert_eq!(

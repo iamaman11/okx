@@ -1,4 +1,7 @@
 use super::*;
+use crate::trade_service::submission::{
+    PlaceAckVerdict, completion_ack_verdict, place_ack_verdict, validate_generation,
+};
 
 #[test]
 fn execute_typed_no_send_rejections_preserve_exact_public_wire() {
@@ -87,11 +90,10 @@ fn execute_typed_exchange_rejection_preserves_null_and_bound_receipt() {
     );
 
     let bound = central_binding_fixture(RiskDecisionStatus::Held);
-    let with_central =
-        completed_bound_exchange_rejection("intent_bound", "51000", Some(&bound))
-            .unwrap()
-            .into_wire()
-            .unwrap();
+    let with_central = completed_bound_exchange_rejection("intent_bound", "51000", Some(&bound))
+        .unwrap()
+        .into_wire()
+        .unwrap();
     assert_eq!(
         with_central["data"]["central_reservation"],
         serde_json::to_value(&bound).unwrap()
@@ -469,8 +471,7 @@ fn e1_held_entry_sources_reject_tampering_and_stale_tariffs() {
     // A post-HELD source check also needs fresh own collateral and
     // borrowing evidence: fee/spec/FX parity alone never grants POST.
     let mut held =
-        entry_budget::EntryCostProof::source_valued_candidate(known.clone(), &fx, t + 1)
-            .unwrap();
+        entry_budget::EntryCostProof::source_valued_candidate(known.clone(), &fx, t + 1).unwrap();
     let source_digest = "c".repeat(64);
     held.extra_immediate_fees = entry_budget::EntryCostEvidence::NotApplicable {
         basis: "test-fee-source",
@@ -540,14 +541,7 @@ fn e1_held_entry_sources_reject_tampering_and_stale_tariffs() {
         Err("ENTRY_FEE_SOURCE_SCOPE_MISMATCH".into())
     );
     assert_eq!(
-        verify_post_held_entry_sources(
-            &quote,
-            &fee,
-            "reference-1",
-            dec("2").unwrap(),
-            &fx,
-            t + 1
-        ),
+        verify_post_held_entry_sources(&quote, &fee, "reference-1", dec("2").unwrap(), &fx, t + 1),
         Err("POST_ENTRY_FEE_OR_SPEC_CHANGED".into())
     );
     quote.fee_generation = "tampered".into();
@@ -702,9 +696,7 @@ fn e2_census_zero_external_risk_requires_exact_managed_coverage() {
         certified_managed_external_exposure(["0"].into_iter(), 0, 0, 0, 1, 0),
         Err("COHORT_UNMANAGED_EXTERNAL_EXPOSURE".into())
     );
-    assert!(
-        certified_managed_external_exposure(["unknown"].into_iter(), 0, 0, 0, 0, 0).is_err()
-    );
+    assert!(certified_managed_external_exposure(["unknown"].into_iter(), 0, 0, 0, 0, 0).is_err());
     assert_eq!(
         certified_managed_external_exposure(std::iter::empty::<&str>(), 0, 0, 0, 0, 0,),
         Ok("0")
