@@ -49,6 +49,24 @@ pub(super) enum IncrementalEntrySettlement {
 }
 
 impl IncrementalEntrySettlement {
+    fn from_owner(
+        result: Result<
+            entry_settlement::EntrySettlementOutcome,
+            entry_settlement::EntrySettlementError,
+        >,
+    ) -> Self {
+        match result {
+            Ok(_) => Self::VerifiedOrNoChange,
+            Err(reason) => Self::Pending {
+                reason_code: reason.reason_code,
+                stage: reason.stage,
+                kind: reason.kind,
+                intent_id: reason.intent_id,
+                intent_revision: reason.intent_revision,
+            },
+        }
+    }
+
     fn is_pending(&self) -> bool {
         matches!(self, Self::Pending { .. })
     }
@@ -762,14 +780,7 @@ impl TradeService {
                         Ok(entry_settlement::EntrySettlementOutcome::NotApplicable) => {
                             IncrementalEntrySettlement::NotEvaluated
                         }
-                        Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
-                        Err(reason) => IncrementalEntrySettlement::Pending {
-                            reason_code: reason.reason_code,
-                            stage: reason.stage,
-                            kind: reason.kind,
-                            intent_id: reason.intent_id,
-                            intent_revision: reason.intent_revision,
-                        },
+                        result => IncrementalEntrySettlement::from_owner(result),
                     },
                     Err(reason) => IncrementalEntrySettlement::Pending {
                         reason_code: crate::diagnostics::safe_code(
@@ -1783,26 +1794,18 @@ impl TradeService {
                 IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
             )
         {
-            match entry_settlement::settle_incremental_entry(
-                &r.configuration.account_key,
-                &i,
-                order.as_ref(),
-                &r.execution.store,
-                &self.risk,
-                &self.governance,
-                deadline,
+            IncrementalEntrySettlement::from_owner(
+                entry_settlement::settle_incremental_entry(
+                    &r.configuration.account_key,
+                    &i,
+                    order.as_ref(),
+                    &r.execution.store,
+                    &self.risk,
+                    &self.governance,
+                    deadline,
+                )
+                .await,
             )
-            .await
-            {
-                Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
-                Err(reason) => IncrementalEntrySettlement::Pending {
-                    reason_code: reason.reason_code,
-                    stage: reason.stage,
-                    kind: reason.kind,
-                    intent_id: reason.intent_id,
-                    intent_revision: reason.intent_revision,
-                },
-            }
         } else {
             IncrementalEntrySettlement::NotEvaluated
         };
@@ -1949,85 +1952,7 @@ impl TradeService {
                 .await
                 .map_err(err)?
         };
-        // Expose the immutable, cursor-covered source ledger for this intent,
-        // not an estimate from venue order status or a permission to settle
-        // central USD entry spend. Missing coverage remains explicitly blocked.
-        let entry_fill_evidence = if financial && i.risk_increase {
-            let evidence_id = i.intent_id.clone();
-            let source_result = async {
-                let partition =
-                    okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-                        .ok_or(okx_trade_execution::StoreError::Invalid(
-                            "ENTRY_FILL_COVERAGE_UNPROVEN",
-                        ))?
-                        .fill_partition();
-                let cursor = r
-                    .execution
-                    .store
-                    .cursor(deadline(), "fills".into(), partition.into())
-                    .await?
-                    .ok_or(okx_trade_execution::StoreError::Invalid(
-                        "ENTRY_FILL_COVERAGE_UNPROVEN",
-                    ))?;
-                r.execution
-                    .store
-                    .intent_fill_cost_evidence(deadline(), evidence_id, cursor.watermark)
-                    .await
-            }
-            .await;
-            match source_result {
-                Ok(source) => match order.as_ref() {
-                    Some(observed) => match verify_venue_fill_coverage(&i, &source, observed) {
-                        Ok(()) => {
-                            // The independent venue order proves the
-                            // filled quantity, not that the venue has
-                            // published its final fee bill. Cross-check
-                            // each raw fill's fee with the SAME account
-                            // finance event linked by a real bill.
-                            let bill_id = i.intent_id.clone();
-                            let through = source.covered_through;
-                            match r
-                                .execution
-                                .store
-                                .intent_fee_bill_evidence(deadline(), bill_id, through)
-                                .await
-                            {
-                                Ok(billed) => {
-                                    EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
-                                        scope: "USDT_fee_bill_source_link_only",
-                                        final_bill_and_margin_debit_proven: false,
-                                        all_in_entry_cost_proven: false,
-                                        source: billed,
-                                    }
-                                }
-                                Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
-                                    scope: "USDT_fill_notional_and_fee_only",
-                                    all_in_entry_cost_proven: false,
-                                    reason_code: err(reason),
-                                    source,
-                                },
-                            }
-                        }
-                        Err(reason) => EntryFillEvidence::Incomplete {
-                            all_in_entry_cost_proven: false,
-                            reason_code: reason,
-                        },
-                    },
-                    None => EntryFillEvidence::Incomplete {
-                        all_in_entry_cost_proven: false,
-                        reason_code: "ENTRY_FILL_VENUE_ORDER_UNAVAILABLE".into(),
-                    },
-                },
-                Err(reason) => EntryFillEvidence::Incomplete {
-                    all_in_entry_cost_proven: false,
-                    reason_code: err(reason),
-                },
-            }
-        } else {
-            EntryFillEvidence::NotEvaluated {
-                all_in_entry_cost_proven: false,
-            }
-        };
+        let entry_fill_evidence = read_entry_fill_evidence(r, &i, order.as_ref(), financial).await;
         let entry_fill_pending =
             entry_fill_finance_pending(i.risk_increase, verified_zero_cancel, &entry_fill_evidence);
         let settlement_pending =
@@ -2193,23 +2118,6 @@ impl TradeService {
             TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))),
             recovery,
         ))
-    }
-    /// Public Status, Execute rejection and maintenance share this operation.
-    pub(in crate::trade_service) async fn release_unsent<P>(
-        &self,
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-    ) -> Result<unsent_release::UnsentReleaseOutcome, unsent_release::UnsentReleaseError> {
-        unsent_release::release_unsent(
-            r.configuration.account_key.environment,
-            i,
-            unsent_release::UnsentReleaseDependencies {
-                store: &r.execution.store,
-                governance: &self.governance,
-                sql_deadline: deadline,
-            },
-        )
-        .await
     }
 }
 

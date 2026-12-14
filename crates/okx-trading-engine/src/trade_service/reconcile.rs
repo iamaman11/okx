@@ -177,6 +177,93 @@ fn verify_venue_fill_coverage(
     Ok(())
 }
 
+/// Expose only cursor-covered fills linked to an independently verified
+/// venue order and fee bill. This is evidence, not settlement authority.
+async fn read_entry_fill_evidence(
+    r: &AccountResources,
+    i: &StoredIntent,
+    order: Option<&okx_api::TradeOrderDetails>,
+    financial: bool,
+) -> status::EntryFillEvidence {
+    use status::EntryFillEvidence;
+    if financial && i.risk_increase {
+        let evidence_id = i.intent_id.clone();
+        let source_result = async {
+            let partition =
+                okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                    .ok_or(okx_trade_execution::StoreError::Invalid(
+                        "ENTRY_FILL_COVERAGE_UNPROVEN",
+                    ))?
+                    .fill_partition();
+            let cursor = r
+                .execution
+                .store
+                .cursor(deadline(), "fills".into(), partition.into())
+                .await?
+                .ok_or(okx_trade_execution::StoreError::Invalid(
+                    "ENTRY_FILL_COVERAGE_UNPROVEN",
+                ))?;
+            r.execution
+                .store
+                .intent_fill_cost_evidence(deadline(), evidence_id, cursor.watermark)
+                .await
+        }
+        .await;
+        match source_result {
+            Ok(source) => match order {
+                Some(observed) => match verify_venue_fill_coverage(i, &source, observed) {
+                    Ok(()) => {
+                        // The independent venue order proves the
+                        // filled quantity, not that the venue has
+                        // published its final fee bill. Cross-check
+                        // each raw fill's fee with the SAME account
+                        // finance event linked by a real bill.
+                        let bill_id = i.intent_id.clone();
+                        let through = source.covered_through;
+                        match r
+                            .execution
+                            .store
+                            .intent_fee_bill_evidence(deadline(), bill_id, through)
+                            .await
+                        {
+                            Ok(billed) => {
+                                EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+                                    scope: "USDT_fee_bill_source_link_only",
+                                    final_bill_and_margin_debit_proven: false,
+                                    all_in_entry_cost_proven: false,
+                                    source: billed,
+                                }
+                            }
+                            Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
+                                scope: "USDT_fill_notional_and_fee_only",
+                                all_in_entry_cost_proven: false,
+                                reason_code: err(reason),
+                                source,
+                            },
+                        }
+                    }
+                    Err(reason) => EntryFillEvidence::Incomplete {
+                        all_in_entry_cost_proven: false,
+                        reason_code: reason,
+                    },
+                },
+                None => EntryFillEvidence::Incomplete {
+                    all_in_entry_cost_proven: false,
+                    reason_code: "ENTRY_FILL_VENUE_ORDER_UNAVAILABLE".into(),
+                },
+            },
+            Err(reason) => EntryFillEvidence::Incomplete {
+                all_in_entry_cost_proven: false,
+                reason_code: err(reason),
+            },
+        }
+    } else {
+        EntryFillEvidence::NotEvaluated {
+            all_in_entry_cost_proven: false,
+        }
+    }
+}
+
 /// One authoritative exchange update timestamp is reused for both fills and
 /// bills cursor checks. Malformed uTime may never bypass final reconciliation.
 pub(super) fn terminal_order_update_time(

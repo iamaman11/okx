@@ -224,3 +224,40 @@ fn source_bound_close_keeps_native_unknown_outcome() {
     assert_eq!(wire["outcome"]["retryable"], false);
     assert_eq!(wire["outcome"]["next_action"], "trade.status");
 }
+
+#[test]
+fn incremental_settlement_projection_preserves_original_owner_evidence() {
+    use entry_settlement::{
+        EntrySettlementError, EntrySettlementOutcome, EntrySettlementStage, SettlementFailureKind,
+    };
+
+    let pending = IncrementalEntrySettlement::from_owner(Err(EntrySettlementError {
+        stage: EntrySettlementStage::RiskResponse,
+        kind: SettlementFailureKind::AwaitingEvidence,
+        intent_id: "intent-a".into(),
+        intent_revision: 7,
+        reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
+    }));
+    assert!(pending.is_pending());
+    assert!(pending.has_lost_risk_reply());
+    let wire = serde_json::to_value(pending).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "state": "pending",
+            "stage": "RISK_RESPONSE",
+            "kind": "AWAITING_EVIDENCE",
+            "intent_id": "intent-a",
+            "intent_revision": 7,
+            "reason_code": "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY"
+        })
+    );
+    let outcome = EntrySettlementOutcome::RevisionAcknowledged;
+    let verified = IncrementalEntrySettlement::from_owner(Ok(outcome));
+    assert!(!verified.is_pending());
+    assert!(!verified.has_lost_risk_reply());
+    assert_eq!(
+        serde_json::to_value(verified).unwrap(),
+        json!({"state": "verified_or_no_change"})
+    );
+}

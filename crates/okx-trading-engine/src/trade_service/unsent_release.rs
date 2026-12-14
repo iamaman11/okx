@@ -87,6 +87,24 @@ pub(super) async fn release_unsent<P>(
         .map_err(|e| failure(UnsentReleaseStage::Release, e.to_string()))
 }
 impl TradeService {
+    /// Public Status, Execute rejection and maintenance share this operation.
+    pub(in crate::trade_service) async fn release_unsent<P>(
+        &self,
+        r: &AccountResources,
+        i: &StoredIntent<P>,
+    ) -> Result<UnsentReleaseOutcome, UnsentReleaseError> {
+        release_unsent(
+            r.configuration.account_key.environment,
+            i,
+            UnsentReleaseDependencies {
+                store: &r.execution.store,
+                governance: &self.governance,
+                sql_deadline: deadline,
+            },
+        )
+        .await
+    }
+
     /// Every refusal after PREPARE but before RESERVE needs an original
     /// terminal no-send proof, including unsupported entry-cost dimensions.
     /// A failed owner commit remains UNKNOWN, never permission to resubmit.
