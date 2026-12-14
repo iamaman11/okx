@@ -1,13 +1,15 @@
 //! One installation financial owner.
 use crate::{AccountStorageSnapshot, WalMaintenanceObservation};
 use std::sync::atomic::AtomicU64;
+mod latency;
+pub use latency::{LatencyDistribution, SqlLatencyWindow};
 
 #[derive(Default)]
 struct SqlTimingCounters {
     jobs: AtomicU64,
     full: AtomicU64,
     lost_replies: AtomicU64,
-    writes: std::sync::Mutex<WriteDiagnostics>,
+    history: std::sync::Mutex<latency::History>,
     last_queue_wait_us: AtomicU64,
     last_sql_owner_us: AtomicU64,
     max_queue_wait_us: AtomicU64,
@@ -61,6 +63,9 @@ pub struct WriteSample {
 pub struct AccountSqlTimingV1 {
     pub schema: &'static str,
     pub observed_jobs: u64,
+    pub queue_depth: usize,
+    pub queue_capacity: usize,
+    pub recent_us: SqlLatencyWindow,
     pub last_queue_wait_us: u64,
     pub last_sql_owner_us: u64,
     pub max_queue_wait_us: u64,

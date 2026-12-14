@@ -627,14 +627,14 @@ async fn read_derivative_scope(
     admission_deadline: Instant,
 ) -> Result<ReceiptedDerivativeScope, OkxError> {
     let rows: Vec<PendingAlgoOrderDetails> = client
-        .private_get_wait(
+        .private_get_until(
             ALGO_PENDING_PATH,
             &[
                 ("ordType", order_type.clone()),
                 ("instType", kind.clone()),
                 ("limit", PROTECTIVE_ALGO_PAGE_LIMIT.to_string()),
             ],
-            inventory_wait(admission_deadline)?,
+            admission_deadline,
         )
         .await?;
     Ok((
@@ -820,6 +820,14 @@ impl TradeApi {
         normalize_protective_algo_inventory(batches)
     }
 
+    fn check_inventory_budget(&self, scopes: usize, until: Instant) -> Result<(), OkxError> {
+        inventory_wait(until)?;
+        self.client
+            .rate_budget()
+            .check_private_batch(ALGO_PENDING_PATH, scopes, until)
+            .map_err(|evidence| OkxError::RateLimited { evidence })
+    }
+
     /// Native read-only derivatives risk inventory, including all algo
     /// categories capable of creating future exposure. Separate from the
     /// cheaper conditional/OCO-only protection inventory for normal preflight.
@@ -849,6 +857,7 @@ impl TradeApi {
                     .map(move |order_type| (kind, *order_type))
             })
             .collect::<Vec<_>>();
+        self.check_inventory_budget(scopes.len(), admission_deadline)?;
         // One total admission budget for the entire risk inventory, not
         // another 2.5 seconds for every parallel scope. The same signed
         // GETs and parser are used: only local no-send defers can wait.
@@ -880,19 +889,20 @@ impl TradeApi {
         admission_deadline: Instant,
     ) -> Result<PendingAccountAlgoRiskInventory, OkxError> {
         use futures_util::{StreamExt, TryStreamExt, stream};
+        self.check_inventory_budget(DERIVATIVE_ALGO_TYPES.len(), admission_deadline)?;
         let calls = DERIVATIVE_ALGO_TYPES
             .into_iter()
             .map(|kind| {
                 let client = self.client.clone();
                 async move {
                     let rows: Vec<PendingAlgoOrderDetails> = client
-                        .private_get_wait(
+                        .private_get_until(
                             ALGO_PENDING_PATH,
                             &[
                                 ("ordType", kind.to_owned()),
                                 ("limit", PROTECTIVE_ALGO_PAGE_LIMIT.to_string()),
                             ],
-                            inventory_wait(admission_deadline)?,
+                            admission_deadline,
                         )
                         .await?;
                     Ok::<_, OkxError>((

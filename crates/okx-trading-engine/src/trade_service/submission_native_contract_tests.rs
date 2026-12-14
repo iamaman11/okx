@@ -207,6 +207,56 @@ async fn expired_committed_claim_never_invokes_sender_or_creates_an_unknown_outc
 }
 
 #[tokio::test]
+async fn stuck_guard_releases_claim_without_entering_transport() {
+    let f = live_fixture().await;
+    let capture = f._account.recorded_capture_gate.write().await;
+    let (intent, claim) = claim_reduction(&f, "nativeblockedguard").await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        post_committed_native(
+            &f.owner,
+            f.owner.installation_id(),
+            &f.config.account_key.wire(),
+            &intent,
+            claim,
+            Instant::now() + Duration::from_millis(50),
+            std::future::pending,
+            || async { panic!("expired guard must never send") },
+        ),
+    )
+    .await
+    .expect("stalled preflight must not retain an authorized claim");
+    assert_eq!(
+        result,
+        Err::<Option<()>, _>("COMMAND_EXPIRED_BEFORE_SEND".into())
+    );
+    assert_unsent(&f, &intent).await;
+    assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
+    drop(capture);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn busy_market_coordinator_cannot_extend_execution_budget() {
+    let f = live_fixture().await;
+    let shared = f.trade.public_ws.state();
+    let lock = shared.write().await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        f.trade.market_at_execution_boundary(
+            "BTC-USDT-SWAP",
+            "final_venue_guard",
+            Instant::now() + Duration::from_millis(50),
+        ),
+    )
+    .await
+    .expect("coordinator read must respect original budget");
+    assert!(matches!(result, Err(reason) if reason == "COMMAND_EXPIRED"));
+    drop(lock);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_send() {
     let f = live_fixture().await;
     let capture = f._account.recorded_capture_gate.write().await;

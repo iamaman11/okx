@@ -637,8 +637,10 @@ impl TradeService {
                 )
                 .await;
         }
-        let plan = self
-            .plan_execute_until(
+        let plan = measure_admission(
+            "plan",
+            until,
+            self.plan_execute_until(
                 r,
                 &control,
                 *operation,
@@ -649,8 +651,9 @@ impl TradeService {
                 order,
                 protection.as_ref(),
                 until,
-            )
-            .await?;
+            ),
+        )
+        .await?;
         let id = format!("intent_{}", &body_hash[..32]);
         let client_id = body_hash[..32].to_owned();
         let decision = Decision {
@@ -690,8 +693,10 @@ impl TradeService {
             {
                 let (owner, account) = r.execution.store.scope();
 
-                owner
-                    .prepare_admission_with_context(
+                measure_admission(
+                    "prepare",
+                    until,
+                    owner.prepare_admission_with_context(
                         until,
                         account.to_owned(),
                         decision,
@@ -710,9 +715,10 @@ impl TradeService {
                                 })
                                 .map(str::to_owned),
                         },
-                    )
-                    .await
-                    .map_err(err)?
+                    ),
+                )
+                .await
+                .map_err(err)?
             }
         };
         tracing::Span::current().record("intent_id", prepared.intent_id.as_str());
@@ -730,9 +736,12 @@ impl TradeService {
             // E1 staging: persist exactly what the live venue price, fee and
             // conversion sources can prove before requesting central risk.
             // The receipt says UNPROVEN; it cannot authorize the exchange.
-            let verified_entry = match self
-                .bind_real_entry_quote(r, &control, &plan, &prepared, instrument, order, until)
-                .await
+            let verified_entry = match measure_admission(
+                "entry_quote",
+                until,
+                self.bind_real_entry_quote(r, &control, &plan, &prepared, instrument, order, until),
+            )
+            .await
             {
                 Ok(Some(entry)) => Some(entry),
                 Ok(None) => {
@@ -747,13 +756,22 @@ impl TradeService {
                     return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
                 }
             };
-            let census = match self.census_until(&state, until).await {
-                Ok(census) => census,
-                Err(reason) => {
-                    return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
-                }
-            };
-            let snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
+            let census =
+                match measure_admission("reserve_census", until, self.census_until(&state, until))
+                    .await
+                {
+                    Ok(census) => census,
+                    Err(reason) => {
+                        return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
+                    }
+                };
+            let snapshot = measure_admission(
+                "conversion_snapshot",
+                until,
+                r.observer.snapshot_until(until),
+            )
+            .await
+            .map_err(err)?;
             let conversion = Self::usd_conversion(&snapshot)?;
             let usdt = (plan.planned_loss_usd / dec(&conversion.usd_per_usdt)?)
                 .round_dp_with_strategy(9, RoundingStrategy::ToPositiveInfinity);
@@ -791,7 +809,13 @@ impl TradeService {
                 native_process_incarnation()?.to_owned(),
                 plan.planned_loss_usd,
             )?;
-            let (held, receipt) = match self.risk.reserve_produced(until, packet).await {
+            let (held, receipt) = match measure_admission(
+                "reserve",
+                until,
+                self.risk.reserve_produced(until, packet),
+            )
+            .await
+            {
                 Ok(crate::native_finance_admission::ReserveAdmission::Held { result, receipt }) => {
                     (result, receipt)
                 }
@@ -841,8 +865,10 @@ impl TradeService {
             }
         } else {
             // Demo and native-confirmed reductions use the same durable marker; no Real global capacity is minted.
-            native_send_claim = self
-                .claim_local_reduction_send(
+            native_send_claim = measure_admission(
+                "local_claim",
+                until,
+                self.claim_local_reduction_send(
                     r,
                     &state,
                     &plan,
@@ -850,8 +876,9 @@ impl TradeService {
                     strategy_instance,
                     &id,
                     until,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             if native_send_claim.is_none() {
                 return Ok(uncertain(
                     &prepared.intent_id,
@@ -859,8 +886,10 @@ impl TradeService {
                 ));
             }
         }
-        let result = self
-            .send_committed_venue_order(
+        let result = measure_admission(
+            "venue_submission",
+            until,
+            self.send_committed_venue_order(
                 r,
                 &state,
                 &plan,
@@ -873,8 +902,9 @@ impl TradeService {
                 &client_id,
                 post_held_selected.as_ref(),
                 native_send_claim,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         drop(_new_risk_admission);
         drop(_capacity);
@@ -1073,20 +1103,20 @@ impl TradeService {
             )?;
             let packet = crate::native_finance_admission::native_post_request(&command, None)?;
             match owner
-                .begin_cash_spot_post_reported(until, campaign, packet, current, sources)
+                .begin_cash_spot_post_reported(until, campaign, packet, current, sources.clone())
                 .await
                 .map_err(err)?
             {
-                NativePostDecision::Authorized { claim, .. } => Ok(claim),
+                NativePostDecision::Authorized { claim, .. } => Ok((claim, sources)),
                 NativePostDecision::Denied { reason } => Err(reason),
             }
         }
         .await;
-        let claim = match post {
+        let (claim, sources) = match post {
             Ok(claim) => claim,
             Err(reason) => return Self::reject_held_before_send(r, &prepared, &reason).await,
         };
-        let preflight = async {
+        let preflight = submission::preflight_until(until, async {
             let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
             let timing = clock
                 .mutation_timing(
@@ -1102,7 +1132,7 @@ impl TradeService {
                 return Err("SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT".into());
             }
             Ok(timing)
-        }
+        })
         .await;
         let timing = match preflight {
             Ok(timing) => timing,
@@ -1119,7 +1149,18 @@ impl TradeService {
             }
         };
         let result = self
-            .send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
+            .send_claimed_order(
+                r,
+                &prepared,
+                (&venue).into(),
+                &timing,
+                until,
+                claim,
+                submission::SendSources::Cash {
+                    generation,
+                    sources: &sources,
+                },
+            )
             .await?;
         drop(permits);
         self.finish_execute_outcome(r, &id, &client_id, result, None, false)

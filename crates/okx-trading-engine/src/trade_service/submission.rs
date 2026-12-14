@@ -13,6 +13,19 @@ use okx_api::{
     AttachedAlgoOrderRequest, PlaceOrderRequest,
 };
 
+/// Evidence captured on the current authorization attempt. Cash uses the
+/// actual re-observation submitted to SQL, never the older planning snapshot.
+pub(super) enum SendSources<'a> {
+    Contract {
+        plan: &'a IntentPlan,
+        selected: Option<&'a PostHeldSelected>,
+    },
+    Cash {
+        generation: u64,
+        sources: &'a okx_trade_execution::CashSpotPlanSources,
+    },
+}
+
 struct OutcomeOwner<'a> {
     owner: &'a okx_trade_execution::account_worker::UnifiedFinanceHandle,
     account: String,
@@ -52,6 +65,24 @@ pub(super) async fn reject_preflight<P>(
         .map_err(err)
 }
 
+/// Only for cancellable observations before the one-shot capability moves
+/// into transport. The caller still owns the claim and must resolve refusal.
+pub(super) async fn preflight_until<T>(
+    until: Instant,
+    read: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    if Instant::now() >= until {
+        return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
+    }
+    let value = tokio::time::timeout_at(until.into(), read)
+        .await
+        .map_err(|_| "COMMAND_EXPIRED_BEFORE_SEND")??;
+    if Instant::now() >= until {
+        return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
+    }
+    Ok(value)
+}
+
 /// Native already owns the durable account claim. Consuming that first-COMMIT
 /// value avoids a second begin_post CAS; a read-only POSTING cannot call this.
 #[allow(clippy::too_many_arguments)] // Immutable identity, claim and two distinct phases.
@@ -81,11 +112,7 @@ where
     let refusal = if Instant::now() >= until {
         Some("COMMAND_EXPIRED".into())
     } else {
-        match guard().await {
-            Err(reason) => Some(reason),
-            Ok(()) if Instant::now() >= until => Some("COMMAND_EXPIRED_BEFORE_SEND".into()),
-            Ok(()) => None,
-        }
+        preflight_until(until, guard()).await.err()
     };
     if let Some(reason) = refusal {
         reject_preflight(owner, installation, account, intent, claim).await?;
@@ -199,7 +226,7 @@ impl TradeService {
         let claim = native_send_claim.ok_or("NATIVE_SEND_CLAIM_MISSING_NO_POST")?;
         // Everything inside this block is observation, validation or local
         // admission. No function here can submit a venue mutation.
-        let preparation: Result<_, String> = async {
+        let preparation = preflight_until(until, async {
             let revision = self
                 .governance
                 .read()
@@ -320,11 +347,10 @@ impl TradeService {
                 price: exact(plan.limit_price),
                 attached_algo_orders: if increase { attached } else { Vec::new() },
             };
-            let rate = r.execution.trade.admit_place_order(&venue).map_err(err)?;
-            Ok((venue, timing, rate))
-        }
+            Ok((venue, timing))
+        })
         .await;
-        let (venue, timing, rate) = match preparation {
+        let (venue, timing) = match preparation {
             Ok(ready) => ready,
             Err(reason) => {
                 let owner = self.risk.finance_owner();
@@ -339,11 +365,23 @@ impl TradeService {
                 return Err(reason);
             }
         };
-        self.send_admitted_claimed_order(r, prepared, (&venue).into(), &timing, &rate, until, claim)
-            .await
+        self.send_claimed_order(
+            r,
+            prepared,
+            (&venue).into(),
+            &timing,
+            until,
+            claim,
+            SendSources::Contract {
+                plan,
+                selected: post_held_selected,
+            },
+        )
+        .await
     }
 
     // One typed venue transport and durable send/outcome path for every product.
+    #[allow(clippy::too_many_arguments)] // Typed order, evidence and its exclusive claim.
     pub(super) async fn send_claimed_order<P>(
         &self,
         r: &AccountResources,
@@ -352,6 +390,7 @@ impl TradeService {
         timing: &okx_api::MutationTiming,
         until: Instant,
         claim: okx_trade_execution::CommittedVenueSend,
+        evidence: SendSources<'_>,
     ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
         let rate = match r.execution.trade.admit_place_order(venue) {
             Ok(rate) => rate,
@@ -368,26 +407,46 @@ impl TradeService {
                 return Err(err(error));
             }
         };
-        self.send_admitted_claimed_order(r, prepared, venue, timing, &rate, until, claim)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)] // The already admitted request and original claim.
-    async fn send_admitted_claimed_order<P>(
-        &self,
-        r: &AccountResources,
-        prepared: &StoredIntent<P>,
-        venue: okx_api::trade::VenuePlaceOrder<'_>,
-        timing: &okx_api::MutationTiming,
-        rate: &okx_api::RateRequestPlan,
-        until: Instant,
-        claim: okx_trade_execution::CommittedVenueSend,
-    ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
         let guard = || async {
+            // The clock GET, account reads and SQL work can outlive
+            // the quote checked at the start of preparation. Sample live
+            // sources again while a refusal is still provably unsent.
+            match evidence {
+                SendSources::Cash {
+                    generation,
+                    sources,
+                } => {
+                    if r.try_verified_generation() != Some(generation) {
+                        return Err("SPOT_POST_SOURCE_CHANGED_NO_RESUBMIT".into());
+                    }
+                    super::cash_spot::SourceAges::check(sources, now())?;
+                }
+                SendSources::Contract { plan, selected } => {
+                    let market = self
+                        .market_at_execution_boundary(
+                            &prepared.instrument_id,
+                            "final_venue_guard",
+                            until,
+                        )
+                        .await?;
+                    validate_generation(plan.source_generation, market.generation as i64)?;
+                    if let Some(witness) = selected {
+                        verify_post_held_selected(
+                            witness,
+                            &r.configuration.account_key.wire(),
+                            &r.configuration.account_key.verified_uid,
+                            r.try_verified_generation()
+                                .ok_or("ACCOUNT_SOURCE_GENERATION_UNVERIFIED")?,
+                            now(),
+                        )?;
+                    }
+                }
+            }
+            // No waiting between the last fresh evidence and the policy fence.
             if self
                 .governance
-                .read()
-                .await
+                .try_read()
+                .map_err(|_| "AUTHORITY_UNAVAILABLE")?
                 .snapshot()
                 .is_none_or(|v| v.state.revision != prepared.policy_revision as u64)
             {
@@ -398,7 +457,7 @@ impl TradeService {
         let send = || async {
             r.execution
                 .trade
-                .place_order_after_admission(venue, timing, rate)
+                .place_order_after_admission(venue, timing, &rate)
                 .await
                 .map_err(err)
         };

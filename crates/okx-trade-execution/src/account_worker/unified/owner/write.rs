@@ -91,7 +91,7 @@ impl WritePhases {
 }
 
 impl WriteDiagnostics {
-    fn record(&mut self, sample: WriteSample) {
+    pub(in crate::account_worker) fn record(&mut self, sample: WriteSample) {
         self.last = Some(sample);
         self.total_queue_us += sample.queue_us;
         self.total_begin_us += sample.begin_us;
@@ -127,7 +127,7 @@ impl UnifiedFinanceHandle {
             let sample = phases.sample(name, elapsed, wait, result.as_ref().err());
             // Copy-only critical section, after transaction release. No SQL,
             // logging, serialization or async suspension while locked.
-            timings.writes.lock().unwrap_or_else(|e| e.into_inner()).record(sample);
+            timings.history.lock().unwrap_or_else(|e| e.into_inner()).record_write(sample);
             if elapsed >= Duration::from_millis(250) || sample.failed_at == Some("commit") {
                 // Correlate with OS file flush and scheduling traces only.
                 // All durations and admission checks use monotonic clocks.

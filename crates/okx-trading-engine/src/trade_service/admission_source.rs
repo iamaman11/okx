@@ -595,19 +595,31 @@ impl TradeService {
             // A fresh census and a valid FX fence do not revalidate tariff or
             // contract mechanics. Bind the same immutable SQL quote against
             // actual post-HELD source data on EACH CAS attempt before POST.
-            let selected = self
-                .revalidate_held_entry_quote(fx.owner, intent, fx.order_type, until, held_received)
-                .await?;
-            let (census, causal_proof) = self
-                .census_after_held(
+            let selected = measure_admission(
+                "held_quote",
+                until,
+                self.revalidate_held_entry_quote(
+                    fx.owner,
+                    intent,
+                    fx.order_type,
+                    until,
+                    held_received,
+                ),
+            )
+            .await?;
+            let (census, causal_proof) = measure_admission(
+                "held_census",
+                until,
+                self.census_after_held(
                     state,
                     held_received,
                     until,
                     &key,
                     (&selected.account_key, &fx.conversion.usd_per_usdt),
                     Some(&selected),
-                )
-                .await?;
+                ),
+            )
+            .await?;
             let command = begin_post_command(
                 state,
                 &intent.client_order_id,
@@ -658,8 +670,7 @@ impl TradeService {
                 if Instant::now() >= until {
                     return Err("COMMAND_EXPIRED".into());
                 }
-                self.risk
-                    .post_produced(until, packet)
+                measure_admission("begin_post", until, self.risk.post_produced(until, packet))
                     .await
                     .map_err(|failure| failure.into_reason().to_owned())?
             };
@@ -677,18 +688,23 @@ impl TradeService {
                     return Err(v.reason.unwrap_or("CENTRAL_POST_FENCE_DENIED".into()));
                 }
                 _ => {
-                    let inspected = self
-                        .risk
-                        .request(self.risk_command(
-                            state,
-                            format!("inspect_fence_{}", intent.client_order_id),
-                            RiskCommandAction::Inspect {
-                                reservation_key: key.clone(),
-                                plan_sha256: intent.plan_hash.clone(),
-                            },
-                        ))
-                        .await
-                        .map_err(str::to_owned)?;
+                    let inspected = measure_admission(
+                        "inspect_fence",
+                        until,
+                        self.risk.request_until(
+                            until,
+                            self.risk_command(
+                                state,
+                                format!("inspect_fence_{}", intent.client_order_id),
+                                RiskCommandAction::Inspect {
+                                    reservation_key: key.clone(),
+                                    plan_sha256: intent.plan_hash.clone(),
+                                },
+                            ),
+                        ),
+                    )
+                    .await
+                    .map_err(str::to_owned)?;
                     if !risk_receipt_bound(
                         &inspected,
                         RiskDecisionStatus::Observed,

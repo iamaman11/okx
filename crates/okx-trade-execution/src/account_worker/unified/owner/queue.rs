@@ -10,11 +10,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::TrySendError,
     },
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc::error::TrySendError, oneshot};
 
 const EXPIRED: &str = "UNIFIED_FINANCE_QUEUE_DEADLINE";
 const UNKNOWN: &str = "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY";
@@ -38,6 +37,10 @@ impl SqlTimingCounters {
 
     fn completed(&self, wait: Duration, owner: Duration) {
         let (wait, owner) = (micros(wait), micros(owner));
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_job(wait, owner);
         self.jobs.fetch_add(1, Relaxed);
         self.last_queue_wait_us.store(wait, Relaxed);
         self.last_sql_owner_us.store(owner, Relaxed);
@@ -53,7 +56,13 @@ impl UnifiedFinanceHandle {
         let last_sql_owner_us = t.last_sql_owner_us.load(Relaxed);
         let max_queue_wait_us = t.max_queue_wait_us.load(Relaxed);
         let max_sql_owner_us = t.max_sql_owner_us.load(Relaxed);
+        let queue_capacity = self.owner.sender.max_capacity();
+        let queue_depth = queue_capacity - self.owner.sender.capacity();
+        let (writes, recent_us) = t.recent_timings();
         AccountSqlTimingV1 {
+            queue_capacity,
+            queue_depth,
+            recent_us,
             schema: "okx.account-sql-timing/v1",
             observed_jobs: t.jobs.load(Relaxed),
             last_queue_wait_ms: last_queue_wait_us / 1000,
@@ -66,7 +75,7 @@ impl UnifiedFinanceHandle {
             max_sql_owner_us,
             expired_before_enqueue: t.expired_before_enqueue.load(Relaxed),
             expired_in_queue: t.expired_in_queue.load(Relaxed),
-            writes: *t.writes.lock().unwrap_or_else(|e| e.into_inner()),
+            writes,
             full: t.full.load(Relaxed),
             lost_replies: t.lost_replies.load(Relaxed),
         }
@@ -154,9 +163,7 @@ impl UnifiedFinanceHandle {
                     counters.full.fetch_add(1, Relaxed);
                     StoreError::Invalid("UNIFIED_FINANCE_QUEUE_FULL")
                 }
-                TrySendError::Disconnected(_) => {
-                    StoreError::Invalid("UNIFIED_FINANCE_WORKER_STOPPED")
-                }
+                TrySendError::Closed(_) => StoreError::Invalid("UNIFIED_FINANCE_WORKER_STOPPED"),
             })?;
 
         // Time out only admission, never an in-flight transaction. Tokio

@@ -163,12 +163,13 @@ impl AccountStore {
             .checked_sub(row.capital_usd)
             .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))?;
         let prior: Option<(String, i64)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT highwater,time FROM nav_watermarks
                  WHERE installation_id=?1 AND account_key=?2 AND scope_id=?3",
-                params![scope.0, scope.1, risk_scope],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            )?
+            .query_row(params![scope.0, scope.1, risk_scope], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?;
         if prior.as_ref().is_some_and(|(_, time)| *time > as_of) {
             return Ok(());
@@ -196,14 +197,77 @@ impl AccountStore {
                 peak = peak.max(decimal(mark.get::<_, String>(0)?)?);
             }
         }
-        tx.execute(
+        // Preserve corrections at the same timestamp and repair incomplete
+        // coverage, but keep exact replays out of SQLite's update path.
+        tx.prepare_cached(
             "INSERT INTO nav_watermarks(installation_id,account_key,scope_id,highwater,
                 adjusted_equity,time,coverage) VALUES(?1,?2,?3,?4,?5,?6,'COMPLETE')
              ON CONFLICT(installation_id,account_key,scope_id) DO UPDATE SET
                 highwater=excluded.highwater,adjusted_equity=excluded.adjusted_equity,
-                time=excluded.time,coverage=excluded.coverage",
-            params![scope.0, scope.1, risk_scope, exact(peak), exact(pnl), as_of],
-        )?;
+                time=excluded.time,coverage=excluded.coverage
+             WHERE nav_watermarks.highwater IS NOT excluded.highwater
+                OR nav_watermarks.adjusted_equity IS NOT excluded.adjusted_equity
+                OR nav_watermarks.time IS NOT excluded.time
+                OR nav_watermarks.coverage IS NOT excluded.coverage",
+        )?
+        .execute(params![
+            scope.0,
+            scope.1,
+            risk_scope,
+            exact(peak),
+            exact(pnl),
+            as_of
+        ])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_risk_nav_replay_skips_update_but_corrections_preserve_peak() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nav_watermarks(
+                installation_id TEXT, account_key TEXT, scope_id TEXT, highwater TEXT,
+                adjusted_equity TEXT, time INTEGER, coverage TEXT,
+                PRIMARY KEY(installation_id,account_key,scope_id));
+             INSERT INTO nav_watermarks VALUES('installation','account','strategy-risk:s','4','4',10,'COMPLETE');",
+        ).unwrap();
+        let tx = db.transaction().unwrap();
+        let project = |profit: i64, time| {
+            let row = StrategyValuation {
+                instance_id: "s".into(),
+                capital_usd: Decimal::from(100),
+                realized_usd: Decimal::from(profit),
+                unrealized_usd: Decimal::ZERO,
+                equity_usd: Decimal::from(100 + profit),
+            };
+            AccountStore::project_strategy_risk_nav_sql(
+                &tx,
+                ("installation", "account"),
+                &row,
+                time,
+            )
+            .unwrap();
+        };
+        let before = tx.total_changes();
+        project(4, 10);
+        project(9, 9);
+        assert_eq!(tx.total_changes(), before);
+        project(2, 10);
+        project(2, 11);
+        project(2, 11);
+        assert_eq!(tx.total_changes(), before + 2);
+        let saved: (String, String, i64) = tx
+            .query_row(
+                "SELECT highwater,adjusted_equity,time FROM nav_watermarks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, ("4".into(), "2".into(), 11));
     }
 }

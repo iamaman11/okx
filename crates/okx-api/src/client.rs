@@ -307,7 +307,8 @@ impl OkxRestClient {
     where
         T: DeserializeOwned,
     {
-        self.private_get_with_queue_budget(path, params, None).await
+        self.private_get_with_queue_budget(path, params, None, None)
+            .await
     }
 
     /// An opt-in rate-admitted read: wait only for local no-send capacity.
@@ -321,8 +322,29 @@ impl OkxRestClient {
     where
         T: DeserializeOwned,
     {
-        self.private_get_with_queue_budget(path, params, Some(max_wait))
+        self.private_get_with_queue_budget(path, params, Some(max_wait), None)
             .await
+    }
+
+    /// Bound both local admission and HTTP delivery to the original read deadline.
+    pub(crate) async fn private_get_until<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[(&str, String)],
+        until: Instant,
+    ) -> Result<Vec<T>, OkxError> {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(OkxError::Clock("PRIVATE_READ_DEADLINE".into()));
+        }
+        let read = self.private_get_with_queue_budget(path, params, Some(remaining), Some(until));
+        let result = tokio::time::timeout_at(until.into(), read)
+            .await
+            .map_err(|_| OkxError::Clock("PRIVATE_READ_DEADLINE".into()))?;
+        if result.is_ok() && Instant::now() >= until {
+            return Err(OkxError::Clock("PRIVATE_READ_DEADLINE".into()));
+        }
+        result
     }
 
     async fn private_get_with_queue_budget<T>(
@@ -330,6 +352,7 @@ impl OkxRestClient {
         path: &str,
         params: &[(&str, String)],
         max_wait: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> Result<Vec<T>, OkxError>
     where
         T: DeserializeOwned,
@@ -368,12 +391,15 @@ impl OkxRestClient {
             request = request.header("x-simulated-trading", "1");
         }
 
-        decode(
-            send_request(&self.transport, request).await?,
-            &self.rate_budget,
-            &plan,
-        )
-        .await
+        let request = request.build()?;
+        let now = Instant::now();
+        let timeout = now + OKX_REQUEST_TIMEOUT;
+        let until = deadline.map_or(timeout, |end| end.min(timeout));
+        if now >= until {
+            return Err(OkxError::Clock("PRIVATE_READ_DEADLINE".into()));
+        }
+        let response = self.transport.send(request, until).await?;
+        decode(response, &self.rate_budget, &plan).await
     }
 
     pub(crate) async fn private_read_post<T, B>(
@@ -799,6 +825,83 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert!(sent[0].1.contains_key("OK-ACCESS-SIGN"));
         assert_eq!(wire.responses.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn impossible_algo_census_preserves_remaining_slots_and_sends_nothing() {
+        let path = "/api/v5/trade/orders-algo-pending";
+        let budget = RateBudget::new().for_authenticated_user("test-user");
+        let plan = budget.private_rest_plan(path, &[]);
+        let wire = Arc::new(ScriptedDelivery::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(crate::config::Region::Global, false),
+            Credentials::new("key".into(), "secret".into(), "pass".into()).unwrap(),
+            budget.clone(),
+            wire.clone(),
+        )
+        .unwrap();
+        let trade = crate::TradeApi::new(client);
+        for _ in 0..16 {
+            wire.responses.lock().unwrap().push_back((
+                path,
+                reply(StatusCode::OK, br#"{"code":"0","msg":"","data":[]}"#),
+            ));
+        }
+        let first = trade
+            .pending_derivative_risk_algos_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(first.scopes_checked, 16);
+        assert!(first.complete_within_bound);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let derivative = trade
+            .pending_derivative_risk_algos_until(deadline)
+            .await
+            .unwrap_err();
+        let account = trade
+            .pending_account_algo_risk_until(deadline)
+            .await
+            .unwrap_err();
+        for error in [derivative, account] {
+            assert!(matches!(error, OkxError::RateLimited { evidence }
+                if !evidence.request_sent && evidence.local_defer_ms > 0));
+        }
+        assert_eq!(wire.requests.lock().unwrap().len(), 16);
+        for _ in 0..4 {
+            budget.admit(&plan).unwrap();
+        }
+        assert!(budget.admit(&plan).is_err());
+    }
+
+    #[tokio::test]
+    async fn inventory_bounds_an_unresponsive_transport_by_the_original_deadline() {
+        struct PendingDelivery(Instant);
+        impl HttpTransport for PendingDelivery {
+            fn send(
+                &self,
+                _: reqwest::Request,
+                deadline: Instant,
+            ) -> crate::transport::HttpSend<'_> {
+                assert_eq!(deadline, self.0);
+                Box::pin(std::future::pending())
+            }
+        }
+        let until = Instant::now() + Duration::from_millis(150);
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(crate::config::Region::Global, false),
+            Credentials::new("key".into(), "secret".into(), "pass".into()).unwrap(),
+            RateBudget::new(),
+            Arc::new(PendingDelivery(until)),
+        )
+        .unwrap();
+        let trade = crate::TradeApi::new(client);
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            trade.pending_account_algo_risk_until(until),
+        )
+        .await
+        .expect("inventory must terminate even when transport ignores timeout");
+        assert!(matches!(result, Err(OkxError::Clock(code)) if code == "PRIVATE_READ_DEADLINE"));
     }
 
     #[tokio::test]

@@ -596,24 +596,31 @@ async fn execute(
     Ok(observed)
 }
 
+/// Sample count changes repetition only. The default retains every full
+/// acceptance requirement for each run, including direct resource counters.
+fn run_options(args: &[String]) -> Option<(&'static str, usize)> {
+    let (mode, rest) = match args {
+        [arg] if arg == "--list" => return Some(("list", 1)),
+        [arg, rest @ ..] if arg == "--known" => ("known", rest),
+        _ => ("full", args),
+    };
+    let samples = match rest {
+        [] => 1,
+        [flag, count] if flag == "--samples" => count
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (2..=100).contains(n))?,
+        _ => return None,
+    };
+    Some((mode, samples))
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mode, samples) = match args.as_slice() {
-        [] => ("full", 1),
-        [arg] if arg == "--known" => ("known", 1),
-        [arg] if arg == "--list" => ("list", 1),
-        [arg, flag, count]
-            if arg == "--known"
-                && flag == "--samples"
-                && count.parse::<usize>().is_ok_and(|n| (2..=100).contains(&n)) =>
-        {
-            ("known", count.parse::<usize>().unwrap())
-        }
-        _ => {
-            eprintln!("ARGUMENTS_INVALID");
-            std::process::exit(1);
-        }
+    let Some((mode, samples)) = run_options(&args) else {
+        eprintln!("ARGUMENTS_INVALID");
+        std::process::exit(1);
     };
     if mode == "list" {
         println!("{}", json!({"contracts":manifest_json()}));
@@ -634,6 +641,7 @@ async fn main() {
         "head":null,"tree":null,"git_clean":false,"build_ms":null,"runtime_setup_to_teardown_ms":null,
         "observed_witnesses":[],"repository_guards":[],"stages":[],"clock_sensitive_phase_timings":[],"contracts":[],"overall":"FAIL","timeout_guards_seconds":{"build":1800,"per_libtest_group":LIBTEST_GUARD_SECS,"clock_sensitive_group":CLOCK_SENSITIVE_GUARD_SECS},"test_threads":FINANCIAL_WITNESS_TEST_THREADS,"clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,"clock_owner_pair_test_threads":CLOCK_OWNER_PAIR_TEST_THREADS,
         "test_schedule":format!("repository_then_execution_{FINANCIAL_WITNESS_TEST_THREADS}_then_owner_workload_1_then_engine_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}_then_clock_owner_pair_{CLOCK_OWNER_PAIR_TEST_THREADS}")});
+    report["requested_samples"] = json!(samples);
     let result: Result<Witnesses> = async {
         collector_sources_match(repo)?;
         report["collector_source_binding"] = json!("VERIFIED");
@@ -664,6 +672,8 @@ async fn main() {
             report["run_id"] = json!(format!("{root_run_id}_{sample}"));
             report["stages"] = json!([]);
             report["dependency_fetch_ms"] = Value::Null;
+            report["build_ms"] = Value::Null;
+            report["runtime_setup_to_teardown_ms"] = Value::Null;
             report["clock_sensitive_phase_timings"] = json!([]);
             report["clock_sensitive_sql_observations"] = Value::Null;
             report["observed_witnesses"] = json!([]);
@@ -681,6 +691,10 @@ async fn main() {
                 "clock_sensitive_sql_observations":report["clock_sensitive_sql_observations"],
                 "resource_budgets":report["resource_budgets"],"executed_witnesses":observed.len()}));
             report["samples"] = json!(measurements);
+        }
+        // The fixed baseline also has to survive the final teardown.
+        if snapshot(repo).await? != baseline {
+            return Err("GIT_TREE_CHANGED");
         }
         let times: Vec<u64> = measurements
             .iter()
@@ -724,6 +738,34 @@ async fn main() {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+    #[test]
+    fn repeat_count_never_relaxes_full_acceptance() {
+        let options = |args: &str| {
+            run_options(
+                &args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(options(""), Some(("full", 1)));
+        assert_eq!(options("--samples 3"), Some(("full", 3)));
+        assert_eq!(options("--known --samples 3"), Some(("known", 3)));
+        assert_eq!(options("--known"), Some(("known", 1)));
+        assert_eq!(options("--list"), Some(("list", 1)));
+        for bad in [
+            "--samples 0",
+            "--samples 1",
+            "--samples 101",
+            "--samples",
+            "--list --samples 3",
+            "--samples 3 --known",
+            "--known --known",
+        ] {
+            assert_eq!(options(bad), None);
+        }
+    }
+
     #[test]
     fn snapshot_revision_pair_requires_two_exact_object_ids() {
         let head = "a".repeat(40);
