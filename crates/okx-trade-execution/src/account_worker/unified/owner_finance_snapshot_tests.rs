@@ -1,10 +1,14 @@
 //! Whole Native SQLite/WAL snapshots from typed fresh account sources.
+use super::owner_financial_crash_tests::ChildGuard;
 use super::*;
 use crate::finance_snapshot::{backup_stopped_finance, restore_stopped_finance};
 use crate::{AccountMeta, CapitalAssignmentCommand, NewFinanceInstallation, OpeningSnapshot};
 use rust_decimal::Decimal;
 use std::{
+    io::{BufRead, BufReader, Write},
     path::PathBuf,
+    process::{Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -39,12 +43,10 @@ fn root() -> PathBuf {
 async fn close(owner: UnifiedFinanceHandle) {
     let mut done = owner.termination_signal();
     drop(owner);
-    if !*done.borrow() {
-        tokio::time::timeout(Duration::from_secs(3), done.changed())
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(3), done.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
 }
 async fn fresh(path: &std::path::Path) -> UnifiedFinanceHandle {
     let owner = UnifiedFinanceHandle::initialize_new(
@@ -59,10 +61,6 @@ async fn fresh(path: &std::path::Path) -> UnifiedFinanceHandle {
     .unwrap();
     owner
         .submit(|db| {
-            db.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
             db.pragma_update(None, "wal_autocheckpoint", 0)?;
             Ok(())
         })
@@ -187,25 +185,101 @@ async fn ledger(owner: &UnifiedFinanceHandle) -> Vec<(String, String, String)> {
 #[tokio::test]
 async fn risk_book_contract_native_whole_snapshot_includes_uncheckpointed_wal_and_restores_recovery_gate()
  {
+    const CHILD_ROOT: &str = "OKX_FINANCE_SNAPSHOT_CRASH_ROOT";
+    const READY: &str = "NATIVE_SNAPSHOT_COMMITTED=";
+    if let Some(path) = std::env::var_os(CHILD_ROOT) {
+        let source = PathBuf::from(path);
+        assert!(source.is_absolute());
+        assert_eq!(
+            source.parent().unwrap().canonicalize().unwrap(),
+            std::env::temp_dir().canonicalize().unwrap()
+        );
+        assert!(
+            source
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("okx-finance-snapshot-")
+        );
+        assert!(std::fs::read_dir(&source).unwrap().next().is_none());
+        let owner = fresh(&source).await;
+        let identity = owner.installation_receipt(deadline()).await.unwrap();
+        let campaign = format!("sha256:{}", "d".repeat(64));
+        let budget = owner.campaign_summary(campaign).await.unwrap();
+        let original_ledger = ledger(&owner).await;
+        assert_eq!(original_ledger.len(), 2);
+        let receipt = owner
+            .operation(deadline(), key('a'), "snapshot_transfer_001".into())
+            .await
+            .unwrap()
+            .unwrap();
+        let accounts = vec![key('a'), key('b')];
+        assert!(matches!(
+            backup_stopped_finance(&source, INSTALLATION, &accounts, &source.join("snapshot")),
+            Err(StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
+        ));
+        assert!(
+            std::fs::metadata(source.join("finance/finance.sqlite-wal"))
+                .unwrap()
+                .len()
+                > 32
+        );
+        // Original committed receipts are read while the live writer still
+        // owns the WAL. Parent kills the actual process before any drain.
+        let evidence = serde_json::json!({
+            "identity":identity,
+            "budget":budget,
+            "ledger":original_ledger,
+            "receipt":receipt
+        });
+        println!("{READY}{evidence}");
+        std::io::stdout().flush().unwrap();
+        std::future::pending::<()>().await;
+        drop(owner);
+        unreachable!();
+    }
     let source = root();
-    let owner = fresh(&source).await;
-    let identity = owner.installation_receipt(deadline()).await.unwrap();
+    let symbol = concat!(
+        module_path!(),
+        "::risk_book_contract_native_whole_snapshot_includes_uncheckpointed_wal_and_restores_recovery_gate"
+    );
+    let symbol = symbol.strip_prefix("okx_trade_execution::").unwrap();
+    let mut child = ChildGuard(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", symbol, "--nocapture"])
+            .env(CHILD_ROOT, &source)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(15);
+    let expected: serde_json::Value = loop {
+        let line = rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .expect("snapshot child must reach original committed money boundary");
+        if let Some(evidence) = line.strip_prefix(READY) {
+            break serde_json::from_str(evidence).unwrap();
+        }
+    };
+    assert!(child.0.try_wait().unwrap().is_none());
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    drop(rx);
+    reader.join().unwrap();
     let campaign = format!("sha256:{}", "d".repeat(64));
-    let budget = owner.campaign_summary(campaign.clone()).await.unwrap();
-    let original_ledger = ledger(&owner).await;
-    assert_eq!(original_ledger.len(), 2);
-    let receipt = owner
-        .operation(deadline(), key('a'), "snapshot_transfer_001".into())
-        .await
-        .unwrap()
-        .unwrap();
     let backup = source.join("snapshot");
     let accounts = vec![key('a'), key('b')];
-    assert!(matches!(
-        backup_stopped_finance(&source, INSTALLATION, &accounts, &backup),
-        Err(StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
-    ));
-    close(owner).await;
     let main = source.join("finance/finance.sqlite");
     let wal = source.join("finance/finance.sqlite-wal");
     assert!(
@@ -223,7 +297,10 @@ async fn risk_book_contract_native_whole_snapshot_includes_uncheckpointed_wal_an
     assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
     assert_eq!(manifest.accounts, accounts);
     assert_eq!(manifest.campaigns, vec![campaign.clone()]);
-    assert_eq!(manifest.identity.request_sha256, identity.request_sha256);
+    assert_eq!(
+        serde_json::to_value(&manifest.identity).unwrap()["request_sha256"],
+        expected["identity"]["request_sha256"]
+    );
     assert!(!backup.join("finance.sqlite-wal").exists());
     assert!(!backup.join("finance.sqlite-shm").exists());
     let target = root();
@@ -253,19 +330,20 @@ async fn risk_book_contract_native_whole_snapshot_includes_uncheckpointed_wal_an
     let restored = UnifiedFinanceHandle::open_native(target.clone(), INSTALLATION.into())
         .await
         .unwrap();
+    let identity = restored.installation_receipt(deadline()).await.unwrap();
+    let budget = restored.campaign_summary(campaign).await.unwrap();
+    let receipt = restored
+        .operation(deadline(), key('a'), "snapshot_transfer_001".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::to_value(identity).unwrap(), expected["identity"]);
+    assert_eq!(serde_json::to_value(budget).unwrap(), expected["budget"]);
     assert_eq!(
-        restored.installation_receipt(deadline()).await.unwrap(),
-        identity
+        serde_json::to_value(ledger(&restored).await).unwrap(),
+        expected["ledger"]
     );
-    assert_eq!(restored.campaign_summary(campaign).await.unwrap(), budget);
-    assert_eq!(ledger(&restored).await, original_ledger);
-    assert_eq!(
-        restored
-            .operation(deadline(), key('a'), "snapshot_transfer_001".into())
-            .await
-            .unwrap(),
-        Some(receipt)
-    );
+    assert_eq!(serde_json::to_value(receipt).unwrap(), expected["receipt"]);
     for c in ['a', 'b'] {
         let audit = restored
             .recovery_snapshot(deadline(), key(c))

@@ -153,7 +153,9 @@ async fn native_final_checkpoint_refuses_an_active_sqlite_reader() {
         .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
         .unwrap();
     assert!(count > 0);
-    let refused = owner.submit(|db| super::owner::checkpoint_native_wal(db)).await;
+    let refused = owner
+        .submit(|db| super::owner::checkpoint_native_wal(db))
+        .await;
     assert!(matches!(
         refused,
         Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_BUSY"))
