@@ -393,9 +393,10 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
     *fixture.market_boundary.market.lock().unwrap() = None;
     let updates = fixture.market_boundary.updates.load(Ordering::SeqCst);
     let expected_updates = if external_increment { 5 } else { 6 };
-    let unexpected_error = add.as_ref().err().is_some_and(|reason| {
-        !clock_refusal || !reason.contains("unsafe mutation clock evidence")
-    });
+    let unexpected_error = add
+        .as_ref()
+        .err()
+        .is_some_and(|reason| !clock_refusal || !reason.contains("unsafe mutation clock evidence"));
     if updates != expected_updates || unexpected_error {
         let reason = match &add {
             Ok(wire) => wire["data"]["primary_reason"]

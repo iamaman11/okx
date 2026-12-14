@@ -272,13 +272,7 @@ pub(crate) fn reserve_reported_sql(
         now_ms: now,
     };
     let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
-    bind_reported_reserve_attempt(
-        tx,
-        installation,
-        &receipt,
-        &source.intent.request_hash,
-        now,
-    )?;
+    bind_reported_reserve_attempt(tx, installation, &receipt, &source.intent.request_hash, now)?;
     match super::apply_original_unified_finance_transaction(
         tx,
         installation,
