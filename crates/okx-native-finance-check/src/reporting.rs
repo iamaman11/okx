@@ -1172,7 +1172,9 @@ mod tests {
         let verified = BTreeSet::from([test.to_owned(), "native::quiet".into()]);
         let report = successful_sql_observations(&captured, &verified);
         assert_eq!(report["verified_witness_count"], 2);
-        let rows = report["witnesses_with_recognized_events"].as_array().unwrap();
+        let rows = report["witnesses_with_recognized_events"]
+            .as_array()
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["test"], test);
         assert_eq!(rows[0]["max_commit_ms"], 2300);
