@@ -177,6 +177,99 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    // Equal write counts on the same four independent scratch files.
+    // Two rounds reverse the arm order to reduce drift across the runner.
+    fn independent_writers(root: &std::path::Path) -> (Vec<u64>, Vec<u64>, u64, u64) {
+        use std::{sync::Barrier, thread};
+
+        const OWNERS: usize = 4;
+        const PER_ROUND: i64 = 8;
+        fn batch(db: &mut Connection, base: i64) -> Vec<u64> {
+            let before = wal_frontier(db).unwrap();
+            let mut timings = Vec::with_capacity(PER_ROUND as usize);
+            for offset in 1..=PER_ROUND {
+                let tx = db.transaction().unwrap();
+                tx.execute("UPDATE sample SET value=?1", [base + offset])
+                    .unwrap();
+                let started = Instant::now();
+                tx.commit().unwrap();
+                timings.push(micros(started.elapsed()));
+            }
+            let after = wal_frontier(db).unwrap();
+            assert!(after.0 > before.0);
+            assert_eq!(before.1, 0);
+            assert_eq!(after.1, 0);
+            let saved: i64 = db
+                .query_row("SELECT value FROM sample", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(saved, base + PER_ROUND);
+            timings
+        }
+
+        let mut databases: Vec<_> = (0..OWNERS)
+            .map(|index| {
+                let db = Connection::open(root.join(format!("independent-{index}.sqlite")))
+                    .unwrap();
+                db.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     PRAGMA synchronous=FULL;
+                     PRAGMA wal_autocheckpoint=0;
+                     CREATE TABLE sample(value INTEGER NOT NULL);
+                     INSERT INTO sample VALUES(0);",
+                )
+                .unwrap();
+                db
+            })
+            .collect();
+        let mut serial = Vec::with_capacity(64);
+        let mut concurrent = Vec::with_capacity(64);
+        let mut serial_wall = 0;
+        let mut concurrent_wall = 0;
+        for round in 0..2 {
+            for (arm, parallel) in [round != 0, round == 0].into_iter().enumerate() {
+                let base = (round * 2 + arm + 1) as i64 * PER_ROUND;
+                let started = Instant::now();
+                if parallel {
+                    let barrier = Barrier::new(OWNERS);
+                    let results = thread::scope(|scope| {
+                        let handles: Vec<_> = databases
+                            .drain(..)
+                            .map(|mut db| {
+                                let barrier = &barrier;
+                                scope.spawn(move || {
+                                    barrier.wait();
+                                    let timings = batch(&mut db, base);
+                                    (db, timings)
+                                })
+                            })
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|handle| handle.join().unwrap())
+                            .collect::<Vec<_>>()
+                    });
+                    concurrent_wall += micros(started.elapsed());
+                    for (db, timings) in results {
+                        databases.push(db);
+                        concurrent.extend(timings);
+                    }
+                } else {
+                    for db in &mut databases {
+                        serial.extend(batch(db, base));
+                    }
+                    serial_wall += micros(started.elapsed());
+                }
+            }
+        }
+        for db in &databases {
+            let full: i64 = db
+                .pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap();
+            assert_eq!(full, 2);
+        }
+        (serial, concurrent, serial_wall, concurrent_wall)
+    }
+
     // Isolated measurement, not a financial acceptance witness or a time
     // assertion. All variants run on one native machine and one SQLite build.
     #[test]
@@ -310,6 +403,13 @@ mod tests {
         );
         drop(flush_file);
         drop(db);
+        let (serial, concurrent, serial_wall, concurrent_wall) = independent_writers(&root);
+        let serial = stats(serial);
+        let concurrent = stats(concurrent);
+        println!(
+            "OKX_SQLITE_WAL_CONTENTION_V1 samples=64 owners=4 serial_commit_us={}:{}:{} concurrent_commit_us={}:{}:{} serial_wall_us={serial_wall} concurrent_wall_us={concurrent_wall}",
+            serial.0, serial.1, serial.2, concurrent.0, concurrent.1, concurrent.2
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

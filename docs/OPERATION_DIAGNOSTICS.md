@@ -279,6 +279,18 @@ the installation. Direct file sync is an OS/storage comparison, not a
 measurement of SQLite's actual flush call. The test asserts semantic
 outcomes, not latency thresholds, and is outside the financial matrix.
 
+The same diagnostic emits `OKX_SQLITE_WAL_CONTENTION_V1` for four independent
+scratch databases on the same volume. Each arm performs 64 changed FULL
+commits (four owners, eight commits per owner in each of two rounds).
+The serial arm runs one owner at a time; the concurrent arm starts four
+threads at a barrier and does not synchronize individual writes. Reverse
+the arm order in the second round. Both arms use the same databases with
+automatic checkpoints disabled only in the scratch fixture. Verify the
+durable values and zero checkpoint progress. Report p50:p95:max and total
+elapsed microseconds separately for each arm. This tests shared-resource
+contention without modifying the financial roster, production concurrency,
+or deadlines; a result is not a physical attribution of a historical stall.
+
 For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
 `OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
 application and COMMIT separately. `apply_us` includes local receipt work and
