@@ -148,8 +148,7 @@ pub(crate) fn bind_census(
             // No account identifier, money, or raw source data is logged.
             eprintln!(
                 "OKX_NATIVE_ADMISSION_NAV_REFUSAL_V1 account_index={account_index} nav_complete={} nav_as_of_ms={} census_floor_ms={read_floor_ms} census_generated_ms={generated_at_ms} owner_now_ms={now}",
-                financial.nav_complete,
-                financial.source_as_of
+                financial.nav_complete, financial.source_as_of
             );
             return Err(StoreError::Invalid(
                 "NATIVE_ADMISSION_FINANCIAL_SOURCE_INCOMPLETE",

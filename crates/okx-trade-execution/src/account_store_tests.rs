@@ -13226,7 +13226,13 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
             cumulative_loss_usd: std::collections::BTreeMap::from([(a_key.clone(), "0".into())]),
         };
         assert!(matches!(
-            owner.install_reported_opening(source, reported).await,
+            owner
+                .install_reported_opening(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    source,
+                    reported,
+                )
+                .await,
             Err(StoreError::Invalid("FINANCE_CUTOVER_NOT_ACCEPTED"))
         ));
         assert_eq!(

@@ -67,11 +67,12 @@ impl NativeRiskClient {
     pub(crate) async fn install_produced_opening(
         &self,
         packet: crate::trade_service::ProducedOpening,
+        until: std::time::Instant,
     ) -> Result<RiskResult, &'static str> {
         self.backend
             .resolved()
             .await?
-            .install_produced_opening(packet)
+            .install_produced_opening(packet, until)
             .await
     }
     /// Observing host policy and granting a financial operation are distinct.
