@@ -308,6 +308,15 @@ impl TradeService {
         // The same authenticated whole-cohort census used for RESERVE must
         // pass before an opening can be installed.
         let packet = self.produce_opening(state, source.clone()).await?;
+        // The census may consume the remaining source-age budget. Do not
+        // enqueue an already stale opening; the SQL owner independently
+        // applies the same age fence at its actual execution time.
+        if Instant::now() >= until {
+            return Err("COMMAND_EXPIRED".into());
+        }
+        if !crate::config::evidence_fresh(through, now(), crate::config::ACCOUNT_MAX_AGE_MS) {
+            return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
+        }
         let result = self
             .risk
             .install_produced_opening(packet)
