@@ -18,8 +18,18 @@ def main():
             a.execute("PRAGMA synchronous=FULL")
             for connection in (a, b):
                 connection.execute("PRAGMA foreign_keys=ON")
-            a.executescript(DDL.read_text(encoding="utf-8"))
+            # Match AccountStore::initialize_inner. With isolation_level=None,
+            # executing bare DDL commits every table, trigger and index separately.
+            # BEGIN belongs inside executescript, which can commit a pending transaction.
+            a.executescript("BEGIN IMMEDIATE;\n" + DDL.read_text(encoding="utf-8"))
+            assert a.in_transaction
             assert a.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert b.execute("PRAGMA user_version").fetchone()[0] == 0
+            assert not b.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()
+            a.commit()
+            assert a.execute("PRAGMA synchronous").fetchone()[0] == 2
+            assert b.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert b.execute("SELECT count(*) FROM account_meta").fetchone()[0] == 0
             tables = a.execute("PRAGMA table_list").fetchall()
             assert all(row[5] == 1 for row in tables if not row[1].startswith("sqlite_"))
             a.execute("INSERT INTO account_meta VALUES(1,'okx:real:uid','installation',2,1,'flat-source','initialize-op','release')")
