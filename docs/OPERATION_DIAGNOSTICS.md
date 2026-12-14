@@ -269,6 +269,16 @@ A frontier change can establish observed checkpoint progress, not the time
 spent in checkpoint or physical disk flushes; frame counts can reset when
 the WAL is reused. Do not treat unavailable data as zero or infer OS cause.
 
+The isolated Windows regression diagnostic `OKX_SQLITE_WAL_DIAGNOSTIC_V1`
+uses a scratch file-backed FULL/WAL database with 64 samples per variant.
+It compares interleaved durable commits with/without a NOOP observation,
+the observation itself, direct file sync on the same volume, explicit
+checkpoint, and commits under a small test-only auto-checkpoint threshold.
+Triples are p50:p95:max microseconds. The threshold is never applied to
+the installation. Direct file sync is an OS/storage comparison, not a
+measurement of SQLite's actual flush call. The test asserts semantic
+outcomes, not latency thresholds, and is outside the financial matrix.
+
 For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
 `OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
 application and COMMIT separately. `apply_us` includes local receipt work and

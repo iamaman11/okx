@@ -177,6 +177,134 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    // Isolated measurement, not a financial acceptance witness or a time
+    // assertion. All variants run on one native machine and one SQLite build.
+    #[test]
+    fn native_wal_commit_checkpoint_and_flush_diagnostic() {
+        use std::fs::File;
+        use std::io::{Seek, SeekFrom, Write};
+
+        const SAMPLES: usize = 64;
+        fn stats(mut samples: Vec<u64>) -> (u64, u64, u64) {
+            assert_eq!(samples.len(), SAMPLES);
+            samples.sort_unstable();
+            let rank = |percent: usize| samples[(SAMPLES * percent).div_ceil(100) - 1];
+            (rank(50), rank(95), rank(100))
+        }
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "okx-wal-measure-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let mut db = Connection::open(root.join("finance.sqlite")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE sample(value INTEGER NOT NULL);
+             INSERT INTO sample VALUES(0);",
+        )
+        .unwrap();
+        let mut flush_file = File::create(root.join("flush-sample")).unwrap();
+        flush_file.write_all(&[0_u8; 4096]).unwrap();
+        flush_file.sync_all().unwrap();
+
+        // The zero threshold is only for this scratch database; measure
+        // normal durable commits separately from the explicit checkpoint.
+        let mut commits = Vec::with_capacity(SAMPLES);
+        let mut probed_commits = Vec::with_capacity(SAMPLES);
+        let mut probes = Vec::with_capacity(SAMPLES);
+        let mut flushes = Vec::with_capacity(SAMPLES);
+        for value in 1..=SAMPLES as i64 {
+            // Interleave variants on the same connection/volume, reversing
+            // order each iteration rather than comparing different runners.
+            for probe in [value % 2 == 0, value % 2 != 0] {
+                if probe {
+                    let started = Instant::now();
+                    assert!(wal_frontier(&db).is_some());
+                    probes.push(micros(started.elapsed()));
+                }
+                let tx = db.transaction().unwrap();
+                tx.execute(
+                    "UPDATE sample SET value=?1",
+                    [value * 2 + i64::from(probe)],
+                )
+                .unwrap();
+                let started = Instant::now();
+                tx.commit().unwrap();
+                let elapsed = micros(started.elapsed());
+                if probe {
+                    probed_commits.push(elapsed);
+                } else {
+                    commits.push(elapsed);
+                }
+            }
+            flush_file.seek(SeekFrom::Start(0)).unwrap();
+            flush_file.write_all(&[value as u8; 4096]).unwrap();
+            let started = Instant::now();
+            flush_file.sync_all().unwrap();
+            flushes.push(micros(started.elapsed()));
+        }
+        let pending = wal_frontier(&db).unwrap();
+        assert!(pending.0 > pending.1);
+        let started = Instant::now();
+        let checkpoint: (i64, i64, i64) = db
+            .query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        let checkpoint_us = micros(started.elapsed());
+        assert_eq!(checkpoint, (0, 0, 0));
+
+        // Use a small test-only threshold to observe genuine automatic
+        // checkpoints without artificial sleeps or changing production.
+        db.pragma_update(None, "wal_autocheckpoint", 8).unwrap();
+        let mut auto_commits = Vec::with_capacity(SAMPLES);
+        let mut auto_checkpoint_commits = 0;
+        for value in 1..=SAMPLES as i64 {
+            let tx = db.transaction().unwrap();
+            tx.execute("UPDATE sample SET value=?1", [value]).unwrap();
+            let started = Instant::now();
+            tx.commit().unwrap();
+            auto_commits.push(micros(started.elapsed()));
+            let (log, done) = wal_frontier(&db).unwrap();
+            if log > 0 && log == done {
+                auto_checkpoint_commits += 1;
+            }
+        }
+        assert!(auto_checkpoint_commits > 0);
+        assert!(auto_checkpoint_commits < SAMPLES);
+        let full: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(full, 2);
+        let saved: i64 = db
+            .query_row("SELECT value FROM sample", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, SAMPLES as i64);
+        let commit = stats(commits);
+        let probed = stats(probed_commits);
+        let probe = stats(probes);
+        let auto = stats(auto_commits);
+        let flush = stats(flushes);
+        // Only fixed numeric evidence; no paths, SQL values or identities.
+        println!(
+            "OKX_SQLITE_WAL_DIAGNOSTIC_V1 samples={SAMPLES} commit_us={}:{}:{} probed_commit_us={}:{}:{} noop_us={}:{}:{} auto_commit_us={}:{}:{} file_sync_us={}:{}:{} checkpoint_us={checkpoint_us} pending_frames={} auto_checkpoint_commits={auto_checkpoint_commits}",
+            commit.0, commit.1, commit.2,
+            probed.0, probed.1, probed.2,
+            probe.0, probe.1, probe.2,
+            auto.0, auto.1, auto.2,
+            flush.0, flush.1, flush.2,
+            pending.0 - pending.1,
+        );
+        drop(flush_file);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn noop_wal_frontier_does_not_checkpoint_or_change_durability() {
         static NEXT: AtomicU64 = AtomicU64::new(0);
