@@ -306,8 +306,20 @@ impl Jobs {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  PRAGMA foreign_keys=ON;
-                 PRAGMA busy_timeout=100;
-                 CREATE TABLE IF NOT EXISTS research_jobs(
+                 PRAGMA busy_timeout=100;",
+            )
+            .map_err(|e| e.to_string())?;
+        // Schema setup, original restart recovery and incremental migration
+        // form one atomic publication under the already verified root lease.
+        // Do not autocommit every CREATE/DELETE/UPDATE separately.
+        let started = std::time::Instant::now();
+        tracing::info!(stage = "catalog_schema_recovery", "research startup phase started");
+        let migration = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        migration
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS research_jobs(
                     id TEXT PRIMARY KEY,
                     request_hash TEXT NOT NULL,
                     idempotency_key TEXT NOT NULL UNIQUE,
@@ -361,9 +373,6 @@ impl Jobs {
             )
             .map_err(|e| e.to_string())?;
         // Existing catalogs gain only a metadata reference; immutable result roots stay unchanged.
-        let migration = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
         let has_decision = migration
             .prepare("PRAGMA table_info(research_jobs)")
             .map_err(|e| e.to_string())?
@@ -453,6 +462,11 @@ impl Jobs {
             )
             .map_err(|e| e.to_string())?;
         migration.commit().map_err(|e| e.to_string())?;
+        tracing::info!(
+            stage = "catalog_schema_recovery",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "research startup phase completed"
+        );
         let diagnostic = Arc::new(job_diagnostics::Projection::default());
         diagnostic.restore(&connection);
         Ok(Self {

@@ -915,6 +915,63 @@ fn c17_restart_interrupts_incomplete_without_resurrecting_it() {
 }
 
 #[test]
+fn failed_startup_recovery_does_not_publish_partial_catalog_changes() {
+    let file = path("startup-atomic-recovery");
+    let jobs = Jobs::open(file.clone()).unwrap();
+    jobs.enqueue("startup-key".into(), "startup-job".into())
+        .unwrap();
+    {
+        let db = jobs.db.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO research_signal_outbox(signal_key,admitted_ms,expires_ms,result)
+                VALUES('pending-signal',1,2,NULL);
+             CREATE TRIGGER reject_startup_recovery BEFORE UPDATE OF state ON research_jobs
+                BEGIN SELECT RAISE(ABORT,'fixture startup recovery refusal'); END;",
+        )
+        .unwrap();
+    }
+    drop(jobs);
+
+    // The pending outbox deletion precedes job interruption in the original
+    // startup sequence. A failure at interruption must publish neither.
+    assert!(
+        matches!(Jobs::open(file.clone()), Err(e) if e.contains("fixture startup recovery refusal"))
+    );
+    let db = Connection::open(&file).unwrap();
+    let pending: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM research_signal_outbox WHERE signal_key='pending-signal'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 1);
+    let state: String = db
+        .query_row(
+            "SELECT state FROM research_jobs WHERE id='startup-job'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "queued");
+    db.execute_batch("DROP TRIGGER reject_startup_recovery")
+        .unwrap();
+    drop(db);
+
+    let reopened = Jobs::open(file).unwrap();
+    assert_eq!(reopened.get("startup-job").unwrap().state, State::Interrupted);
+    let pending: i64 = reopened
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM research_signal_outbox", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 0);
+}
+
+#[test]
 fn restart_marks_job_interrupted() {
     let p = path("restart");
     let s = Jobs::open(p.clone()).unwrap();
