@@ -1,5 +1,6 @@
 //! Real Native registry/SQL path; only signed external HTTP bytes are recorded.
 use super::*;
+use crate::accounts::native_trade_contracts::fixture::await_owner_termination;
 use crate::accounts::recorded_support::{RecordedAccountHttp, RecordedGet, prepared};
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
 use rusqlite::{Connection, OpenFlags, params};
@@ -33,23 +34,19 @@ async fn fresh() -> PathBuf {
     )
     .await
     .unwrap();
-    close_owner(owner).await;
+    close_owner(owner, "catalog_initialization").await;
     root
 }
-async fn close_owner(owner: UnifiedFinanceHandle) {
-    let mut closed = owner.termination_signal();
+async fn close_owner(owner: UnifiedFinanceHandle, stage: &'static str) {
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    if !*closed.borrow() {
-        tokio::time::timeout(std::time::Duration::from_secs(3), closed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    await_owner_termination(closed, phase, std::time::Duration::from_secs(3), stage).await;
 }
 async fn stop(registry: AccountRuntimeRegistry, owner: UnifiedFinanceHandle) {
     registry.shutdown().await;
     drop(registry);
-    close_owner(owner).await;
+    close_owner(owner, "catalog_registry_shutdown").await;
 }
 fn read(root: &Path) -> Connection {
     Connection::open_with_flags(

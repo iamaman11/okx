@@ -234,7 +234,9 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         complete: true,
     };
     assert!(matches!(
-        owner.project_account_nav(expired, key('a'), nav.clone()).await,
+        owner
+            .project_account_nav(expired, key('a'), nav.clone())
+            .await,
         Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
     ));
     assert!(matches!(
@@ -495,12 +497,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     );
     let jobs_before = owner.sql_timing().observed_jobs;
     owner
-        .project_complete_capture_nav(
-            source_write_deadline(),
-            key('a'),
-            nav.clone(),
-            conversion(),
-        )
+        .project_complete_capture_nav(source_write_deadline(), key('a'), nav.clone(), conversion())
         .await
         .unwrap();
     assert_eq!(owner.sql_timing().observed_jobs, jobs_before + 1);
@@ -519,12 +516,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
     assert!(cursor.coverage_gaps.is_empty());
     assert!(before_nav.is_none_or(|old| old.watermark < cursor.watermark));
     owner
-        .project_complete_capture_nav(
-            source_write_deadline(),
-            key('a'),
-            nav.clone(),
-            conversion(),
-        )
+        .project_complete_capture_nav(source_write_deadline(), key('a'), nav.clone(), conversion())
         .await
         .unwrap();
     let mut conflicting_nav = nav;

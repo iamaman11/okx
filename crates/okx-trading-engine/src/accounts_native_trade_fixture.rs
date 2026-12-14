@@ -976,7 +976,7 @@ impl NativeFixture {
 
 /// Wait for the original owner's physical termination, not a task/handle drop.
 /// Preserve its last reported phase on either timeout or a closed channel.
-pub(super) async fn await_owner_termination(
+pub(in crate::accounts) async fn await_owner_termination(
     mut closed: watch::Receiver<bool>,
     phase: watch::Receiver<okx_trade_execution::account_worker::FinanceShutdownPhase>,
     limit: Duration,
