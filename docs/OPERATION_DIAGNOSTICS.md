@@ -267,6 +267,15 @@ A committed refusal or verified prefix can have `failed_at=apply`. A failed
 COMMIT retains the numeric extended SQLite code when available. Timings
 measure elapsed time in each call, including descheduling.
 
+A complete history turn with five empty fill pages and one empty bill
+page at the same generation and cutoff can commit its cursors and NAV in
+one `write.ProjectEmptyCaptureNav` job. Its SQL duration belongs to
+`complete_capture_nav`. In this case `history_and_ingest` only measures
+the venue reads and preparation. A history success event on its own does
+not certify durable coverage. Inspect the stored cursors and NAV. Economic
+rows, partial pages and incomplete reads retain independent history commits
+before projection so recovery can find any pending fills.
+
 At 250 ms or longer, `OKX_NATIVE_SQL_OPEN_V1` reports the owner open call
 and `OKX_NATIVE_SQL_CLOSE_V1` reports the shutdown after draining the queue.
 Close totals include the explicit WAL checkpoint, close configuration,

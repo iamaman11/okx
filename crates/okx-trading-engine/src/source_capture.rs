@@ -9,7 +9,8 @@ use okx_api::{AccountBill, FillHistory, MarketDataApi, PublicIndexTicker};
 use okx_market_runtime::PrivateWsHandle;
 use okx_trade_execution::{
     AccountNavSnapshot, Fill, IngestPage, SourceCursor, StoreError, StoreResult,
-    StrategyValuationEvidence, UsdConversionEvidence, ValuationPosition, VenueMark,
+    StrategyValuationEvidence, UsdConversionEvidence, ValuationPosition,
+    account_worker::CapturedHistoryBatch,
 };
 use rust_decimal::Decimal;
 use sha2::Digest;
@@ -392,6 +393,31 @@ pub(crate) async fn capture_account_sources_until(
         source_digest: fx_source,
         usd_per_currency,
     };
+    // Keep validation errors pending until authenticated history has been
+    // persisted. Invalid NAV input must never discard independent pages.
+    let nav_input = (|| -> StoreResult<AccountNavSnapshot> {
+        let equity_usd = d(&snapshot.balance.total_equity_usd)?;
+        for position in &snapshot.positions {
+            if let Some(mark) = &position.mark_price {
+                d(mark)?;
+            }
+        }
+        let balances = snapshot
+            .balance
+            .details
+            .iter()
+            .map(|balance| Ok((balance.currency.clone(), d(&balance.equity)?)))
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok(AccountNavSnapshot {
+            as_of: now,
+            generation,
+            source_version: format!("{generation}:{}", snapshot.account_generation),
+            source_ref: snapshot.source_received_at.clone(),
+            equity_usd,
+            balances,
+            complete: false,
+        })
+    })();
     // A bounded read per stream per turn; an unfinished window resumes next
     // turn. Concurrent venue reads feed one durable SQL commit for this
     // account. Each original page and cursor still has its own savepoint.
@@ -501,15 +527,27 @@ pub(crate) async fn capture_account_sources_until(
         if private_ws.status().await.connection_generation != initial.connection_generation {
             return Err(invalid("SOURCE_GENERATION_CHANGED"));
         }
-        if !pages.is_empty() || bills.is_some() {
+        let history = CapturedHistoryBatch {
+            fills: pages,
+            bills,
+        };
+        let deadline = source_sql_deadline(capture_until);
+        if first_failure.is_none()
+            && complete
+            && nav_input.is_ok()
+            && history.can_join_nav(now, generation)
+        {
+            return Ok((true, Some((deadline, Box::new(history)))));
+        }
+        if !history.fills.is_empty() || history.bills.is_some() {
             execution
                 .store
-                .ingest_captured_history(source_sql_deadline(capture_until), pages, bills)
+                .ingest_captured_history(deadline, history.fills, history.bills)
                 .await?;
         }
         match first_failure {
             Some(error) => Err(error),
-            None => Ok(complete),
+            None => Ok((complete, None)),
         }
     })
     .await;
@@ -521,9 +559,11 @@ pub(crate) async fn capture_account_sources_until(
             history_result.is_ok(),
         );
     }
-    let complete = history_result?;
+    let (complete, empty_history) = history_result?;
     #[cfg(test)]
-    if let Ok(ready) = TEST_AFTER_HISTORY.try_with(Arc::clone) {
+    if empty_history.is_none()
+        && let Ok(ready) = TEST_AFTER_HISTORY.try_with(Arc::clone)
+    {
         ready.notify_one();
         std::future::pending::<()>().await;
     }
@@ -531,23 +571,6 @@ pub(crate) async fn capture_account_sources_until(
     if private_ws.status().await.connection_generation != initial.connection_generation {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
-    let balances = snapshot.balance.details.clone();
-    let usd_equity = d(&snapshot.balance.total_equity_usd)?;
-    // Validate all supplied marks even though no unproven strategy capital
-    // is projected as NAV. Bad venue marks must not silently pass capture.
-    let _marks = snapshot
-        .positions
-        .iter()
-        .filter_map(|p| {
-            p.mark_price.as_ref().map(|mark| {
-                Ok(VenueMark {
-                    instrument_id: p.instrument_id.clone(),
-                    price: d(mark)?,
-                    source_ref: snapshot.source_received_at.clone(),
-                })
-            })
-        })
-        .collect::<StoreResult<Vec<_>>>()?;
     // Strategy valuation uses the same account-identity-verified snapshot.
     // Missing marks affect strategy coverage, not account/manual NAV.
     let valuation_positions: StoreResult<Vec<ValuationPosition>> = snapshot
@@ -579,24 +602,16 @@ pub(crate) async fn capture_account_sources_until(
             Err(e) => Some(Err(e)),
         })
         .collect();
-    let source = snapshot.source_received_at.clone();
-    let version = format!("{generation}:{}", snapshot.account_generation);
+    let mut input = nav_input?;
+    input.complete = complete;
     let nav_started = Instant::now();
     native_nav::reconcile(
         execution,
         private_ws,
         capture_until,
-        AccountNavSnapshot {
-            as_of: now,
-            generation,
-            source_version: version,
-            source_ref: source,
-            equity_usd: usd_equity,
-            balances: balances
-                .into_iter()
-                .map(|balance| Ok((balance.currency, d(&balance.equity)?)))
-                .collect::<StoreResult<Vec<_>>>()?,
-            complete,
+        native_nav::Projection {
+            input,
+            empty_history,
         },
         valuation_positions,
         fx,

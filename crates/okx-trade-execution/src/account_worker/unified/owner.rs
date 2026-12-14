@@ -7,7 +7,7 @@ use super::{
     UnifiedFinanceWrite, UnifiedFinanceWriteReceipt,
 };
 use super::{apply_original_unified_finance_transaction, require_verified_live_finance_authority};
-use crate::{AccountStore, StoreError, StoreResult};
+use crate::{AccountStore, StoreError, StoreResult, account_worker::CapturedHistoryBatch};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -574,6 +574,46 @@ impl UnifiedFinanceHandle {
         fills: Vec<(crate::CapturedFillPage, crate::UsdConversionEvidence)>,
         bills: Option<(crate::CapturedBillPage, crate::UsdConversionEvidence)>,
     ) -> StoreResult<()> {
+        self.commit_capture(
+            deadline,
+            account,
+            CapturedHistoryBatch { fills, bills },
+            None,
+        )
+        .await
+    }
+
+    /// The history admission deadline still bounds the combined operation.
+    /// No fill or bill may lose its independent pre-projection recovery point.
+    pub async fn project_empty_capture_nav(
+        &self,
+        deadline: Instant,
+        account: String,
+        history: CapturedHistoryBatch,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+    ) -> StoreResult<()> {
+        if !snapshot.complete || !history.can_join_nav(snapshot.as_of, snapshot.generation) {
+            return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
+        }
+        let nav = UnifiedFinanceWrite::ProjectCompleteCaptureNav {
+            account: account.clone(),
+            snapshot,
+            conversion,
+            deadline,
+        };
+        self.commit_capture(deadline, account, history, Some(nav))
+            .await
+    }
+
+    async fn commit_capture(
+        &self,
+        deadline: Instant,
+        account: String,
+        history: CapturedHistoryBatch,
+        nav: Option<UnifiedFinanceWrite>,
+    ) -> StoreResult<()> {
+        let CapturedHistoryBatch { fills, bills } = history;
         let mut partitions = std::collections::BTreeSet::new();
         if fills.len() > 5
             || (fills.is_empty() && bills.is_none())
@@ -587,7 +627,11 @@ impl UnifiedFinanceHandle {
             return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
         }
         let installation = self.installation.clone();
-        let operation_name = "write.IngestCapturedHistory";
+        let operation_name = if nav.is_some() {
+            "write.ProjectEmptyCaptureNav"
+        } else {
+            "write.IngestCapturedHistory"
+        };
         self.submit_write_before(deadline, operation_name, move |db, phases| {
             let tx = phases.begin(db)?;
             let commands = fills
@@ -634,6 +678,34 @@ impl UnifiedFinanceHandle {
                 };
                 if first_refusal.is_none() {
                     first_refusal = Some(refusal);
+                }
+            }
+            // A page refusal prevents projection. Persist valid sibling
+            // cursors, including when a later domain check rejects NAV.
+            if first_refusal.is_none()
+                && let Some(nav) = nav
+            {
+                if Instant::now() >= deadline {
+                    first_refusal = Some(StoreError::Invalid("ACCOUNT_SOURCE_DEADLINE_EXCEEDED"));
+                } else {
+                    phases.authorize(|| {
+                        super::source_permission::require_command_permission(
+                            &tx,
+                            &installation,
+                            &nav,
+                        )
+                    })?;
+                    match apply_original_unified_finance_transaction(&tx, &installation, nav)? {
+                        UnifiedFinanceWriteReceipt::SourcePageIngested => {}
+                        UnifiedFinanceWriteReceipt::SourcePageRejected { reason } => {
+                            first_refusal = Some(StoreError::Invalid(reason));
+                        }
+                        _ => {
+                            return Err(StoreError::Invalid(
+                                "UNIFIED_ACCOUNT_NAV_RECEIPT_UNEXPECTED",
+                            ));
+                        }
+                    }
                 }
             }
             phases.commit(tx)?;
