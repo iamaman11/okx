@@ -1,9 +1,7 @@
 //! Two public Execute callers and their original whole-cohort census share
 //! one Native financial owner. A recorded caller can wait after durable HELD
 //! and before fresh observations; no fixture constructs a plan or money fact.
-use super::filled_fixture::{
-    keep_captured_readiness_current, opened_market_with_public_client, stop_captured_readiness,
-};
+use super::filled_fixture::opened_market_with_public_client;
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 use rust_decimal::Decimal;
@@ -534,7 +532,21 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     // The same six full account inventories remain mandatory; no source
     // freshness threshold or original Execute lifetime is changed.
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    // This witness owns readiness at three explicit source boundaries:
+    // before A, before B and before A resumes. A second periodic readiness
+    // producer would enqueue the same account maintenance independently
+    // while A's immutable quote is already aging.
+    let a = fixture.registry.resolve("fixture-a").await.unwrap();
+    let b = fixture.registry.resolve("fixture-b").await.unwrap();
+    let key_a = a.configuration.account_key.wire();
+    let key_b = b.configuration.account_key.wire();
+    let origin = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    let campaign_started_at = i64::try_from(origin.campaign_started_at_ms.unwrap()).unwrap();
+    refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
     let gate = Arc::new(crate::trade_service::RecordedPostHeldGate::default());
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at); // A plan
@@ -564,10 +576,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         2
     );
     let deadline = || Instant::now() + Duration::from_secs(3);
-    let a = fixture.registry.resolve("fixture-a").await.unwrap();
-    let b = fixture.registry.resolve("fixture-b").await.unwrap();
-    let key_a = a.configuration.account_key.wire();
-    let key_b = b.configuration.account_key.wire();
     let held_a = fixture
         .owner
         .lookup_intent(
@@ -609,7 +617,10 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     // A is durably HELD, but has not acquired post-HELD observations.
     // Synchronize B's independent command with actual captured evidence,
     // not the timing of an unrelated periodic campaign maintenance tick.
-    let campaign_started_at = i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap();
+    assert_eq!(
+        i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap(),
+        campaign_started_at
+    );
     refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
 
     // B receives exactly its own two assessments. It must independently read
@@ -669,7 +680,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .expect("A public Execute continues from its original HELD receipt");
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
@@ -714,6 +724,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             .unwrap()
             .is_none()
     );
+    if result_a["data"]["exchange_code"] != "51008" {
+        let reason = result_a["data"]["primary_reason"]
+            .as_str()
+            .or_else(|| result_a["reason_code"].as_str())
+            .unwrap_or("COHORT_RESULT_REASON_MISSING");
+        eprintln!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
+    }
     assert_eq!(result_a["data"]["exchange_code"], "51008", "{result_a}");
     assert_eq!(result_a["data"]["state"], "REJECTED", "{result_a}");
     assert_eq!(

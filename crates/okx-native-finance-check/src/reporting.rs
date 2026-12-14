@@ -71,6 +71,7 @@ pub(super) fn record_failures(
                 file,
                 "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                     | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs"
             ) && let Some(reason) = lifecycle_failure_reason(text, test)
             {
                 row["lifecycle_reason"] = json!(reason);
@@ -557,6 +558,7 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
         "INSTANCE_NAV_INCOMPLETE",
         "ACCOUNT_EVIDENCE_EXPIRED_DURING_PLAN",
         "PRICE_FRESHNESS_DEADLINE",
+        "POST_ENTRY_QUOTE_EXPIRED",
         "PRIVATE_SOURCE_GENERATION_CHANGED",
         "PUBLIC_SOURCE_GENERATION_CHANGED",
         "ENTRY_REFERENCE_SOURCE_STALE",
@@ -820,6 +822,7 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     file,
                     "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                         | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
+                        | "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs"
                 ) && let Some(reason) = failed["lifecycle_reason"]
                     .as_str()
                     .and_then(known_lifecycle_reason)
