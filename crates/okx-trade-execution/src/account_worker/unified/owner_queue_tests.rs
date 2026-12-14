@@ -377,7 +377,10 @@ async fn expired_risk_readbacks_and_unsent_release_do_not_enter_owner() {
     );
     let after = owner.sql_timing();
     assert_eq!(after.observed_jobs, before.observed_jobs);
-    assert_eq!(after.expired_before_enqueue, before.expired_before_enqueue + 3);
+    assert_eq!(
+        after.expired_before_enqueue,
+        before.expired_before_enqueue + 3
+    );
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }
