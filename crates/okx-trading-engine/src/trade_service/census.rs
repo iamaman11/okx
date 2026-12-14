@@ -1,8 +1,9 @@
 //! One owner for pre-reserve, post-HELD, protection and terminal-release
 //! cohort census. Source proof is not permission to send an exchange order.
+use super::admission_source::{PostHeldSelected, verify_post_held_selected};
 use super::execute::{
-    ManagedProtectionCensusError, PostHeldSelected, classify_managed_protection_census_error,
-    native_process_incarnation, position_mismatch_reason, verify_post_held_selected,
+    ManagedProtectionCensusError, classify_managed_protection_census_error, native_process_incarnation,
+    position_mismatch_reason,
 };
 use super::*;
 use std::str::FromStr;
@@ -902,62 +903,6 @@ pub(super) fn certified_managed_external_exposure<'a>(
         return Err("COHORT_UNMANAGED_EXTERNAL_EXPOSURE".into());
     }
     Ok("0")
-}
-
-/// The reserved known quote is source-bound but NOT an all-in debit proof.
-/// If any source changes after HELD, do not reuse the prior risk grant. Fail
-/// rather than silently refresh the amount/cost or issue a second venue POST.
-pub(super) fn verify_post_held_entry_sources(
-    quote: &okx_trade_execution::EntryQuoteEvidence,
-    fee: &okx_observation::FeeScheduleSnapshot,
-    reference_generation: &str,
-    contract_value: Decimal,
-    fx: &UsdConversion,
-    observed_at_ms: i64,
-) -> Result<(), String> {
-    let current_fee = order_terms::verified_entry_fee_rate(
-        fee,
-        &quote.instrument_id,
-        reference_generation,
-        observed_at_ms,
-    )?;
-    if quote.contract_value != contract_value
-        || quote.reference_generation != reference_generation
-        || quote.fee_generation != fee.fee_generation
-        || quote.maker_rate != fee.maker_rate
-        || quote.taker_rate != fee.taker_rate
-        || quote.fee_level != fee.level
-        || quote.fee_rate != current_fee
-    {
-        return Err("POST_ENTRY_FEE_OR_SPEC_CHANGED".into());
-    }
-    if !crate::config::evidence_fresh(
-        quote.observed_at,
-        observed_at_ms,
-        crate::config::ACCOUNT_MAX_AGE_MS,
-    ) {
-        return Err("POST_ENTRY_QUOTE_EXPIRED".into());
-    }
-    if !fx.valid() {
-        return Err("POST_ENTRY_FX_SOURCE_INVALID".into());
-    }
-    let fx_timestamp =
-        i64::try_from(fx.observed_at_ms).map_err(|_| "POST_ENTRY_FX_TIMESTAMP_INVALID")?;
-    if !crate::config::evidence_fresh(
-        fx_timestamp,
-        observed_at_ms,
-        crate::config::ACCOUNT_MAX_AGE_MS,
-    ) {
-        return Err("POST_ENTRY_FX_STALE".into());
-    }
-    if quote.usd_per_usdt != dec(&fx.usd_per_usdt)? {
-        return Err("POST_ENTRY_FX_CHANGED".into());
-    }
-    // The historical quote keeps its original source digest in SQL.
-    // The authenticated post-HELD read can legitimately have a new account
-    // generation: its FX source must be valid/fresh and its exact observed
-    // conversion must still match the originally reserved rate.
-    Ok(())
 }
 
 /// A terminal release may gather a cohort census while precisely ONE

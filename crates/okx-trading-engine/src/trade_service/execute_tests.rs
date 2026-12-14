@@ -1,6 +1,8 @@
 use super::*;
-use crate::trade_service::submission::{
-    PlaceAckVerdict, completion_ack_verdict, place_ack_verdict, validate_generation,
+use crate::trade_service::{
+    admission_source::{post_receipt_bound, risk_receipt_bound, verify_post_held_entry_sources},
+    census::*,
+    submission::{PlaceAckVerdict, completion_ack_verdict, place_ack_verdict, validate_generation},
 };
 
 #[test]
