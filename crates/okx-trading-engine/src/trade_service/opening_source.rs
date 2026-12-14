@@ -239,7 +239,7 @@ impl TradeService {
         {
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
         }
-        let mut refresh_accounts = Vec::new();
+        let mut opening_accounts = Vec::with_capacity(captured_cohort.len());
         for (account, resource) in captured_cohort {
             if Instant::now() >= until {
                 return Err("COMMAND_EXPIRED".into());
@@ -247,20 +247,35 @@ impl TradeService {
             if !resource.source_identity_ready().await {
                 return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
             }
-            if refresh {
-                self.verify_runtime_finance_route(&resource)?;
-                refresh_accounts.push(account.account_key.clone());
-                continue;
-            }
-            let campaign = origin.campaign_id.clone();
-            let (spent, source_digest) = resource
-                .execution
-                .store
-                .seal_captured_campaign_baseline(until, campaign, from, through)
+            self.verify_runtime_finance_route(&resource)?;
+            opening_accounts.push(account.account_key.clone());
+        }
+        let finance = self.risk.finance_owner();
+        if refresh {
+            return finance
+                .refresh_campaign_cohort_readiness(
+                    until,
+                    opening_accounts,
+                    origin.campaign_id,
+                    from,
+                    through,
+                )
                 .await
-                .map_err(err)?;
+                .map_err(err);
+        }
+        let sealed = finance
+            .seal_captured_campaign_cohort_baseline(
+                until,
+                opening_accounts,
+                origin.campaign_id.clone(),
+                from,
+                through,
+            )
+            .await
+            .map_err(err)?;
+        for (account_key, spent, source_digest) in sealed {
             rows.push(CampaignOpeningAccount {
-                account_key: account.account_key.clone(),
+                account_key,
                 history_from_ms: origin.started_at_ms,
                 history_through_ms: u64::try_from(through)
                     .map_err(|_| "ENTRY_OPENING_TIME_INVALID")?,
@@ -271,20 +286,6 @@ impl TradeService {
                 finance_provenance_sealed: true,
                 source_digest,
             });
-        }
-        if refresh {
-            return self
-                .risk
-                .finance_owner()
-                .refresh_campaign_cohort_readiness(
-                    until,
-                    refresh_accounts,
-                    origin.campaign_id,
-                    from,
-                    through,
-                )
-                .await
-                .map_err(err);
         }
         rows.sort_by(|a, b| a.account_key.cmp(&b.account_key));
         let consumed = rows.iter().try_fold(Decimal::ZERO, |sum, account| {

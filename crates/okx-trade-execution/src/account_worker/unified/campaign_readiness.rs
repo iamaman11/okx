@@ -80,50 +80,47 @@ impl UnifiedFinanceHandle {
         from: i64,
         through: i64,
     ) -> StoreResult<()> {
-        validate_cohort(&accounts)?;
-        let installation = self.installation.clone();
-        self.submit_write_before(
+        self.write_campaign_cohort(
             deadline,
+            accounts,
             "refresh_campaign_cohort_readiness",
-            move |db, phases| {
-                let tx = phases.begin(db)?;
-                phases.authorize(|| require_preparation_authority(&tx, &installation))?;
-                let mut result = Ok(());
-                let mut progress = false;
-                for (index, account) in accounts.into_iter().enumerate() {
-                    if index > 0 && Instant::now() >= deadline {
-                        result = Err(StoreError::Invalid("COMMAND_EXPIRED"));
-                        break;
-                    }
-                    tx.execute_batch("SAVEPOINT okx_campaign_readiness")?;
-                    let refreshed = AccountStore::refresh_campaign_entry_readiness_sql(
-                        &tx,
-                        Some((&installation, &account)),
-                        &campaign,
-                        from,
-                        through,
-                    );
-                    if commit_progress(&refreshed) {
-                        tx.execute_batch("RELEASE SAVEPOINT okx_campaign_readiness")?;
-                        progress = true;
-                    } else {
-                        if matches!(&refreshed, Err(StoreError::Sql(_) | StoreError::Io(_))) {
-                            return refreshed;
-                        }
-                        tx.execute_batch(
-                            "ROLLBACK TO SAVEPOINT okx_campaign_readiness;
-                         RELEASE SAVEPOINT okx_campaign_readiness",
-                        )?;
-                    }
-                    if refreshed.is_err() {
-                        result = refreshed;
-                        break;
-                    }
-                }
-                if progress {
-                    phases.commit(tx)?;
-                }
-                result
+            move |tx, installation, account| {
+                AccountStore::refresh_campaign_entry_readiness_sql(
+                    tx,
+                    Some((installation, account)),
+                    &campaign,
+                    from,
+                    through,
+                )
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The initial cohort uses the same bounded SQL owner and commit policy
+    /// as a readiness refresh. Each returned proof retains its account scope.
+    pub async fn seal_captured_campaign_cohort_baseline(
+        &self,
+        deadline: Instant,
+        accounts: Vec<String>,
+        campaign: String,
+        from: i64,
+        through: i64,
+    ) -> StoreResult<Vec<(String, rust_decimal::Decimal, String)>> {
+        self.write_campaign_cohort(
+            deadline,
+            accounts,
+            "seal_captured_campaign_baseline",
+            move |tx, installation, account| {
+                let (spent, digest) = AccountStore::seal_captured_campaign_baseline_sql(
+                    tx,
+                    Some((installation, account)),
+                    &campaign,
+                    from,
+                    through,
+                )?;
+                Ok((account.to_owned(), spent, digest))
             },
         )
         .await
@@ -137,26 +134,60 @@ impl UnifiedFinanceHandle {
         from: i64,
         through: i64,
     ) -> StoreResult<(rust_decimal::Decimal, String)> {
+        self.seal_captured_campaign_cohort_baseline(deadline, vec![account], campaign, from, through)
+            .await?
+            .pop()
+            .map(|(_, spent, digest)| (spent, digest))
+            .ok_or(StoreError::Invalid("CAMPAIGN_OPENING_PROOF_MISSING"))
+    }
+
+    async fn write_campaign_cohort<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        accounts: Vec<String>,
+        operation: &'static str,
+        apply: impl Fn(&rusqlite::Transaction<'_>, &str, &str) -> StoreResult<T> + Send + 'static,
+    ) -> StoreResult<Vec<T>> {
+        validate_cohort(&accounts)?;
         let installation = self.installation.clone();
-        self.submit_write_before(
-            deadline,
-            "seal_captured_campaign_baseline",
-            move |db, phases| {
-                let tx = phases.begin(db)?;
-                phases.authorize(|| require_preparation_authority(&tx, &installation))?;
-                let result = AccountStore::seal_captured_campaign_baseline_sql(
-                    &tx,
-                    Some((&installation, &account)),
-                    &campaign,
-                    from,
-                    through,
-                );
-                if commit_progress(&result) {
-                    phases.commit(tx)?;
+        self.submit_write_before(deadline, operation, move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_preparation_authority(&tx, &installation))?;
+            let mut values = Vec::with_capacity(accounts.len());
+            let mut result = Ok(());
+            let mut progress = false;
+            for (index, account) in accounts.into_iter().enumerate() {
+                if index > 0 && Instant::now() >= deadline {
+                    result = Err(StoreError::Invalid("COMMAND_EXPIRED"));
+                    break;
                 }
-                result
-            },
-        )
+                tx.execute_batch("SAVEPOINT okx_campaign_readiness")?;
+                let applied = match apply(&tx, &installation, &account) {
+                    Err(error @ (StoreError::Sql(_) | StoreError::Io(_))) => return Err(error),
+                    other => other,
+                };
+                if commit_progress(&applied) {
+                    tx.execute_batch("RELEASE SAVEPOINT okx_campaign_readiness")?;
+                    progress = true;
+                } else {
+                    tx.execute_batch(
+                        "ROLLBACK TO SAVEPOINT okx_campaign_readiness;
+                         RELEASE SAVEPOINT okx_campaign_readiness",
+                    )?;
+                }
+                match applied {
+                    Ok(value) => values.push(value),
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
+            if progress {
+                phases.commit(tx)?;
+            }
+            result.map(|()| values)
+        })
         .await
     }
 }
