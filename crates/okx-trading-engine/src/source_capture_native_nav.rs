@@ -41,26 +41,24 @@ pub(super) async fn reconcile(
     let now = input.as_of;
     let generation = input.generation;
     let source = input.source_ref.clone();
-    let mut account_nav_committed = false;
     if complete {
         match measured(
             trace,
-            "fill_projection",
-            owner.project_pending_fills(until, account.into(), 1000),
+            "complete_capture_nav",
+            owner.project_complete_capture_nav(until, account.into(), input.clone(), fx.clone()),
         )
         .await
         {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED")) => {
                 let positions = valuation_positions
                     .as_ref()
                     .map_err(|_| StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))?;
-                // This point describes account money only. Strategy NAV
-                // remains incomplete until all pending projections finish.
+                // Ordinary fills have committed; the FUTURES branch retains
+                // its original account NAV and external evidence boundary.
                 owner
-                    .project_account_nav(until, account.into(), input.clone())
+                    .project_account_nav(until, account.into(), input)
                     .await?;
-                account_nav_committed = true;
                 let evidence = StrategyValuationEvidence {
                     account_key: account.into(),
                     account_nav_source: source.clone(),
@@ -77,31 +75,27 @@ pub(super) async fn reconcile(
                 owner
                     .project_pending_fills(until, account.into(), 1000)
                     .await?;
+                measured(
+                    trace,
+                    "funding_attribution",
+                    owner.attribute_pending_funding(until, account.into(), fx.clone(), 100),
+                )
+                .await?;
+                measured(
+                    trace,
+                    "stop_resolution",
+                    owner.resolve_source_stop(
+                        source_sql_deadline(until),
+                        account.into(),
+                        "usd-conversion-unavailable".into(),
+                        fx.source_digest.clone(),
+                    ),
+                )
+                .await?;
             }
             Err(error) => return Err(error),
         }
-        measured(
-            trace,
-            "funding_attribution",
-            owner.attribute_pending_funding(until, account.into(), fx.clone(), 100),
-        )
-        .await?;
-        measured(
-            trace,
-            "stop_resolution",
-            owner.resolve_source_stop(
-                source_sql_deadline(until),
-                account.into(),
-                "usd-conversion-unavailable".into(),
-                fx.source_digest.clone(),
-            ),
-        )
-        .await?;
-    }
-    // The owner's original ProjectAccountNav performs cashflow reads, page
-    // construction and ingest in one transaction. Never split its internal
-    // timing into invented CashFlows/Build/Commit measurements.
-    if !account_nav_committed {
+    } else {
         measured(
             trace,
             "account_nav_projection",

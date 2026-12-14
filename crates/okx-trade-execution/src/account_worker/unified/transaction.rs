@@ -32,6 +32,98 @@ pub(crate) fn apply_original_unified_finance_transaction(
     }
 }
 
+/// Fixed native capture sequence, not a second transaction owner. Every
+/// original command keeps its savepoint. Domain refusals commit the verified
+/// prefix (including a funding stop); storage errors abort the entire command.
+/// FUTURES readback is a separate durable boundary, not a nested venue call.
+fn project_complete_capture_nav_sql(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    account: String,
+    snapshot: crate::AccountNavSnapshot,
+    conversion: crate::UsdConversionEvidence,
+    deadline: std::time::Instant,
+) -> StoreResult<UnifiedFinanceWriteReceipt> {
+    if !snapshot.complete {
+        return Err(StoreError::Invalid("ACCOUNT_NAV_SOURCE_HISTORY_INCOMPLETE"));
+    }
+    let before_next = || {
+        if std::time::Instant::now() >= deadline {
+            Err(StoreError::Invalid("ACCOUNT_SOURCE_DEADLINE_EXCEEDED"))
+        } else {
+            Ok(())
+        }
+    };
+    let mut phase = "fill_projection";
+    let outcome = (|| -> StoreResult<UnifiedFinanceWriteReceipt> {
+        match apply_original_unified_finance_transaction(
+            tx,
+            installation,
+            UnifiedFinanceWrite::ProjectPendingFills {
+                account: account.clone(),
+                limit: 1000,
+            },
+        )? {
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                futures_pending: false,
+                ..
+            } => {}
+            UnifiedFinanceWriteReceipt::FillsProjected {
+                futures_pending: true,
+                ..
+            } => {
+                return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+            }
+            _ => {
+                return Err(StoreError::Invalid(
+                    "UNIFIED_FILL_PROJECTION_RECEIPT_UNEXPECTED",
+                ));
+            }
+        }
+        phase = "funding_attribution";
+        before_next()?;
+        let evidence = conversion.source_digest.clone();
+        match apply_original_unified_finance_transaction(
+            tx,
+            installation,
+            UnifiedFinanceWrite::AttributePendingFunding {
+                account: account.clone(),
+                conversion,
+                limit: 100,
+            },
+        )? {
+            UnifiedFinanceWriteReceipt::FundingAttributed { .. } => {}
+            UnifiedFinanceWriteReceipt::SourcePageRejected { reason } => {
+                return Err(StoreError::Invalid(reason));
+            }
+            _ => return Err(StoreError::Invalid("UNIFIED_FUNDING_RECEIPT_UNEXPECTED")),
+        }
+        phase = "stop_resolution";
+        before_next()?;
+        // This original scoped operation validates before its single UPDATE.
+        AccountStore::resolve_source_stop_sql(
+            tx,
+            Some((installation, &account)),
+            "usd-conversion-unavailable",
+            &evidence,
+        )?;
+        phase = "account_nav_projection";
+        before_next()?;
+        apply_original_unified_finance_transaction(
+            tx,
+            installation,
+            UnifiedFinanceWrite::ProjectAccountNav { account, snapshot },
+        )
+    })();
+    match outcome {
+        Err(StoreError::Invalid(reason)) => {
+            eprintln!("OKX_CAPTURE_NAV_REFUSAL_V1 phase={phase} reason={reason}");
+            Ok(UnifiedFinanceWriteReceipt::SourcePageRejected { reason })
+        }
+        other => other,
+    }
+}
+
 /// The original AccountStore source is authoritative. A supplied proof
 /// merely names an existing no-send record; an absent, foreign or altered
 /// terminal receipt is NEVER proof that the venue POST did not happen.
@@ -125,6 +217,19 @@ fn apply_original_unified_finance_inner(
             )?;
             Ok(UnifiedFinanceWriteReceipt::StrategyNavCommitted(summary))
         }
+        UnifiedFinanceWrite::ProjectCompleteCaptureNav {
+            account,
+            snapshot,
+            conversion,
+            deadline,
+        } => project_complete_capture_nav_sql(
+            tx,
+            installation,
+            account,
+            snapshot,
+            conversion,
+            deadline,
+        ),
         UnifiedFinanceWrite::ProjectAccountNav { account, snapshot } => {
             let scope = Some((installation, account.as_str()));
             let state = AccountStore::source_capture_state_sql(tx, scope)?;

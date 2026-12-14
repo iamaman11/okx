@@ -224,6 +224,12 @@ pub(crate) enum UnifiedFinanceWrite {
         account: String,
         snapshot: crate::AccountNavSnapshot,
     },
+    ProjectCompleteCaptureNav {
+        account: String,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+        deadline: std::time::Instant,
+    },
     ProjectPendingFills {
         account: String,
         limit: usize,
@@ -376,6 +382,7 @@ impl UnifiedFinanceWrite {
             Self::AssignCapital { .. } => "write.AssignCapital",
             Self::CommitStrategyNav { .. } => "write.CommitStrategyNav",
             Self::ProjectAccountNav { .. } => "write.ProjectAccountNav",
+            Self::ProjectCompleteCaptureNav { .. } => "write.ProjectCompleteCaptureNav",
             Self::ProjectPendingFills { .. } => "write.ProjectPendingFills",
             Self::AttributePendingFunding { .. } => "write.AttributePendingFunding",
             Self::RecordFuturesEventPrice { .. } => "write.RecordFuturesEventPrice",

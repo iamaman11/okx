@@ -489,6 +489,37 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Complete the local stages after history is durable and the caller has
+    /// rechecked source generation. The original dispatcher owns the COMMIT.
+    pub async fn project_complete_capture_nav(
+        &self,
+        deadline: Instant,
+        account: String,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+    ) -> StoreResult<()> {
+        match self
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectCompleteCaptureNav {
+                    account,
+                    snapshot,
+                    conversion,
+                    deadline,
+                },
+            )
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
+            UnifiedFinanceWriteReceipt::SourcePageRejected { reason } => {
+                Err(StoreError::Invalid(reason))
+            }
+            _ => Err(StoreError::Invalid(
+                "UNIFIED_ACCOUNT_NAV_RECEIPT_UNEXPECTED",
+            )),
+        }
+    }
+
     /// Project and acknowledge ordinary FIFO lots in one COMMIT.
     /// An unresolved FUTURES row leaves its own marker intact and reports
     /// incomplete projection after that commit; it does not undo other products.

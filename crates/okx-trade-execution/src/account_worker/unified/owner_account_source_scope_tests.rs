@@ -234,7 +234,13 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         complete: true,
     };
     assert!(matches!(
-        owner.project_account_nav(expired, key('a'), nav).await,
+        owner.project_account_nav(expired, key('a'), nav.clone()).await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert!(matches!(
+        owner
+            .project_complete_capture_nav(expired, key('a'), nav, conversion())
+            .await,
         Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
     ));
     assert!(matches!(
@@ -276,7 +282,7 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .await
         .unwrap();
     assert_eq!(counts, (0, 0));
-    assert_eq!(owner.sql_timing().expired_before_enqueue, expiry_before + 7);
+    assert_eq!(owner.sql_timing().expired_before_enqueue, expiry_before + 8);
     // Exactly the same order/trade/fill/bill IDs, but deliberately different
     // amounts. A global identity or accidental cross-account JOIN cannot pass.
     for (label, fee) in [('a', Decimal::new(-1, 1)), ('b', Decimal::new(-2, 1))] {
@@ -427,6 +433,113 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
             .await
             .is_err()
     );
+    assert_eq!(facts(&owner).await, expected);
+    // The local capture projection uses a single original SQL owner job.
+    // An invalid NAV may not undo its already accepted local prefix or
+    // manufacture complete coverage. Use A's exact history, never B's.
+    let nav = crate::AccountNavSnapshot {
+        as_of: 200,
+        generation: 1,
+        source_version: "1:combined-capture".into(),
+        source_ref: "combined-capture".into(),
+        equity_usd: Decimal::from(100),
+        balances: vec![("USDT".into(), Decimal::from(100))],
+        complete: true,
+    };
+    let pending_counts = |db: &mut rusqlite::Connection| {
+        let count = |label| {
+            db.query_row(
+                "SELECT COUNT(*) FROM fill_projection_pending WHERE installation_id=?1 AND account_key=?2",
+                rusqlite::params![INSTALLATION, key(label)],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        Ok((count('a')?, count('b')?))
+    };
+    assert_eq!(owner.submit(pending_counts).await.unwrap(), (1, 1));
+    let before_nav = owner
+        .source_cursor(
+            deadline(),
+            key('a'),
+            "account_snapshot".into(),
+            "account".into(),
+        )
+        .await
+        .unwrap();
+    let mut invalid_nav = nav.clone();
+    invalid_nav.generation = 2;
+    assert!(matches!(
+        owner
+            .project_complete_capture_nav(
+                source_write_deadline(),
+                key('a'),
+                invalid_nav,
+                conversion(),
+            )
+            .await,
+        Err(StoreError::Invalid("ACCOUNT_NAV_SOURCE_HISTORY_INCOMPLETE"))
+    ));
+    assert_eq!(owner.submit(pending_counts).await.unwrap(), (0, 1));
+    let after_refusal = owner
+        .source_cursor(
+            deadline(),
+            key('a'),
+            "account_snapshot".into(),
+            "account".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&after_refusal).unwrap(),
+        serde_json::to_value(&before_nav).unwrap()
+    );
+    let jobs_before = owner.sql_timing().observed_jobs;
+    owner
+        .project_complete_capture_nav(
+            source_write_deadline(),
+            key('a'),
+            nav.clone(),
+            conversion(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner.sql_timing().observed_jobs, jobs_before + 1);
+    let cursor = owner
+        .source_cursor(
+            deadline(),
+            key('a'),
+            "account_snapshot".into(),
+            "account".into(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor.watermark, 200);
+    assert_eq!(cursor.generation, 1);
+    assert!(cursor.coverage_gaps.is_empty());
+    assert!(before_nav.is_none_or(|old| old.watermark < cursor.watermark));
+    owner
+        .project_complete_capture_nav(
+            source_write_deadline(),
+            key('a'),
+            nav.clone(),
+            conversion(),
+        )
+        .await
+        .unwrap();
+    let mut conflicting_nav = nav;
+    conflicting_nav.equity_usd = Decimal::from(101);
+    assert!(matches!(
+        owner
+            .project_complete_capture_nav(
+                source_write_deadline(),
+                key('a'),
+                conflicting_nav,
+                conversion(),
+            )
+            .await,
+        Err(StoreError::Invalid("IMMUTABLE_NAV_SOURCE_CONFLICT"))
+    ));
     assert_eq!(facts(&owner).await, expected);
     // These observations are intentionally unowned; ingestion cannot create a
     // trade intent, reservation, receipt or a live campaign grant.
