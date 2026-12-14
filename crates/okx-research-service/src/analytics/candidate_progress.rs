@@ -355,6 +355,7 @@ mod tests {
         assert_eq!(status["candidate_progress"]["phase"], "publishing");
         assert_eq!(status["progress"], 100);
         assert!(status["artifact"].as_str().is_some());
+        super::super::artifact_job_fixtures::drain(&service).await;
         drop(service);
         let reopened = Jobs::open(root.join("research-catalog.sqlite")).unwrap();
         assert_eq!(

@@ -93,9 +93,30 @@ async fn campaign_readiness_requires_capture_of_new_source_frontier() {
         .unwrap();
     fixture
         .owner
-        .verify_campaign_entry_readiness(deadline(), key, fixture.campaign.clone(), from, through)
+        .verify_campaign_cohort_readiness(
+            deadline(),
+            vec![key.clone()],
+            fixture.campaign.clone(),
+            from,
+            through,
+        )
         .await
         .unwrap();
+    assert!(matches!(
+        fixture
+            .owner
+            .verify_campaign_cohort_readiness(
+                deadline(),
+                vec![key.clone(), key],
+                fixture.campaign.clone(),
+                from,
+                through,
+            )
+            .await,
+        Err(okx_trade_execution::StoreError::Invalid(
+            "ENTRY_OPENING_COHORT_INVALID"
+        ))
+    ));
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
     drop(gate);
     drop(account);

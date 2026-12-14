@@ -1,7 +1,7 @@
 //! Cumulative entry settlement through the installation's sole financial owner.
 //! Terminal release remains independent in terminal_release::release_terminal.
 use super::{
-    CentralGovernanceSnapshot, NativeRiskClient, StoredIntent, build_risk_command, err, exact,
+    GovernanceState, NativeRiskClient, StoredIntent, build_risk_command, err, exact,
     reconcile::{terminal_order_update_time, verified_order_readback},
 };
 use crate::execution_store::ExecutionStore;
@@ -64,7 +64,9 @@ fn store_failure_kind(error: &okx_trade_execution::StoreError) -> SettlementFail
         okx_trade_execution::StoreError::Sql(_) | okx_trade_execution::StoreError::Io(_) => {
             SettlementFailureKind::Unavailable
         }
-        okx_trade_execution::StoreError::Invalid(_) => SettlementFailureKind::Failed,
+        okx_trade_execution::StoreError::Invalid(_)
+        | okx_trade_execution::StoreError::FuturesBillCutoff(_)
+        | okx_trade_execution::StoreError::CampaignReadiness(_) => SettlementFailureKind::Failed,
     }
 }
 
@@ -92,7 +94,7 @@ pub(super) async fn settle_incremental_entry(
     order: Option<&TradeOrderDetails>,
     store: &ExecutionStore,
     risk: &NativeRiskClient,
-    governance: &RwLock<Option<CentralGovernanceSnapshot>>,
+    governance: &RwLock<GovernanceState>,
     sql_deadline: fn() -> Instant,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
     let partition = okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
@@ -117,7 +119,7 @@ pub(super) async fn settle_cash_entry(
     order: &TradeOrderDetails,
     store: &ExecutionStore,
     risk: &NativeRiskClient,
-    governance: &RwLock<Option<CentralGovernanceSnapshot>>,
+    governance: &RwLock<GovernanceState>,
     sql_deadline: fn() -> Instant,
 ) -> Result<EntrySettlementOutcome, EntrySettlementError> {
     settle_inner(
@@ -149,7 +151,7 @@ async fn settle_inner<P>(
     order: Option<&TradeOrderDetails>,
     store: &ExecutionStore,
     risk: &NativeRiskClient,
-    governance: &RwLock<Option<CentralGovernanceSnapshot>>,
+    governance: &RwLock<GovernanceState>,
     sql_deadline: fn() -> Instant,
     partition: Option<&str>,
     verify_order: impl FnOnce(&StoredIntent<P>, &TradeOrderDetails) -> Result<Decimal, String>,
@@ -214,7 +216,7 @@ async fn settle_inner<P>(
             "PARTIAL_ENTRY_ZERO_FILL_SOURCE_UNPROVEN".into(),
         ));
     }
-    let state = governance.read().await.clone().ok_or_else(|| {
+    let state = governance.read().await.snapshot().cloned().ok_or_else(|| {
         failure(
             Stage::Settlement,
             Kind::Failed,

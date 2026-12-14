@@ -1,9 +1,5 @@
 //! Reconcile one intent from independent observations, including bounded corrective protection.
 use super::*;
-use okx_api::CancelOrderRequest;
-
-type CashOrderVerifier<P> =
-    fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<(IntentState, Decimal), String>;
 
 /// A durable finance witness is only complete with an independent bill-link
 /// proof.  The variants are also the unchanged public trade.status wire states.
@@ -53,6 +49,24 @@ pub(super) enum IncrementalEntrySettlement {
 }
 
 impl IncrementalEntrySettlement {
+    fn from_owner(
+        result: Result<
+            entry_settlement::EntrySettlementOutcome,
+            entry_settlement::EntrySettlementError,
+        >,
+    ) -> Self {
+        match result {
+            Ok(_) => Self::VerifiedOrNoChange,
+            Err(reason) => Self::Pending {
+                reason_code: reason.reason_code,
+                stage: reason.stage,
+                kind: reason.kind,
+                intent_id: reason.intent_id,
+                intent_revision: reason.intent_revision,
+            },
+        }
+    }
+
     fn is_pending(&self) -> bool {
         matches!(self, Self::Pending { .. })
     }
@@ -94,6 +108,41 @@ pub(super) enum CentralRelease {
 }
 
 impl CentralRelease {
+    /// Project the original terminal owner result without inventing a second
+    /// release decision. Preserve the product-specific proof label and trace.
+    fn from_terminal(
+        intent_id: &str,
+        proof: Option<&'static str>,
+        result: Result<(), super::super::terminal_release::TerminalReleaseError>,
+    ) -> Self {
+        let diagnostic_reference = Some(super::TerminalReleaseTrace::reference(intent_id));
+        match result {
+            Ok(()) => Self::Verified {
+                proof,
+                diagnostic_reference,
+            },
+            Err(failure) => Self::Pending {
+                reason_code: failure.reason_code.clone(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference,
+                diagnostic: Some(Box::new(failure)),
+            },
+        }
+    }
+
+    fn unsent_failure(failure: unsent_release::UnsentReleaseError) -> Self {
+        Self::Pending {
+            reason_code: failure.reason_code.clone(),
+            failure: Some(failure),
+            scope: "intent",
+            next_action: "trade.status",
+            diagnostic_reference: None,
+            diagnostic: None,
+        }
+    }
+
     pub(super) fn is_pending(&self) -> bool {
         matches!(self, Self::Pending { .. })
     }
@@ -126,7 +175,12 @@ pub(super) enum ProtectionRemediation {
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 enum ProtectionAdjustment {
-    Shrink(super::super::protection_resize::ProtectionShrinkReadback),
+    Shrink(super::super::protection_resize::ProtectionResizeReadback),
+    HistoricalTerminal {
+        state: &'static str,
+        source_digest: String,
+        no_second_post: bool,
+    },
     Blocked {
         state: &'static str,
         reason_code: String,
@@ -140,13 +194,11 @@ enum ProtectionAdjustment {
 
 impl ProtectionAdjustment {
     fn is_blocked_or_pending(&self) -> bool {
-        matches!(
-            self,
-            Self::Blocked { .. }
-                | Self::Shrink(
-                    super::super::protection_resize::ProtectionShrinkReadback::AckSourcePending { .. }
-                )
-        )
+        match self {
+            Self::Blocked { .. } => true,
+            Self::Shrink(readback) => readback.is_pending(),
+            Self::HistoricalTerminal { .. } | Self::NotApplicable { .. } => false,
+        }
     }
 }
 
@@ -170,12 +222,14 @@ impl RecoveryOutcome {
         }
     }
 
-    fn from_central_release(release: &CentralRelease) -> Self {
+    // This is the reservation recovery disposition, not whole-operation
+    // completion. The SQL candidate set still owns the need for another turn.
+    fn from_central_release(release: &CentralRelease, fallback: &'static str) -> Self {
         if release.is_settled() {
             Self::Settled
         } else {
             Self::Pending {
-                reason_code: release.reason_code().map(str::to_owned),
+                reason_code: Some(release.reason_code().unwrap_or(fallback).to_owned()),
             }
         }
     }
@@ -189,9 +243,16 @@ pub(super) struct StatusQuality {
     pub(super) protection: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StatusCompletion {
+    Completed,
+    Partial,
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct StatusReadback<T: serde::Serialize> {
-    status: &'static str,
+    status: StatusCompletion,
     as_of_ms: i64,
     data: T,
     quality: StatusQuality,
@@ -205,7 +266,11 @@ pub(super) fn status_readback<T: serde::Serialize>(
     partial: bool,
 ) -> StatusReadback<T> {
     StatusReadback {
-        status: if partial { "partial" } else { "completed" },
+        status: if partial {
+            StatusCompletion::Partial
+        } else {
+            StatusCompletion::Completed
+        },
         as_of_ms: now(),
         data,
         quality,
@@ -256,6 +321,8 @@ pub(in crate::trade_service) struct ReconciledStatus {
     entry_fill_evidence: EntryFillEvidence,
     incremental_entry_settlement: IncrementalEntrySettlement,
     protection: Option<okx_trade_execution::ProtectionReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection_retirement: Option<okx_trade_execution::ProtectionRetirementEvidence>,
     central_release: CentralRelease,
     protection_adjustment: ProtectionAdjustment,
     protection_remediation: ProtectionRemediation,
@@ -306,6 +373,51 @@ pub(in crate::trade_service) struct CashSpotStatus {
     reason_code: &'static str,
 }
 
+// Facts obtained from the original owner, not inferred from response quality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CashSaleProof {
+    Unproven,
+    NoReserve,
+    Unsent,
+    UnsentReleased,
+    RejectionReleased,
+    OrderVerified,
+    OrderReleased,
+}
+
+impl CashSaleProof {
+    fn no_send(self) -> bool {
+        matches!(self, Self::NoReserve | Self::Unsent | Self::UnsentReleased)
+    }
+
+    fn reserve_released(self) -> bool {
+        matches!(
+            self,
+            Self::UnsentReleased | Self::RejectionReleased | Self::OrderReleased
+        )
+    }
+
+    fn complete(self, inventory_verified: bool) -> bool {
+        matches!(
+            self,
+            Self::NoReserve | Self::UnsentReleased | Self::RejectionReleased
+        ) || (self == Self::OrderReleased && inventory_verified)
+    }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CashSalePendingStage {
+    AwaitingSend,
+    UnsentRelease,
+    RejectionReceipts,
+    OrderReadback,
+    SourceCapture,
+    TerminalRelease,
+    InventoryReadback,
+    OrderNotTerminal,
+}
+
 #[derive(serde::Serialize)]
 pub(in crate::trade_service) struct CashSpotSaleStatus {
     intent: Box<StoredIntent<okx_trade_execution::CashSpotSaleIntentPlan>>,
@@ -313,6 +425,8 @@ pub(in crate::trade_service) struct CashSpotSaleStatus {
     venue_order: Option<okx_api::TradeOrderDetails>,
     venue_rejection_code: Option<String>,
     reason_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_stage: Option<CashSalePendingStage>,
     financial_complete: bool,
     local_owned_base: Option<String>,
     local_reserve_released: bool,
@@ -376,26 +490,31 @@ impl StatusOutcome {
 
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
-            Self::CashSpot(report) => !report.data.financial_complete,
-            Self::CashSpotSale(report) => !report.data.financial_complete,
+            Self::CashSpot(report) => report.status == StatusCompletion::Partial,
+            Self::CashSpotSale(report) => report.status == StatusCompletion::Partial,
             Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
             Self::NoSend(report) => !report.data.central_release.is_settled(),
-            Self::Reconciled(report) => {
-                report.status != "completed"
-                    || (report.data.intent.state.terminal()
-                        && !report.data.central_release.is_settled())
-                    || report
-                        .data
-                        .compensation
-                        .as_ref()
-                        .is_some_and(|action| match action {
-                            ProtectionBeforeFinance::Blocked { .. } => true,
-                            ProtectionBeforeFinance::Attempted { action, .. } => {
-                                action.outcome.is_partial()
-                            }
-                        })
-            }
+            Self::Reconciled(report) => report.status == StatusCompletion::Partial,
         }
+    }
+}
+
+// Financial completeness is not an exchange ACK, nor a terminal release
+// receipt. Use the same actual completion decision for JSON and IPC quality.
+fn unresolved_terminal_or_compensation(
+    state: &IntentState,
+    release: &CentralRelease,
+    compensation: Option<&ProtectionBeforeFinance>,
+) -> Option<&'static str> {
+    if state.terminal() && !release.is_settled() {
+        Some("TERMINAL_RELEASE_PENDING")
+    } else if compensation.is_some_and(|action| match action {
+        ProtectionBeforeFinance::Blocked { .. } => true,
+        ProtectionBeforeFinance::Attempted { action, .. } => action.outcome.is_partial(),
+    }) {
+        Some("PROTECTION_COMPENSATION_PENDING")
+    } else {
+        None
     }
 }
 
@@ -411,116 +530,17 @@ pub(in crate::trade_service) struct SourceBoundCloseReadback {
 }
 
 impl TradeService {
-    pub(super) async fn find_intent(
-        &self,
-        r: &AccountResources,
-        reference: &str,
-    ) -> Result<StoredIntent, String> {
-        let reference = reference.to_owned();
-        r.execution
-            .store
-            .lookup_intent(
-                deadline(),
-                crate::execution_store::IntentLookup::new(
-                    okx_trade_execution::TradeIntentLookup::Reference(reference),
-                )
-                .map_err(err)?,
-            )
-            .await
-            .map_err(err)?
-            .ok_or("INTENT_NOT_FOUND".into())
-    }
-    /// Observe one original order through the real adapter and persist only a
-    /// verified readback. Does not capture finance, release risk or resend.
-    pub(crate) async fn observe_intent_order(
-        &self,
-        r: &Arc<AccountResources>,
-        mut i: StoredIntent,
-    ) -> Result<(StoredIntent, Option<okx_api::TradeOrderDetails>), String> {
-        let order = if matches!(i.state, IntentState::Rejected) && i.exchange_order_id.is_none() {
-            None
-        } else {
-            match r
-                .execution
-                .trade
-                .order_by_client_id_until(&i.instrument_id, &i.client_order_id, deadline())
-                .await
-            {
-                Ok(o) => Some(o),
-                Err(_error) => {
-                    // Test-only causal classification at the exact failure
-                    // boundary: a local admission defer, missing signed raw
-                    // GET, protocol response or deadline must never collapse
-                    // into the same test diagnosis. No public identity, raw
-                    // payload or credential is emitted. Production remains
-                    // fail-closed with the same UNKNOWN/no-resubmit result.
-
-                    return Err("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into());
-                }
-            }
-        };
-        if let Some(o) = &order {
-            let state = match o.state.as_str() {
-                "live" => IntentState::Acknowledged,
-                "partially_filled" => IntentState::PartiallyFilled,
-                "filled" => IntentState::Filled,
-                "canceled" | "mmp_canceled" => IntentState::Cancelled,
-                _ => return Err("EXCHANGE_ORDER_STATE_UNKNOWN".into()),
-            };
-            let filled = verified_order_readback(&i, o)?;
-            let id = i.intent_id.clone();
-            let order_id = o.order_id.clone();
-            if !i.state.terminal() {
-                r.execution
-                    .store
-                    .record_order_readback(deadline(), id, order_id, state, filled)
-                    .await
-                    .map_err(err)?;
-            }
-            i = self.find_intent(r, &i.intent_id).await?;
-        }
-        Ok((i, order))
-    }
-
     pub(in crate::trade_service) async fn status_intent(
         &self,
         r: &Arc<AccountResources>,
         reference: &str,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
     ) -> Result<TradeOutcome, String> {
-        self.status_intent_with_recovery(r, reference, invocation)
+        // Execute, Replace and Close may all enter this independent state
+        // machine. Keep its largest branch off each caller's async frame.
+        Box::pin(self.status_intent_with_recovery(r, reference, invocation))
             .await
             .map(|(wire, _recovery)| wire)
-    }
-
-    // One ordinary cash order observation path. Product-specific terms
-    // are verified before the existing SQL owner records the readback.
-    // No send permission or financial completion is derived here.
-    async fn observe_cash_order<P>(
-        &self,
-        r: &AccountResources,
-        intent: &StoredIntent<P>,
-        verify: CashOrderVerifier<P>,
-    ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
-        let read = r
-            .execution
-            .trade
-            .order_by_client_id_until(&intent.instrument_id, &intent.client_order_id, deadline())
-            .await
-            .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
-        let (state, filled) = verify(intent, &read)?;
-        r.execution
-            .store
-            .record_order_readback(
-                deadline(),
-                intent.intent_id.clone(),
-                read.order_id.clone(),
-                state,
-                filled,
-            )
-            .await
-            .map_err(err)?;
-        Ok((read, state, filled))
     }
 
     async fn status_cash_spot(
@@ -597,14 +617,7 @@ impl TradeService {
                 Ok(_) => CentralRelease::Blocked {
                     reason_code: "SPOT_NATIVE_RELEASE_UNPROVEN",
                 },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    failure: Some(failure),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    diagnostic_reference: None,
-                    diagnostic: None,
-                },
+                Err(failure) => CentralRelease::unsent_failure(failure),
             }
         } else {
             CentralRelease::NotEvaluated
@@ -622,7 +635,7 @@ impl TradeService {
                     | IntentState::Cancelled
             ) {
             match self
-                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_order)
+                .observe_verified_order(r, &intent, super::super::cash_spot::verify_cash_order)
                 .await
             {
                 Ok((order, _, _)) => {
@@ -769,14 +782,7 @@ impl TradeService {
                         Ok(entry_settlement::EntrySettlementOutcome::NotApplicable) => {
                             IncrementalEntrySettlement::NotEvaluated
                         }
-                        Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
-                        Err(reason) => IncrementalEntrySettlement::Pending {
-                            reason_code: reason.reason_code,
-                            stage: reason.stage,
-                            kind: reason.kind,
-                            intent_id: reason.intent_id,
-                            intent_revision: reason.intent_revision,
-                        },
+                        result => IncrementalEntrySettlement::from_owner(result),
                     },
                     Err(reason) => IncrementalEntrySettlement::Pending {
                         reason_code: crate::diagnostics::safe_code(
@@ -806,24 +812,11 @@ impl TradeService {
             });
         let central_release = if zero_fill_proven {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
-            match self.release_cash_terminal(r, &intent, order).await {
-                Ok(()) => CentralRelease::Verified {
-                    proof: Some("SPOT_ZERO_FILL_TERMINAL"),
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
-            }
+            CentralRelease::from_terminal(
+                &intent.intent_id,
+                Some("SPOT_ZERO_FILL_TERMINAL"),
+                self.release_cash_terminal(r, &intent, order).await,
+            )
         } else {
             central_release
         };
@@ -900,24 +893,11 @@ impl TradeService {
             }
         } else if flat_candidate && self.cash_submission_accepted() {
             let order = venue_order.as_ref().ok_or("SPOT_ORDER_READBACK_PENDING")?;
-            match self.release_cash_terminal(r, &intent, order).await {
-                Ok(()) => CentralRelease::Verified {
-                    proof: Some("SPOT_FULL_CLOSE_TERMINAL"),
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &intent.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
-            }
+            CentralRelease::from_terminal(
+                &intent.intent_id,
+                Some("SPOT_FULL_CLOSE_TERMINAL"),
+                self.release_cash_terminal(r, &intent, order).await,
+            )
         } else {
             central_release
         };
@@ -973,7 +953,7 @@ impl TradeService {
             "SPOT_EXPOSURE_AND_PROTECTION_UNPROVEN"
         };
         let recovery = if no_send || zero_fill_proven || flat_candidate {
-            RecoveryOutcome::from_central_release(&central_release)
+            RecoveryOutcome::from_central_release(&central_release, reason)
         } else {
             RecoveryOutcome::Pending {
                 reason_code: Some(match &incremental_entry {
@@ -1081,8 +1061,8 @@ impl TradeService {
         let (owner, account) = r.execution.store.scope();
         let mut order = None;
         let mut reason = "SPOT_SALE_AWAITING_SEND".to_owned();
-        let mut complete = false;
-        let mut released = false;
+        let mut proof = CashSaleProof::Unproven;
+        let mut stage = CashSalePendingStage::AwaitingSend;
         let mut owned = None;
         let mut venue_rejection_code = None;
         if intent.state == IntentState::Rejected {
@@ -1092,7 +1072,7 @@ impl TradeService {
                 .await
                 .map_err(err)?
             {
-                complete = true;
+                proof = CashSaleProof::NoReserve;
                 reason = "SPOT_SALE_NO_SEND".into();
             } else if r
                 .execution
@@ -1102,10 +1082,11 @@ impl TradeService {
                 .map_err(err)?
                 .is_some()
             {
+                proof = CashSaleProof::Unsent;
+                stage = CashSalePendingStage::UnsentRelease;
                 match self.release_unsent(r, &*intent).await {
                     Ok(unsent_release::UnsentReleaseOutcome::LocalAcknowledged) => {
-                        complete = true;
-                        released = true;
+                        proof = CashSaleProof::UnsentReleased;
                         reason = "SPOT_SALE_UNSENT_RELEASED".into();
                     }
                     Ok(_) => reason = "SPOT_SALE_RELEASE_UNPROVEN".into(),
@@ -1113,6 +1094,7 @@ impl TradeService {
                 }
             } else {
                 let store = &r.execution.store;
+                stage = CashSalePendingStage::RejectionReceipts;
                 let operation_id = |key| crate::execution_store::OperationId::new(key).map_err(err);
                 let terminal = store
                     .operation(deadline(), operation_id(format!("terminal:{id}"))?)
@@ -1137,31 +1119,34 @@ impl TradeService {
                     && okx_trade_execution::finance::cash_sale_definitive_rejection(code)
                 {
                     venue_rejection_code = Some(code.to_owned());
-                    complete = true;
-                    released = true;
+                    proof = CashSaleProof::RejectionReleased;
                     reason = "SPOT_SALE_EXCHANGE_REJECTED_RELEASED".into();
                 } else {
                     reason = "SPOT_SALE_REJECTION_RECONCILIATION_PENDING".into();
                 }
             }
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
+            stage = CashSalePendingStage::OrderReadback;
             let observed = self
-                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
+                .observe_verified_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
                 .await;
             match observed {
                 Err(cause) => reason = cause,
                 Ok((read, state, filled)) => {
                     intent = reload().await?;
                     order = Some(read);
+                    proof = CashSaleProof::OrderVerified;
                     let reconcile = async {
+                        stage = CashSalePendingStage::SourceCapture;
                         crate::source_capture::capture_account_sources(
                             &r.observer,
                             &r.private_ws,
                             &r.execution,
                         )
                         .await
-                        .map_err(err)?;
+                        .map_err(|error| crate::source_capture::failure_code(&error).to_owned())?;
                         if state.terminal() {
+                            stage = CashSalePendingStage::TerminalRelease;
                             let read = order.as_ref().ok_or("SPOT_SALE_ORDER_MISSING")?;
                             let at = terminal_order_update_time(Some(read))?
                                 .ok_or("TERMINAL_ORDER_UPDATE_TIME_INVALID")?;
@@ -1176,7 +1161,11 @@ impl TradeService {
                                 )
                                 .await
                                 .map_err(err)?;
+                            // The committed release remains a fact even if
+                            // the subsequent inventory read cannot complete.
+                            proof = CashSaleProof::OrderReleased;
                         }
+                        stage = CashSalePendingStage::InventoryReadback;
                         let lots = r
                             .execution
                             .store
@@ -1194,11 +1183,10 @@ impl TradeService {
                     match reconcile {
                         Ok(quantity) => {
                             owned = Some(exact(quantity));
-                            complete = state.terminal();
-                            released = complete;
-                            reason = if complete {
+                            reason = if state.terminal() {
                                 "SPOT_SALE_TERMINAL_VERIFIED"
                             } else {
+                                stage = CashSalePendingStage::OrderNotTerminal;
                                 "SPOT_SALE_OPEN"
                             }
                             .into();
@@ -1208,9 +1196,10 @@ impl TradeService {
                 }
             }
         }
+        let complete = proof.complete(owned.is_some());
         let execution_quality = if order.is_some() || venue_rejection_code.is_some() {
             "verified"
-        } else if complete {
+        } else if proof.no_send() {
             "not_started"
         } else {
             "not_evaluated"
@@ -1224,7 +1213,7 @@ impl TradeService {
         };
         let send_state = cash_send_state(
             &intent.state,
-            complete && order.is_none() && venue_rejection_code.is_none(),
+            proof.no_send(),
             order.is_some(),
             venue_rejection_code.is_some(),
         );
@@ -1236,9 +1225,10 @@ impl TradeService {
                     venue_order: order,
                     venue_rejection_code,
                     reason_code: reason,
+                    pending_stage: (!complete).then_some(stage),
                     financial_complete: complete,
                     local_owned_base: owned,
-                    local_reserve_released: released,
+                    local_reserve_released: proof.reserve_released(),
                 },
                 StatusQuality {
                     execution: execution_quality,
@@ -1304,6 +1294,7 @@ impl TradeService {
         let mut protection_failed = false;
         let mut protection_failure_observed_at = None;
         let mut protection_source_pending = false;
+        let mut protection_retirement = None;
         let mut aggregate_protection_blocker: Option<String> = None;
         let mut venue_flat_verified = false;
         let mut signed_position_qty = None;
@@ -1402,16 +1393,12 @@ impl TradeService {
                     proof: Some("SQL_NO_SEND"),
                     diagnostic_reference: None,
                 },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    failure: Some(failure),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    diagnostic_reference: None,
-                    diagnostic: None,
-                },
+                Err(failure) => CentralRelease::unsent_failure(failure),
             };
-            let recovery = RecoveryOutcome::from_central_release(&central_release);
+            let recovery = RecoveryOutcome::from_central_release(
+                &central_release,
+                "UNSENT_RELEASE_NOT_EVALUATED",
+            );
             return Ok((
                 TradeOutcome::Status(StatusOutcome::NoSend(Box::new(completed_readback(
                     NoSendStatus {
@@ -1430,6 +1417,40 @@ impl TradeService {
         let original_id = i.intent_id.clone();
         let (observed_intent, order) = match self.observe_intent_order(r, i).await {
             Ok(observed) => observed,
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
+                        | "ORDER_READBACK_STATE_QUANTITY_MISMATCH"
+                        | "ORDER_READBACK_TERMINAL_STATE_CONFLICT"
+                        | "ORDER_READBACK_TERMINAL_CONFLICT"
+                ) =>
+            {
+                // A contradictory order cannot prove a terminal transition,
+                // replacement or release. It also must not suppress the
+                // independent signed fill/bill and position capture: actual
+                // economics belong to the same original financial owner.
+                // Preserve the mismatch even when capture fails; neither
+                // result authorizes a new Create or speculative safety Close.
+                let financial = crate::source_capture::capture_account_sources(
+                    &r.observer,
+                    &r.private_ws,
+                    &r.execution,
+                )
+                .await;
+                tracing::warn!(
+                    intent_id = %original_id,
+                    financial_capture_complete = financial.is_ok(),
+                    reason_code = %reason,
+                    "contract order reconciliation remains pending"
+                );
+                return Ok((
+                    uncertain(&original_id, &reason),
+                    RecoveryOutcome::Pending {
+                        reason_code: Some(reason),
+                    },
+                ));
+            }
             Err(reason)
                 if matches!(
                     reason.as_str(),
@@ -1511,13 +1532,15 @@ impl TradeService {
                 // the still-owned SQL lot quantity with a verified durable
                 // single-send amendment receipt. An unsigned/synthetic
                 // smaller live stop is always rejected.
-                let effective_protected = r
+                let effective = r
                     .execution
                     .store
-                    .effective_protected_quantity(deadline(), i.intent_id.clone(), filled)
+                    .effective_protection(deadline(), i.intent_id.clone(), filled)
                     .await
                     .map_err(err)?;
-                if let Some(effective_protected) = effective_protected {
+                if let okx_trade_execution::EffectiveProtection::Live(effective_protected) =
+                    effective
+                {
                     let algo_client = i
                         .client_order_id
                         .get(..31)
@@ -1579,21 +1602,22 @@ impl TradeService {
                             // RiskBook reservation. Reuse the sole full-cohort
                             // signed census, never simply subtract the old qty.
                             if position_qty > effective_protected {
-                                let aggregate_result = match self.governance.read().await.clone() {
-                                    Some(state) => self
-                                        .census_for_managed_protection_until(&state, deadline())
-                                        .await
-                                        .map(|_| ()),
-                                    None => {
-                                        Err(super::execute::ManagedProtectionCensusError::Denied(
-                                            "AUTHORITY_UNAVAILABLE".into(),
-                                        ))
-                                    }
-                                };
+                                let aggregate_result =
+                                    match self.governance.read().await.snapshot().cloned() {
+                                        Some(state) => self
+                                            .census_for_managed_protection_until(&state, deadline())
+                                            .await
+                                            .map(|_| ()),
+                                        None => Err(
+                                            super::census::ManagedProtectionCensusError::Denied(
+                                                "AUTHORITY_UNAVAILABLE".into(),
+                                            ),
+                                        ),
+                                    };
                                 match aggregate_result {
                                 Ok(()) => {}
                                 Err(
-                                    super::execute::ManagedProtectionCensusError::SourceBeforeLedgerFill,
+                                    super::census::ManagedProtectionCensusError::SourceBeforeLedgerFill,
                                 ) => {
                                     // A signed venue position older than an already
                                     // committed SQL fill cannot prove a missing stop
@@ -1604,7 +1628,7 @@ impl TradeService {
                                         "MANAGED_AGGREGATE_SOURCE_PENDING_V1:POSITION_BEFORE_SQL_FILL"
                                     );
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::PendingPeerPost) => {
+                                Err(super::census::ManagedProtectionCensusError::PendingPeerPost) => {
                                     // Another SQL intent is POSTING/UNKNOWN. Its venue
                                     // outcome and any attached protection are unresolved,
                                     // not a verified failure of this intent's live stop.
@@ -1616,7 +1640,7 @@ impl TradeService {
                                         "MANAGED_AGGREGATE_SOURCE_PENDING_V1:COHORT_UNRESOLVED_POST_OUTCOME"
                                     );
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::Denied(reason))
+                                Err(super::census::ManagedProtectionCensusError::Denied(reason))
                                     if reason == "UNATTRIBUTED_EXCHANGE_POSITION" => {
                                     // This branch already verified this intent's exact
                                     // live stop and committed its protection receipt.
@@ -1626,7 +1650,7 @@ impl TradeService {
                                     // authorize a safety close of these owned lots.
                                     aggregate_protection_blocker = Some(reason);
                                 }
-                                Err(super::execute::ManagedProtectionCensusError::Denied(reason)) => {
+                                Err(super::census::ManagedProtectionCensusError::Denied(reason)) => {
                                     eprintln!("MANAGED_AGGREGATE_CENSUS_DENIAL_V1:{reason}");
                                     protection_failed = true;
                                     protection_failure_observed_at = Some(Instant::now());
@@ -1655,6 +1679,10 @@ impl TradeService {
                                 .map_err(err)?;
                         }
                     }
+                } else if let okx_trade_execution::EffectiveProtection::Retired(evidence) =
+                    effective
+                {
+                    protection_retirement = Some(evidence);
                 }
             }
         }
@@ -1768,35 +1796,51 @@ impl TradeService {
                 IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
             )
         {
-            match entry_settlement::settle_incremental_entry(
-                &r.configuration.account_key,
-                &i,
-                order.as_ref(),
-                &r.execution.store,
-                &self.risk,
-                &self.governance,
-                deadline,
+            IncrementalEntrySettlement::from_owner(
+                entry_settlement::settle_incremental_entry(
+                    &r.configuration.account_key,
+                    &i,
+                    order.as_ref(),
+                    &r.execution.store,
+                    &self.risk,
+                    &self.governance,
+                    deadline,
+                )
+                .await,
             )
-            .await
-            {
-                Ok(_) => IncrementalEntrySettlement::VerifiedOrNoChange,
-                Err(reason) => IncrementalEntrySettlement::Pending {
-                    reason_code: reason.reason_code,
-                    stage: reason.stage,
-                    kind: reason.kind,
-                    intent_id: reason.intent_id,
-                    intent_revision: reason.intent_revision,
-                },
-            }
         } else {
             IncrementalEntrySettlement::NotEvaluated
         };
-        let protection_adjustment = if financial
+        let filled_reduce = financial
             && !i.risk_increase
             && i.plan.operation == "reduce"
-            && i.state == IntentState::Filled
-            && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO)
-        {
+            && i.state == IntentState::Filled;
+        let historical_reduce = if filled_reduce {
+            let venue = order.as_ref().ok_or("REDUCE_VENUE_READBACK_MISSING")?;
+            let filled = verified_order_readback(&i, venue)?;
+            let venue_at = verified_terminal_order_update_time(&i, Some(venue))?;
+            let (owner, account) = r.execution.store.scope();
+            owner
+                .verified_reduce_terminal_receipt(
+                    deadline(),
+                    account.into(),
+                    i.intent_id.clone(),
+                    venue.order_id.clone(),
+                    filled,
+                    venue_at,
+                )
+                .await
+                .map_err(err)?
+        } else {
+            None
+        };
+        let protection_adjustment = if let Some(source_digest) = historical_reduce {
+            ProtectionAdjustment::HistoricalTerminal {
+                state: "historical_terminal",
+                source_digest,
+                no_second_post: true,
+            }
+        } else if filled_reduce && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO) {
             match self
                 .shrink_stop_after_reduce(
                     r,
@@ -1835,6 +1879,10 @@ impl TradeService {
             } else {
                 false
             };
+        let verified_reduce_position = match &protection_adjustment {
+            ProtectionAdjustment::Shrink(readback) if !readback.is_pending() => signed_position_qty,
+            _ => None,
+        };
         let central_release = if original_partial_unacked {
             CentralRelease::Pending {
                 reason_code: "ENTRY_PARTIAL_SQL_ACK_PENDING".into(),
@@ -1844,28 +1892,43 @@ impl TradeService {
                 diagnostic_reference: None,
                 diagnostic: None,
             }
-        } else if i.state.terminal() && financial {
-            match self
-                .release_terminal(r, &i, order.as_ref(), venue_flat_verified, invocation)
-                .await
-            {
-                Ok(()) => CentralRelease::Verified {
-                    proof: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &i.intent_id,
-                    )),
-                },
-                Err(failure) => CentralRelease::Pending {
-                    reason_code: failure.reason_code.clone(),
-                    scope: "intent",
-                    next_action: "trade.status",
-                    failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
-                        &i.intent_id,
-                    )),
-                    diagnostic: Some(Box::new(failure)),
-                },
+        } else if financial
+            && protection_retirement.is_some()
+            && signed_position_qty.is_some_and(|qty| qty > Decimal::ZERO)
+        {
+            // The original owner has proved retirement, not financial
+            // release. The existing terminal RiskBook gate requires the
+            // instrument flat; don't launch a knowingly impossible RELEASE.
+            CentralRelease::Pending {
+                reason_code: "TERMINAL_INSTRUMENT_EXPOSURE_REMAINS".into(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference: None,
+                diagnostic: None,
             }
+        } else if matches!(
+            &protection_adjustment,
+            ProtectionAdjustment::HistoricalTerminal { .. }
+        ) {
+            CentralRelease::Verified {
+                proof: Some("LOCAL_REDUCE_TERMINAL_RELEASE"),
+                diagnostic_reference: None,
+            }
+        } else if i.state.terminal() && financial {
+            CentralRelease::from_terminal(
+                &i.intent_id,
+                verified_reduce_position.map(|_| "LOCAL_REDUCE_TERMINAL_RELEASE"),
+                self.release_terminal(
+                    r,
+                    &i,
+                    order.as_ref(),
+                    venue_flat_verified,
+                    verified_reduce_position,
+                    invocation,
+                )
+                .await,
+            )
         } else {
             CentralRelease::NotEvaluated
         };
@@ -1880,92 +1943,18 @@ impl TradeService {
             .iter()
             .filter(|l| l.intent_id.as_deref() == Some(&i.intent_id))
             .fold(Decimal::ZERO, |s, l| s + l.remaining_qty);
-        let id = i.intent_id.clone();
-        let protection = r
-            .execution
-            .store
-            .protection(deadline(), id)
-            .await
-            .map_err(err)?;
-        // Expose the immutable, cursor-covered source ledger for this intent,
-        // not an estimate from venue order status or a permission to settle
-        // central USD entry spend. Missing coverage remains explicitly blocked.
-        let entry_fill_evidence = if financial && i.risk_increase {
-            let evidence_id = i.intent_id.clone();
-            let source_result = async {
-                let partition =
-                    okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
-                        .ok_or(okx_trade_execution::StoreError::Invalid(
-                            "ENTRY_FILL_COVERAGE_UNPROVEN",
-                        ))?
-                        .fill_partition();
-                let cursor = r
-                    .execution
-                    .store
-                    .cursor(deadline(), "fills".into(), partition.into())
-                    .await?
-                    .ok_or(okx_trade_execution::StoreError::Invalid(
-                        "ENTRY_FILL_COVERAGE_UNPROVEN",
-                    ))?;
-                r.execution
-                    .store
-                    .intent_fill_cost_evidence(deadline(), evidence_id, cursor.watermark)
-                    .await
-            }
-            .await;
-            match source_result {
-                Ok(source) => match order.as_ref() {
-                    Some(observed) => match verify_venue_fill_coverage(&i, &source, observed) {
-                        Ok(()) => {
-                            // The independent venue order proves the
-                            // filled quantity, not that the venue has
-                            // published its final fee bill. Cross-check
-                            // each raw fill's fee with the SAME account
-                            // finance event linked by a real bill.
-                            let bill_id = i.intent_id.clone();
-                            let through = source.covered_through;
-                            match r
-                                .execution
-                                .store
-                                .intent_fee_bill_evidence(deadline(), bill_id, through)
-                                .await
-                            {
-                                Ok(billed) => {
-                                    EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
-                                        scope: "USDT_fee_bill_source_link_only",
-                                        final_bill_and_margin_debit_proven: false,
-                                        all_in_entry_cost_proven: false,
-                                        source: billed,
-                                    }
-                                }
-                                Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
-                                    scope: "USDT_fill_notional_and_fee_only",
-                                    all_in_entry_cost_proven: false,
-                                    reason_code: err(reason),
-                                    source,
-                                },
-                            }
-                        }
-                        Err(reason) => EntryFillEvidence::Incomplete {
-                            all_in_entry_cost_proven: false,
-                            reason_code: reason,
-                        },
-                    },
-                    None => EntryFillEvidence::Incomplete {
-                        all_in_entry_cost_proven: false,
-                        reason_code: "ENTRY_FILL_VENUE_ORDER_UNAVAILABLE".into(),
-                    },
-                },
-                Err(reason) => EntryFillEvidence::Incomplete {
-                    all_in_entry_cost_proven: false,
-                    reason_code: err(reason),
-                },
-            }
+        let protection = if protection_retirement.is_some() {
+            // Historical positive stop is retained in SQL; it is not a
+            // current protection receipt for this exhausted opening.
+            None
         } else {
-            EntryFillEvidence::NotEvaluated {
-                all_in_entry_cost_proven: false,
-            }
+            r.execution
+                .store
+                .protection(deadline(), i.intent_id.clone())
+                .await
+                .map_err(err)?
         };
+        let entry_fill_evidence = read_entry_fill_evidence(r, &i, order.as_ref(), financial).await;
         let entry_fill_pending =
             entry_fill_finance_pending(i.risk_increase, verified_zero_cancel, &entry_fill_evidence);
         let settlement_pending =
@@ -2055,15 +2044,8 @@ impl TradeService {
         let prior_protection_incident_unresolved =
             protection_incident_still_unresolved(i.incident.as_deref(), remediation_committed);
         let live_protection_incident = protection_failed || prior_protection_incident_unresolved;
-        let partial = !financial
-            || settlement_pending
-            || protection_source_pending
-            || aggregate_protection_blocker.is_some()
-            || live_protection_incident
-            || protection_adjustment.is_blocked_or_pending();
-        let warning = if !partial {
-            None
-        } else if live_protection_incident {
+        let financial_complete = financial && !settlement_pending;
+        let warning = if live_protection_incident {
             Some("PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED")
         } else if protection_source_pending {
             Some("PROTECTION_SOURCE_BEFORE_SQL_FILL")
@@ -2071,12 +2053,16 @@ impl TradeService {
             Some("UNATTRIBUTED_EXCHANGE_POSITION")
         } else if !financial || entry_fill_pending {
             Some("FINANCIAL_BACKFILL_PENDING")
-        } else {
+        } else if settlement_pending {
             Some("ENTRY_SETTLEMENT_PENDING")
+        } else if protection_adjustment.is_blocked_or_pending() {
+            Some("PROTECTION_ADJUSTMENT_PENDING")
+        } else {
+            unresolved_terminal_or_compensation(&i.state, &central_release, compensation.as_ref())
         };
         let quality = StatusQuality {
             execution: "authenticated_readback",
-            financial: if financial && !settlement_pending {
+            financial: if financial_complete {
                 "complete"
             } else {
                 "incomplete"
@@ -2092,11 +2078,20 @@ impl TradeService {
                 "pending_source_coherence"
             } else if aggregate_protection_blocker.is_some() {
                 "own_verified_cohort_blocked"
+            } else if protection_retirement.is_some() {
+                "original_stop_retired"
             } else {
                 "evaluated"
             },
         };
-        let recovery = RecoveryOutcome::from_central_release(&central_release);
+        let recovery = RecoveryOutcome::from_central_release(
+            &central_release,
+            warning.unwrap_or(if i.state.terminal() {
+                "TERMINAL_RELEASE_NOT_EVALUATED"
+            } else {
+                "ORDER_NOT_TERMINAL"
+            }),
+        );
         let result = status_readback(
             ReconciledStatus {
                 intent: i,
@@ -2105,11 +2100,12 @@ impl TradeService {
                 entry_fill_evidence,
                 incremental_entry_settlement: incremental_entry,
                 protection,
+                protection_retirement,
                 central_release,
                 protection_adjustment,
                 protection_remediation,
                 financial_error,
-                financial_complete: financial && !settlement_pending,
+                financial_complete,
                 protection_incident: live_protection_incident,
                 prior_protection_incident_unresolved,
                 protection_source_pending,
@@ -2118,376 +2114,15 @@ impl TradeService {
             },
             quality,
             warning,
-            partial,
+            warning.is_some(),
         );
         Ok((
             TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))),
             recovery,
         ))
     }
-    /// Public Status, Execute rejection and maintenance share this operation.
-    pub(in crate::trade_service) async fn release_unsent<P>(
-        &self,
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-    ) -> Result<unsent_release::UnsentReleaseOutcome, unsent_release::UnsentReleaseError> {
-        unsent_release::release_unsent(
-            r.configuration.account_key.environment,
-            i,
-            unsent_release::UnsentReleaseDependencies {
-                store: &r.execution.store,
-                governance: &self.governance,
-                sql_deadline: deadline,
-            },
-        )
-        .await
-    }
-    // A later independent terminal read may arrive after an ambiguous ACK,
-    // a still-live readback or a restart. Complete the original claim only;
-    // a terminal observation without a prior claim creates no cancel record.
-    async fn confirm_safety_cancel_terminal<P>(
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-    ) -> Result<(), String> {
-        let key = crate::execution_store::OperationId::new(format!(
-            "safety_cancel_{}",
-            i.client_order_id
-        ))
-        .map_err(err)?;
-        let hash = digest(&(i.intent_id.clone(), "unprotected_entry_cancel"))?;
-        let Some(prior) = r
-            .execution
-            .store
-            .operation(deadline(), key.clone())
-            .await
-            .map_err(err)?
-        else {
-            return Ok(());
-        };
-        if prior.kind != "safety_cancel" || prior.request_hash != hash {
-            return Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into());
-        }
-        match prior.result_ref.as_str() {
-            "TERMINAL_VERIFIED" => Ok(()),
-            "POSTING" => {
-                r.execution
-                    .store
-                    .operation_receipt(
-                        deadline(),
-                        key,
-                        hash,
-                        "safety_cancel".into(),
-                        "TERMINAL_VERIFIED".into(),
-                    )
-                    .await
-                    .map_err(err)?;
-                Ok(())
-            }
-            _ => Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into()),
-        }
-    }
-
-    /// One durable cancellation claim for the unfilled part of an exact
-    /// already verified entry, regardless of product. Only independently
-    /// verified terminal order evidence can complete this operation.
-    async fn cancel_unprotected_entry_once<P>(
-        &self,
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-        verify: impl FnOnce(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<Decimal, String>,
-    ) -> Result<(okx_api::TradeOrderDetails, Decimal), String> {
-        let permit = r
-            .mutation_capacity
-            .try_acquire()
-            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let key = crate::execution_store::OperationId::new(format!(
-            "safety_cancel_{}",
-            i.client_order_id
-        ))
-        .map_err(err)?;
-        let hash = digest(&(i.intent_id.clone(), "unprotected_entry_cancel"))?;
-        if let Some(prior) = r
-            .execution
-            .store
-            .operation(deadline(), key.clone())
-            .await
-            .map_err(err)?
-        {
-            if prior.kind != "safety_cancel" || prior.request_hash != hash {
-                return Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into());
-            }
-            return Err("SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-        }
-        let request = CancelOrderRequest {
-            instrument_id: i.instrument_id.clone(),
-            client_order_id: i.client_order_id.clone(),
-        };
-        // LOCAL no-send admission precedes the durable possible-POST
-        // claim. A timeout AFTER BEGIN must never authorize a retry.
-        let timing = r
-            .execution
-            .clock
-            .clock_evidence()
-            .await
-            .map_err(err)?
-            .mutation_timing(5000)
-            .map_err(err)?;
-        let rate = r
-            .execution
-            .trade
-            .admit_cancel_order(&request)
-            .map_err(err)?;
-        let fresh = r
-            .execution
-            .store
-            .begin_operation(
-                deadline(),
-                key.clone(),
-                hash.clone(),
-                "safety_cancel".into(),
-            )
-            .await
-            .map_err(err)?;
-        if !fresh {
-            return Err("SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-        }
-        let response = r
-            .execution
-            .trade
-            .cancel_order_after_admission(&request, &timing, &rate)
-            .await
-            .map_err(|_| "SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
-        if !response.top_level_success() || response.data.len() != 1 || !response.data[0].accepted()
-        {
-            return Err("SAFETY_CANCEL_NOT_CONFIRMED_NO_RESUBMIT".into());
-        }
-        let read = r
-            .execution
-            .trade
-            .order_by_client_id(&i.instrument_id, &i.client_order_id)
-            .await
-            .map_err(err)?;
-        let filled = verify(i, &read)?;
-        if !matches!(read.state.as_str(), "filled" | "canceled" | "mmp_canceled") {
-            return Err("SAFETY_CANCEL_READBACK_PENDING_NO_RESUBMIT".into());
-        }
-        r.execution
-            .store
-            .operation_receipt(
-                deadline(),
-                key,
-                hash,
-                "safety_cancel".into(),
-                "TERMINAL_VERIFIED".into(),
-            )
-            .await
-            .map_err(err)?;
-        drop(permit);
-        Ok((read, filled))
-    }
-
-    /// Protect an already opened exact SQL intent independently of the full
-    /// financial capture. For a pending entry, cancel its own venue order once
-    /// (durable operation claim). For a filled/terminal entry, skip cancel.
-    /// In both cases, any reduce uses the SINGLE existing public Close owner,
-    /// with source-backed SQL lot quantity and signed venue position. Failure
-    /// of those source/identity checks is an explicit bounded blocker.
-    async fn emergency_protection_before_finance(
-        &self,
-        r: &Arc<AccountResources>,
-        i: &StoredIntent,
-        signed_position: Decimal,
-    ) -> Result<SourceBoundCloseReadback, String> {
-        let current = r
-            .execution
-            .trade
-            .order_by_client_id(&i.instrument_id, &i.client_order_id)
-            .await
-            .map_err(err)?;
-        let mut venue_filled = verified_order_readback(i, &current)?;
-        let mut canceled = false;
-        if !matches!(
-            current.state.as_str(),
-            "filled" | "canceled" | "mmp_canceled"
-        ) {
-            if !matches!(current.state.as_str(), "live" | "partially_filled") {
-                return Err("SAFETY_CANCEL_ORDER_STATE_UNVERIFIED".into());
-            }
-            let (_, filled) = self
-                .cancel_unprotected_entry_once(r, i, verified_order_readback)
-                .await?;
-            venue_filled = filled;
-            canceled = true;
-        } else {
-            Self::confirm_safety_cancel_terminal(r, i).await?;
-        }
-        // Signed fill evidence was committed to SQL by the one financial
-        // owner. A venue fill or net-mode position by itself is NOT an
-        // attributed quantity and must not authorize a reduce.
-        let instrument = i.instrument_id.clone();
-        let intent_id = i.intent_id.clone();
-        let owned_lots = r
-            .execution
-            .store
-            .active_lots(deadline(), instrument)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .filter(|lot| lot.intent_id.as_deref() == Some(&intent_id))
-            .map(|lot| (lot.side, lot.remaining_qty))
-            .collect::<Vec<_>>();
-        let owned = verified_emergency_owned_exposure(
-            i,
-            venue_filled,
-            signed_position,
-            owned_lots
-                .iter()
-                .map(|(side, quantity)| (side.as_str(), *quantity)),
-        )?;
-        let key = format!("safety_close_{}", i.client_order_id);
-        let outcome = Box::pin(self.close(r, &key, &i.intent_id, 2000, None, None)).await?;
-        Ok(SourceBoundCloseReadback {
-            kind: "source_bound_close",
-            intent_id: i.intent_id.clone(),
-            signed_position: exact(signed_position),
-            sql_owned_quantity: exact(owned),
-            cancel_verified: canceled,
-            outcome,
-        })
-    }
 }
 
 #[cfg(test)]
-mod wire_tests {
-    use super::*;
-
-    #[test]
-    fn no_send_receipt_does_not_hide_unsettled_central_release() {
-        let intent = StoredIntent {
-            intent_id: "intent-a".into(),
-            client_order_id: "client-a".into(),
-            instrument_id: "BTC-USDT-SWAP".into(),
-            plan_hash: "a".repeat(64),
-            idempotency_key: "key-a".into(),
-            request_hash: "b".repeat(64),
-            state: IntentState::Rejected,
-            revision: 2,
-            deadline: 20,
-            policy_revision: 1,
-            risk_increase: true,
-            exchange_order_id: None,
-            incident: None,
-            plan: IntentPlan::default(),
-        };
-        let report = |central_release, rejection_origin| {
-            StatusOutcome::NoSend(Box::new(completed_readback(NoSendStatus {
-                intent: intent.clone(),
-                send_state: "NOT_STARTED",
-                entry_costs: None,
-                rejection_origin,
-                primary_reason: None,
-                finance_state: Some("NOT_APPLICABLE"),
-                central_release,
-            })))
-        };
-        let pending = report(
-            CentralRelease::Pending {
-                reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
-                scope: "intent",
-                next_action: "trade.status",
-                failure: None,
-                diagnostic_reference: None,
-                diagnostic: None,
-            },
-            RejectionOrigin::Local,
-        );
-        assert!(pending.is_partial());
-        assert_eq!(
-            pending
-                .require_strategy_dispatch_completion()
-                .unwrap_err()
-                .kind,
-            StrategyFailureKind::LocalRejected
-        );
-        let wire = serde_json::to_value(pending).unwrap();
-        assert_eq!(wire["status"], "completed");
-        assert_eq!(wire["data"]["central_release"]["state"], "pending");
-        let verified = report(
-            CentralRelease::Verified {
-                proof: Some("SQL_NO_SEND"),
-                diagnostic_reference: None,
-            },
-            RejectionOrigin::Local,
-        );
-        assert!(!verified.is_partial());
-        let central = report(
-            CentralRelease::NotRequired {
-                proof: "RESERVE_DENIED",
-            },
-            RejectionOrigin::Central,
-        );
-        assert_eq!(
-            central
-                .require_strategy_dispatch_completion()
-                .unwrap_err()
-                .kind,
-            StrategyFailureKind::RiskRejected
-        );
-        assert_eq!(
-            serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
-            "CENTRAL"
-        );
-    }
-
-    #[test]
-    fn cash_send_state_does_not_confuse_unknown_with_unsent() {
-        for state in [IntentState::Posting, IntentState::Unknown] {
-            assert_eq!(
-                cash_send_state(&state, false, false, false),
-                "OUTCOME_UNKNOWN_NO_RESUBMIT"
-            );
-        }
-        assert_eq!(
-            cash_send_state(&IntentState::Reserved, false, false, false),
-            "NOT_STARTED"
-        );
-        assert_eq!(
-            cash_send_state(&IntentState::Rejected, true, false, false),
-            "NOT_STARTED"
-        );
-        assert_eq!(
-            cash_send_state(&IntentState::Rejected, false, false, true),
-            "VENUE_REJECTION_VERIFIED"
-        );
-        assert_eq!(
-            cash_send_state(&IntentState::Filled, false, true, false),
-            "VENUE_ORDER_VERIFIED"
-        );
-        assert_eq!(
-            cash_send_state(&IntentState::Rejected, false, false, false),
-            "NOT_EVALUATED"
-        );
-    }
-
-    #[test]
-    fn source_bound_close_keeps_native_unknown_outcome() {
-        let wire = serde_json::to_value(SourceBoundCloseReadback {
-            kind: "source_bound_close",
-            intent_id: "intent".into(),
-            signed_position: "2".into(),
-            sql_owned_quantity: "1".into(),
-            cancel_verified: false,
-            outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
-        })
-        .unwrap();
-        assert_eq!(wire["kind"], "source_bound_close");
-        assert_eq!(wire["intent_id"], "intent");
-        assert_eq!(wire["signed_position"], "2");
-        assert_eq!(wire["sql_owned_quantity"], "1");
-        assert_eq!(wire["cancel_verified"], false);
-        assert_eq!(wire["outcome"]["status"], "unknown");
-        assert_eq!(wire["outcome"]["intent_id"], "close-intent");
-        assert_eq!(wire["outcome"]["retryable"], false);
-        assert_eq!(wire["outcome"]["next_action"], "trade.status");
-    }
-}
+#[path = "status_wire_tests.rs"]
+mod wire_tests;

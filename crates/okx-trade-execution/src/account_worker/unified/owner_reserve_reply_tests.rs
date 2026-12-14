@@ -70,6 +70,7 @@ async fn ingest_empty_history(owner: &UnifiedFinanceHandle, at: i64) {
     ] {
         owner
             .ingest_source_page(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
                 account(),
                 IngestPage {
                     cursor: Some(SourceCursor {
@@ -92,6 +93,7 @@ async fn nav(owner: &UnifiedFinanceHandle, at: i64) {
     ingest_empty_history(owner, at).await;
     owner
         .project_account_nav(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
             account(),
             AccountNavSnapshot {
                 as_of: at,
@@ -179,17 +181,29 @@ async fn setup_inner(
         )
     );
     let reported = census(through);
+    let opening_census = ReportedOpeningCensus {
+        source_digest: reported.source_digest,
+        generated_at_ms: reported.generated_at_ms.raw_millis(),
+        read_floor_ms: reported.read_floor_ms.raw_millis(),
+        occupied: reported.occupied,
+        cumulative_loss_usd: reported.cumulative_loss_usd,
+    };
+    // An expired original command is refused before enqueue, even with a
+    // valid opening packet. Do not silently mint a fresh SQL deadline.
+    let timing = owner.sql_timing();
+    assert!(matches!(
+        owner
+            .install_reported_opening(Instant::now(), opening.clone(), opening_census.clone())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert_eq!(owner.sql_timing().observed_jobs, timing.observed_jobs);
+    assert_eq!(
+        owner.sql_timing().expired_before_enqueue,
+        timing.expired_before_enqueue + 1
+    );
     owner
-        .install_reported_opening(
-            opening,
-            ReportedOpeningCensus {
-                source_digest: reported.source_digest,
-                generated_at_ms: reported.generated_at_ms.raw_millis(),
-                read_floor_ms: reported.read_floor_ms.raw_millis(),
-                occupied: reported.occupied,
-                cumulative_loss_usd: reported.cumulative_loss_usd,
-            },
-        )
+        .install_reported_opening(deadline(), opening, opening_census)
         .await
         .unwrap();
     owner.verify_live_authority(deadline()).await.unwrap();
@@ -528,17 +542,125 @@ pub(super) async fn cleanup(root: PathBuf, owner: UnifiedFinanceHandle) {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
+async fn cohort_readiness_preserves_completed_account_on_later_scope_refusal() {
+    let (root, owner) = fresh().await;
+    let from = owner
+        .campaign_summary(campaign())
+        .await
+        .unwrap()
+        .campaign_started_at_ms
+        .unwrap() as i64;
+    let initial = now().max(from + 1);
+    let advanced = initial + 1;
+    ingest_empty_history(&owner, initial).await;
+    owner
+        .seal_captured_campaign_baseline(deadline(), account(), campaign(), from, initial)
+        .await
+        .unwrap();
+    ingest_empty_history(&owner, advanced).await;
+    let duplicate = owner
+        .refresh_campaign_cohort_readiness(
+            deadline(),
+            vec![account(), account()],
+            campaign(),
+            from,
+            advanced,
+        )
+        .await;
+    assert!(matches!(
+        duplicate,
+        Err(StoreError::Invalid("ENTRY_OPENING_COHORT_INVALID"))
+    ));
+    // The existing verifier's three-second coverage allowance distinguishes
+    // the old watermark from the newly captured one without a raw SQL write.
+    let target = advanced + 3_000;
+    assert!(matches!(
+        owner
+            .verify_campaign_cohort_readiness(
+                deadline(),
+                vec![account()],
+                campaign(),
+                from,
+                target,
+            )
+            .await,
+        Err(StoreError::CampaignReadiness(_))
+    ));
+    let foreign = format!("okx:real:{}", "b".repeat(64));
+    let before = owner.sql_timing().observed_jobs;
+    let refused = owner
+        .refresh_campaign_cohort_readiness(
+            deadline(),
+            vec![account(), foreign.clone()],
+            campaign(),
+            from,
+            advanced,
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Invalid("UNIFIED_SOURCE_ACCOUNT_NOT_FOUND"))
+    ));
+    assert_eq!(owner.sql_timing().observed_jobs, before + 1);
+    owner
+        .verify_campaign_cohort_readiness(deadline(), vec![account()], campaign(), from, target)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .verify_campaign_cohort_readiness(deadline(), vec![foreign], campaign(), from, target,)
+            .await
+            .is_err()
+    );
+    cleanup(root, owner).await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corruption() {
-    let (root, owner, request) = setup_inner(true, true, None).await;
+    let (root, owner, request) = setup_inner(false, true, None).await;
     let before = serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap();
+    assert!(matches!(
+        owner
+            .reserve_reported(
+                std::time::Instant::now(),
+                campaign(),
+                request.clone(),
+                reserve_census(&request)
+            )
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    let expired = owner
+        .inspect_intent_operation(deadline(), account(), INTENT.into())
+        .await
+        .unwrap();
+    assert!(expired.reservation.is_none());
+    assert!(expired.budget_denial.is_none());
+    assert!(expired.begin_post_at_ms.is_none());
+    assert_eq!(
+        serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap(),
+        before
+    );
     let NativeReserveDecision::Denied { reason } = owner
-        .reserve_reported(campaign(), request.clone(), reserve_census(&request))
+        .reserve_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign(),
+            request.clone(),
+            reserve_census(&request),
+        )
         .await
         .unwrap()
     else {
         panic!("order loss above policy must be denied")
     };
     assert_eq!(reason, "ORDER_OR_STRATEGY_RISK_LIMIT");
+    let marker = owner
+        .operation(deadline(), account(), format!("risk-reserve:{INTENT}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.kind, "RISK_RESERVE_ATTEMPT");
+    assert_eq!(marker.result_ref, reservation());
     let inspect = owner
         .inspect_intent_operation(deadline(), account(), INTENT.into())
         .await
@@ -560,7 +682,12 @@ async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corr
     repeated_census.source_digest = "c".repeat(64);
     assert!(matches!(
         owner
-            .reserve_reported(campaign(), request.clone(), repeated_census)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request.clone(),
+                repeated_census
+            )
             .await
             .unwrap(),
         NativeReserveDecision::Denied { .. }
@@ -637,7 +764,14 @@ async fn assert_no_second_send(
         (request, "STALE_SESSION_OR_BOOK_SEQUENCE"),
         (current, "INTENT_ALREADY_POSTED_OR_RESOLVED"),
     ] {
-        match owner.begin_post_reported(campaign(), retry).await {
+        match owner
+            .begin_post_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                retry,
+            )
+            .await
+        {
             Err(StoreError::Invalid(reason)) => assert_eq!(reason, expected),
             Err(error) => panic!("wrong replay failure: {error}"),
             Ok(NativePostDecision::Authorized { claim, .. }) => {
@@ -657,7 +791,31 @@ async fn assert_no_second_send(
 
 #[tokio::test]
 async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback_once_send() {
-    let (root, owner, request) = setup().await;
+    let (root, owner, request) = setup_before_reserve_attempt().await;
+    let operation = format!("risk-reserve:{INTENT}");
+    assert!(
+        owner
+            .operation(deadline(), account(), operation.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A refused census must leave neither an attempt nor a reserve.
+    let mut invalid = reserve_census(&request);
+    invalid.source_digest.clear();
+    assert!(
+        owner
+            .reserve_reported(deadline(), campaign(), request.clone(), invalid)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .operation(deadline(), account(), operation.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
     let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let original = request.clone();
@@ -696,9 +854,21 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     let (receipt, sequence, held_at) = committed_rx.await.unwrap();
     drop(caller);
     release_tx.send(()).unwrap();
+    let marker = owner
+        .operation(deadline(), account(), operation.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.kind, "RISK_RESERVE_ATTEMPT");
+    assert_eq!(marker.result_ref, reservation());
     let (golden, repeated_sequence) = held(
         owner
-            .reserve_reported(campaign(), request.clone(), reserve_census(&request))
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request.clone(),
+                reserve_census(&request),
+            )
             .await
             .unwrap(),
     );
@@ -707,6 +877,15 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
         serde_json::to_value(&golden).unwrap()
     );
     assert_eq!(sequence, repeated_sequence);
+    let replayed_marker = owner
+        .operation(deadline(), account(), operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replayed_marker.kind, marker.kind);
+    assert_eq!(replayed_marker.request_hash, marker.request_hash);
+    assert_eq!(replayed_marker.result_ref, marker.result_ref);
+    assert_eq!(replayed_marker.committed_at, marker.committed_at);
     assert_durable(&owner, &golden, false).await;
 
     // Original scoped receipt replay rejects foreign account, revision and
@@ -746,7 +925,12 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     let reported = reserve_census(&request);
     let (reopened, replay_sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -756,8 +940,19 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     );
     assert_eq!(replay_sequence, sequence);
     let post = post(&owner, sequence, held_at).await;
+    assert!(matches!(
+        owner
+            .begin_post_reported(std::time::Instant::now(), campaign(), post.clone())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert_durable(&owner, &golden, false).await;
     let NativePostDecision::Authorized { claim, .. } = owner
-        .begin_post_reported(campaign(), post.clone())
+        .begin_post_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign(),
+            post.clone(),
+        )
         .await
         .unwrap()
     else {
@@ -786,7 +981,12 @@ async fn risk_book_contract_campaign_add_strategy_preserves_original_held_reserv
     let reported = reserve_census(&request);
     let (receipt, sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -887,7 +1087,12 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
     let reported = reserve_census(&request);
     let (receipt, sequence) = held(
         owner
-            .reserve_reported(campaign(), request, reported)
+            .reserve_reported(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                campaign(),
+                request,
+                reported,
+            )
             .await
             .unwrap(),
     );
@@ -901,6 +1106,7 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
         // live authority, original sources, COMMIT and capability creation.
         let decision = super::native_admission::begin_post_reported_on_connection(
             db,
+            &mut super::owner::WritePhases::default(),
             INSTALLATION.into(),
             campaign(),
             original,
@@ -1095,7 +1301,13 @@ async fn cash_native_lifecycle(post_order: bool) {
         post.causal.reserve_anchor = receipt.reservation_key;
         let held = owner.campaign_summary(campaign()).await.unwrap();
         assert!(matches!(
-            owner.begin_post_reported(campaign(), post.clone()).await,
+            owner
+                .begin_post_reported(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    campaign(),
+                    post.clone()
+                )
+                .await,
             Err(StoreError::Invalid("SPOT_POST_HELD_OBSERVATION_REQUIRED"))
         ));
         assert!(matches!(

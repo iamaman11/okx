@@ -20,11 +20,15 @@ pub struct ReportedOpeningReceipt {
 impl UnifiedFinanceHandle {
     pub async fn install_reported_opening(
         &self,
+        deadline: std::time::Instant,
         source: crate::risk::NativeOpeningSource,
         census: ReportedOpeningCensus,
     ) -> StoreResult<ReportedOpeningReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::InstallReportedOpening { source, census })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::InstallReportedOpening { source, census },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::Risk(

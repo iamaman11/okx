@@ -270,29 +270,40 @@ pub(crate) fn envelope(data: Value) -> Vec<u8> {
 }
 
 pub(crate) fn record_fee(feed: &RecordedAccountHttp, observed_at: &str) {
+    record_contract_fee(feed, "BTC-USDT-SWAP", observed_at);
+}
+
+pub(super) fn record_contract_fee(feed: &RecordedAccountHttp, instrument: &str, observed_at: &str) {
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument).unwrap();
+    let product = contract.fill_partition();
+    let family = format!("{}-USDT", contract.base_asset());
     feed.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/account/trade-fee".into(),
         required_query: vec![
-            ("instType".into(), "SWAP".into()),
-            ("instFamily".into(), "BTC-USDT".into()),
+            ("instType".into(), product.into()),
+            ("instFamily".into(), family),
         ],
-        raw_response: envelope(json!([{"instType":"SWAP","level":"Lv1","ts":observed_at,
+        raw_response: envelope(json!([{"instType":product,"level":"Lv1","ts":observed_at,
             "feeGroup":[{"groupId":"4","maker":"0.0005","taker":"0.0005"}]}])),
     });
 }
 
 pub(crate) fn record_leverage(feed: &RecordedAccountHttp) {
+    record_contract_leverage(feed, "BTC-USDT-SWAP");
+}
+
+pub(super) fn record_contract_leverage(feed: &RecordedAccountHttp, instrument: &str) {
     feed.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/account/leverage-info".into(),
         required_query: vec![
-            ("instId".into(), "BTC-USDT-SWAP".into()),
+            ("instId".into(), instrument.into()),
             ("mgnMode".into(), "cross".into()),
         ],
         raw_response: envelope(json!([
-            {"instId":"BTC-USDT-SWAP","mgnMode":"cross","posSide":"long","lever":"2"},
-            {"instId":"BTC-USDT-SWAP","mgnMode":"cross","posSide":"short","lever":"2"}])),
+            {"instId":instrument,"mgnMode":"cross","posSide":"long","lever":"2"},
+            {"instId":instrument,"mgnMode":"cross","posSide":"short","lever":"2"}])),
     });
 }
 
@@ -422,6 +433,29 @@ pub(crate) struct NativeFixture {
     pub(crate) trade: Arc<TradeService>,
     pub(crate) authority: CentralGovernanceSnapshot,
     pub(crate) campaign: String,
+}
+
+// Test setup can reuse an already completed production capture, never an
+// identity-only observation, unfinished page, old generation or stale cutoff.
+fn fixture_frontier_fresh(
+    cursors: &okx_trade_execution::AccountSourceCursors,
+    generation: u64,
+    now: i64,
+) -> bool {
+    generation > 0
+        && cursors.completed_through_ms().is_some_and(|through| {
+            crate::config::evidence_fresh(through, now, crate::config::ACCOUNT_MAX_AGE_MS)
+        })
+        && [
+            cursors.spot.as_ref(),
+            cursors.margin.as_ref(),
+            cursors.swap.as_ref(),
+            cursors.futures.as_ref(),
+            cursors.options.as_ref(),
+            cursors.bills.as_ref(),
+        ]
+        .into_iter()
+        .all(|cursor| cursor.is_some_and(|c| u64::try_from(c.generation).ok() == Some(generation)))
 }
 
 pub(crate) async fn fixture() -> NativeFixture {
@@ -554,26 +588,25 @@ async fn fixture_for_product(
     )
     .await
     .unwrap();
-    let mut initial_closed = initial_owner.termination_signal();
-    let shutdown_phase = initial_owner.shutdown_phase();
-    let shutdown_started = Instant::now();
-    drop(initial_owner);
-    tokio::time::timeout(Duration::from_secs(3), initial_closed.wait_for(|v| *v))
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "NATIVE_INITIAL_OWNER_TERMINATION_TIMEOUT elapsed_ms={} phase={:?}",
-                shutdown_started.elapsed().as_millis(),
-                *shutdown_phase.borrow()
-            )
-        })
-        .expect("NATIVE_INITIAL_OWNER_TERMINATION_CHANNEL_CLOSED");
-
+    // Initialization already verified the schema and committed the receipt.
+    // Do not close and reopen the same sole owner just to compose a fresh
+    // trading fixture. The explicit cold-reopen and startup witnesses still
+    // exercise physical close, lease release and open_native independently.
     let budget = RateBudget::new();
-    let (registry, owner) =
-        AccountRuntimeRegistry::open_native_catalog(&root, budget.clone(), &campaign)
-            .await
-            .unwrap();
+    let initial_closed = initial_owner.termination_signal();
+    let (registry, owner) = AccountRuntimeRegistry::compose_native_catalog(
+        &root,
+        budget.clone(),
+        &campaign,
+        account_catalog_store::load(&root).unwrap(),
+        initial_owner,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !*initial_closed.borrow(),
+        "fresh fixture must retain its original initialized owner"
+    );
     let registry = Arc::new(registry);
     let feed = Arc::new(RecordedAccountHttp::default());
     if cash {
@@ -646,16 +679,15 @@ async fn fixture_for_product(
             Arc::new(recorded_support::OfflineSocket),
         )
     };
+    let backend = NativeFinanceRisk::from_owner(owner.clone());
     assert!(matches!(
-        NativeFinanceRisk::from_owner(owner.clone())
-            .resolved()
-            .await,
+        backend.resolved().await,
         Err("FINANCE_CAMPAIGN_POLICY_REQUIRED")
     ));
     let trade = Arc::new(TradeService::new(
         registry.clone(),
         public_ws,
-        NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
+        NativeRiskClient::local(backend.clone()),
     ));
     let mut authority: CentralGovernanceSnapshot = serde_json::from_value(serde_json::json!({
         "state":{"schema":"okx.governance/v3","revision":2,
@@ -710,6 +742,11 @@ async fn fixture_for_product(
     assert!(trade.update_governance(&demo).await.is_err());
     trade.update_governance(&initial).await.unwrap();
     trade.update_governance(&authority).await.unwrap();
+    assert_eq!(
+        backend.campaign_id(),
+        Err("FINANCE_CAMPAIGN_POLICY_REQUIRED"),
+        "observed but uncommitted policy cannot bind identity"
+    );
     assert!(
         owner
             .connected_account_keys(Instant::now() + Duration::from_secs(2))
@@ -759,8 +796,8 @@ async fn fixture_for_product(
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SOURCE_IDENTITY");
         // Finish the in-flight production source turn and keep subsequent
-        // timer turns outside this explicit fixture setup boundary. The
-        // manual capture below still uses the original venue and SQL owners.
+        // timer turns outside this explicit fixture setup boundary. Reuse
+        // its completed proof only after reading the durable frontiers.
         let lease = tokio::time::timeout(
             Duration::from_secs(10),
             account.recorded_capture_gate.write(),
@@ -768,32 +805,67 @@ async fn fixture_for_product(
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SETUP_CAPTURE_BARRIER");
         capture_leases.push(lease);
-        crate::source_capture::capture_account_sources_measured(
-            &account.observer,
-            &account.private_ws,
-            &account.execution,
-        )
-        .await
-        .expect("original Native source capture must reach its original SQL owner");
-        let frontier = account
+        let mut frontier = account
             .execution
             .store
             .source_capture_state(Instant::now() + Duration::from_secs(3))
             .await
             .unwrap();
-        assert_eq!(frontier.account_key, connected_config.account_key.wire());
-        for cursor in [
-            frontier.cursors.spot,
-            frontier.cursors.margin,
-            frontier.cursors.swap,
-            frontier.cursors.futures,
-            frontier.cursors.options,
-            frontier.cursors.bills,
-        ] {
-            let cursor = cursor.expect("all six original monetary history frontiers persisted");
-            assert!(cursor.generation > 0);
-            assert!(cursor.coverage_gaps.is_empty());
+        let generation = account.private_ws.status().await.connection_generation;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let completed_capture = {
+            let health = account.source_capture_health.read().await;
+            health.reason_code.is_none()
+                && health.last_success_ms.is_some()
+                && health.last_success_ms == health.last_attempt_ms
+        };
+        let fresh_snapshot = account
+            .latest_snapshot
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|s| {
+                s.source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .is_ok_and(|at| {
+                        crate::config::evidence_fresh(
+                            at.as_millisecond(),
+                            now,
+                            crate::config::ACCOUNT_MAX_AGE_MS,
+                        )
+                    })
+            });
+        let reusable = completed_capture
+            && fresh_snapshot
+            && account.source_identity_ready().await
+            && frontier.account_key == connected_config.account_key.wire()
+            && fixture_frontier_fresh(&frontier.cursors, generation, now);
+        // Identity publication can precede history/NAV completion. Only a
+        // successful real capture plus fresh, same-generation SQL frontiers
+        // can eliminate the redundant setup turn. Otherwise capture normally.
+        if !reusable {
+            crate::source_capture::capture_account_sources_measured(
+                &account.observer,
+                &account.private_ws,
+                &account.execution,
+            )
+            .await
+            .expect("original Native source capture must reach its original SQL owner");
+            frontier = account
+                .execution
+                .store
+                .source_capture_state(Instant::now() + Duration::from_secs(3))
+                .await
+                .unwrap();
         }
+        eprintln!("NATIVE_FINANCE_SETUP_CAPTURE reused={reusable}");
+        assert_eq!(frontier.account_key, connected_config.account_key.wire());
+        assert!(account.source_identity_ready().await);
+        assert!(fixture_frontier_fresh(
+            &frontier.cursors,
+            account.private_ws.status().await.connection_generation,
+            jiff::Timestamp::now().as_millisecond(),
+        ));
     }
     let account = registry.resolve(&config.alias).await.unwrap();
 
@@ -815,11 +887,14 @@ async fn fixture_for_product(
             .unwrap(),
         Some(campaign.clone())
     );
-    let bound = NativeFinanceRisk::from_owner(owner.clone())
-        .resolved()
-        .await
-        .unwrap();
-    assert_eq!(bound.campaign, campaign);
+    assert_eq!(backend.campaign_id().unwrap(), campaign);
+    let cold = NativeFinanceRisk::from_owner(owner.clone());
+    let bound = cold.resolved().await.unwrap();
+    assert_eq!(bound.campaign_id().unwrap(), campaign);
+    assert_eq!(cold.campaign_id().unwrap(), campaign);
+    drop(bound);
+    drop(cold);
+    drop(backend);
     let mut foreign = authority.clone();
     foreign.state.campaign_id = format!("sha256:{}", "d".repeat(64));
     assert!(
@@ -891,17 +966,37 @@ impl NativeFixture {
         );
         self.registry.shutdown().await;
         let root = self.root.clone();
-        let mut closed = self.owner.termination_signal();
+        let closed = self.owner.termination_signal();
         let phase = self.owner.shutdown_phase();
         drop(self);
-        tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
-            .await
-            .expect("FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP")
-            .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
-        assert_eq!(
+        await_owner_termination(closed, phase, Duration::from_secs(10), "fixture").await;
+        root
+    }
+}
+
+/// Wait for the original owner's physical termination, not a task/handle drop.
+/// Preserve its last reported phase on either timeout or a closed channel.
+pub(in crate::accounts) async fn await_owner_termination(
+    mut closed: watch::Receiver<bool>,
+    phase: watch::Receiver<okx_trade_execution::account_worker::FinanceShutdownPhase>,
+    limit: Duration,
+    stage: &'static str,
+) {
+    let started = Instant::now();
+    match tokio::time::timeout(limit, closed.wait_for(|v| *v)).await {
+        Ok(Ok(_)) => assert_eq!(
             *phase.borrow(),
             okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
-        );
-        root
+        ),
+        Ok(Err(_)) => panic!(
+            "FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED stage={stage} elapsed_ms={} owner_phase={:?}",
+            started.elapsed().as_millis(),
+            *phase.borrow()
+        ),
+        Err(_) => panic!(
+            "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) stage={stage} elapsed_ms={} owner_phase={:?}",
+            started.elapsed().as_millis(),
+            *phase.borrow()
+        ),
     }
 }

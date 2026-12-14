@@ -224,7 +224,8 @@ fn risk_book_contract_sql_single_writer_and_no_implicit_init() {
         Err(RiskStoreError::Uninitialized)
     ));
     RiskBookStore::initialize_fixture(&f.path, &opening()).unwrap();
-    let store = open(&f);
+    let store = RiskBookStore::open_existing(&f.path, "test-installation", &opening().campaign_id)
+        .expect("first open after fixture initialization");
     assert!(matches!(
         RiskBookStore::open_existing(&f.path, "test-installation", &opening().campaign_id),
         Err(RiskStoreError::WriterBusy)
@@ -234,7 +235,11 @@ fn risk_book_contract_sql_single_writer_and_no_implicit_init() {
         RiskBookStore::open_existing(&f.path, "other", &opening().campaign_id),
         Err(RiskStoreError::IdentityMismatch)
     ));
-    assert!(open(&f).readback().is_ok());
+    let mut reopened =
+        RiskBookStore::open_existing(&f.path, "test-installation", &opening().campaign_id)
+            .expect("reopen after rejected identity must release its writer lease");
+    assert!(reopened.readback().is_ok());
+    reopened.close();
     assert!(matches!(
         RiskBookStore::initialize_fixture(&f.path, &opening()),
         Err(RiskStoreError::Invalid("EXISTING_RISK_BOOK"))

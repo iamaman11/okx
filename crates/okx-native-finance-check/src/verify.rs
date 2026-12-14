@@ -149,6 +149,58 @@ pub(super) fn verify_output(bytes: &[u8], expected: &BTreeSet<String>) -> Result
     Ok(observed)
 }
 
+/// libtest --show-output adds two successes headers: captured sections,
+/// then the sorted names. The original exact transcript still proves PASS.
+/// Captured payloads can supply diagnostics, never an additional witness.
+pub(super) fn verify_captured_success_output<'a>(
+    bytes: &'a [u8],
+    expected: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, &'a str)> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "LIBTEST_OUTPUT_INVALID")?;
+    let (results, rest) = text
+        .split_once("\nsuccesses:\n")
+        .ok_or("LIBTEST_SUCCESS_CAPTURE_MISSING")?;
+    let (captured, tail) = rest
+        .rsplit_once("\nsuccesses:\n")
+        .ok_or("LIBTEST_SUCCESS_CAPTURE_MISSING")?;
+    let (names, summary) = tail
+        .split_once("\ntest result: ")
+        .ok_or("LIBTEST_SUMMARY_INVALID")?;
+    let mut listed = BTreeSet::new();
+    for line in names.lines().filter(|line| !line.trim().is_empty()) {
+        let name = line
+            .strip_prefix("    ")
+            .ok_or("LIBTEST_SUCCESS_LIST_INVALID")?;
+        if !expected.contains(name) || !listed.insert(name.to_owned()) {
+            return Err("LIBTEST_SUCCESS_LIST_INVALID");
+        }
+    }
+    if listed != *expected {
+        return Err("LIBTEST_SUCCESS_LIST_INVALID");
+    }
+    let mut sections = BTreeSet::new();
+    for line in captured.lines() {
+        if line.starts_with("---- ") {
+            let name = line
+                .strip_prefix("---- ")
+                .and_then(|line| line.strip_suffix(" stdout ----"))
+                .ok_or("LIBTEST_CAPTURE_SECTION_INVALID")?;
+            if !expected.contains(name) || !sections.insert(name) {
+                return Err("LIBTEST_CAPTURE_SECTION_INVALID");
+            }
+        } else if !line.trim().is_empty()
+            && (sections.is_empty()
+                || line == "successes:"
+                || line == "failures:"
+                || line.starts_with("test result: "))
+        {
+            return Err("LIBTEST_CAPTURE_SECTION_INVALID");
+        }
+    }
+    let original = format!("{results}\ntest result: {summary}");
+    Ok((verify_output(original.as_bytes(), expected)?, captured))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +232,32 @@ mod tests {
             expected()
         );
     }
+    #[test]
+    fn success_capture_cannot_replace_or_invent_a_witness() {
+        let captured = output().replace(
+            "\ntest result:",
+            "\nsuccesses:\n\n---- scope::a stdout ----\nprivate diagnostic\n\nsuccesses:\n    scope::a\n    scope::b\n\ntest result:",
+        );
+        let (verified, section) =
+            verify_captured_success_output(captured.as_bytes(), &expected()).unwrap();
+        assert_eq!(verified, expected());
+        assert!(section.contains("private diagnostic"));
+        for invalid in [
+            captured.replace("test scope::a ... ok\n", ""),
+            captured.replace("test scope::b ... ok", "test scope::b ... FAILED"),
+            captured.replace("    scope::b\n", "    scope::a\n"),
+            captured.replace("    scope::b\n", "    foreign::b\n"),
+            captured.replace("---- scope::a stdout ----", "---- foreign::a stdout ----"),
+            captured.replace("private diagnostic", "---- scope::a stdout ----"),
+            captured.replace("private diagnostic", "test result: forged"),
+            captured.replace("---- scope::a stdout ----\n", ""),
+            captured.clone() + "unrecognized output\n",
+            output(),
+        ] {
+            assert!(verify_captured_success_output(invalid.as_bytes(), &expected()).is_err());
+        }
+    }
+
     #[test]
     fn missing_duplicate_foreign_ignored_failed_and_zero_output_are_rejected() {
         for text in [

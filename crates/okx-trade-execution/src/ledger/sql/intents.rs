@@ -1138,11 +1138,32 @@ impl AccountStore {
                    ON o.operation_id='terminal:'||i.intent_id
                   AND o.installation_id=i.installation_id AND o.account_key=i.account_key
                  WHERE i.intent_id=?1 AND i.account_key=?2 AND i.installation_id=?3
-                   AND i.state='REJECTED'
-                   AND i.begin_post_at IS NULL AND i.exchange_order_id IS NULL
+                   AND i.state='REJECTED' AND i.exchange_order_id IS NULL
                    AND (r.state IN('UNSENT_PENDING_CENTRAL','RELEASED') OR
                         (r.reservation_key IS NULL AND a.result_ref IS NOT NULL))
-                   AND o.kind='REJECTED_UNSENT'
+                   AND ((i.begin_post_at IS NULL AND o.kind='REJECTED_UNSENT')
+                     OR (i.begin_post_at>0 AND o.kind='REJECTED_POST_UNSENT'
+                       AND i.incident='POST_PREFLIGHT_FAILED'
+                       AND r.policy_revision=i.policy_revision
+                       AND ((i.risk_increase=0 AND r.reservation_key='local:'||i.intent_id
+                           AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
+                               AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
+                           AND NOT EXISTS(SELECT 1 FROM operation_receipts a2 WHERE a2.installation_id=i.installation_id
+                               AND a2.account_key=i.account_key AND a2.operation_id='risk-reserve:'||i.intent_id))
+                         OR (i.risk_increase=1 AND EXISTS(
+                             SELECT 1 FROM risk_entries e JOIN account_policy p
+                               ON p.installation_id=e.installation_id AND p.account_key=e.account_key
+                               AND p.campaign_id=e.campaign_id AND p.singleton=1
+                             WHERE e.installation_id=i.installation_id AND e.account_key=i.account_key
+                               AND e.intent_id=i.intent_id AND e.reservation_key=r.reservation_key
+                               AND e.plan_sha256=i.plan_hash AND e.policy_revision=i.policy_revision
+                               AND e.state IN('POSTED','RELEASED') AND e.post_sequence>e.book_sequence
+                               AND e.post_authorized_at_ms>0 AND e.entry_settlement_revision=0
+                               AND e.entry_settled_usd='0' AND e.entry_settlement_digest='')) )
+                       AND NOT EXISTS(SELECT 1 FROM orders o2 WHERE o2.installation_id=i.installation_id
+                           AND o2.account_key=i.account_key AND o2.intent_id=i.intent_id)
+                       AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                           AND f.account_key=i.account_key AND f.intent_id=i.intent_id)))
                    AND o.request_hash=i.request_hash AND o.result_ref=i.incident
                    AND (r.reservation_key IS NULL OR
                         (r.account_key=?2 AND r.plan_hash=i.plan_hash))";
@@ -2186,6 +2207,7 @@ impl AccountStore {
     /// Original state transition + venue readback + terminal receipt, using
     /// the same typed source decoder and ONE caller-owned SQL COMMIT.
     /// Scope every SQL row on installation-v6; no venue call occurs here.
+    /// Returns false for an exact terminal replay, without another write.
     pub(crate) fn record_outcome_sql_transaction(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
@@ -2194,7 +2216,7 @@ impl AccountStore {
         exchange_order_id: Option<&str>,
         evidence: &str,
         now: i64,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<bool> {
         // Validate the full immutable product plan before applying the
         // shared state transition. Outcome identity is product-independent.
         let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
@@ -2259,21 +2281,37 @@ impl AccountStore {
         }
         // A signed fill can arrive before the POST response or order GET.
         // Never bind its intent to a different ordinary order afterwards.
-        if cash && let Some(order_id) = exchange_order_id {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
-            let conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fills
-                 WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
-                 AND exchange_order_id<>?4)",
-                params![installation, account, id, order_id],
-                |row| row.get(0),
-            )?;
+        if let Some(order_id) = exchange_order_id {
+            let conflict: bool = match scope {
+                Some((installation, account)) => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                     AND exchange_order_id<>?4)",
+                    params![installation, account, id, order_id],
+                    |row| row.get(0),
+                )?,
+                None if cash => return Err(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID")),
+                None => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE intent_id=?1 AND exchange_order_id<>?2)",
+                    params![id, order_id],
+                    |row| row.get(0),
+                )?,
+            };
             if conflict {
-                return Err(StoreError::Invalid(
-                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
-                ));
+                return Err(StoreError::Invalid(if cash {
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                } else {
+                    "ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                }));
             }
+        }
+        // A generic outcome string cannot replace the original one-shot
+        // capability or create the dedicated post-claim no-send proof.
+        if evidence == "owner-confirmed-unsent:POST_PREFLIGHT_FAILED" {
+            return Err(StoreError::Invalid(
+                "POST_PREFLIGHT_REQUIRES_ORIGINAL_CLAIM",
+            ));
         }
         if cash_sale_rejected {
             let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
@@ -2294,10 +2332,25 @@ impl AccountStore {
                         && v.request_hash == request_hash
                         && v.result_ref == evidence
                 }) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 return Err(StoreError::Invalid("SPOT_SALE_REJECTION_RECEIPT_CONFLICT"));
             }
+        }
+        if original_state.terminal() {
+            // A terminal outcome already owns its durable identity and
+            // evidence. Exact replay cannot move revision, time or risk state.
+            let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+            if original_exchange_id.as_deref() != exchange_order_id
+                || !terminal.is_some_and(|receipt| {
+                    receipt.kind == "TERMINAL"
+                        && receipt.request_hash == request_hash
+                        && receipt.result_ref == evidence
+                })
+            {
+                return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
+            }
+            return Ok(false);
         }
         let changed = match scope {
             Some((installation, account)) => tx.execute(
@@ -2396,7 +2449,7 @@ impl AccountStore {
                 now,
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn recover_posting(&mut self, now: i64) -> StoreResult<usize> {

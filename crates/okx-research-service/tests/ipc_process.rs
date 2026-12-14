@@ -50,12 +50,25 @@ async fn send(w: &mut FramedWrite<ChildStdin, LengthDelimitedCodec>, f: HostFram
         .unwrap();
 }
 async fn receive(r: &mut FramedRead<ChildStdout, LengthDelimitedCodec>) -> WorkerFrame {
+    receive_phase(r, "command_reply").await
+}
+async fn receive_phase(
+    r: &mut FramedRead<ChildStdout, LengthDelimitedCodec>,
+    phase: &'static str,
+) -> WorkerFrame {
+    let started = std::time::Instant::now();
     let bytes = tokio::time::timeout(Duration::from_secs(10), r.next())
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+        .unwrap_or_else(|_| {
+            panic!(
+                "RESEARCH_IPC_RECEIVE_TIMEOUT phase={phase} elapsed_ms={}",
+                started.elapsed().as_millis()
+            )
+        })
+        .unwrap_or_else(|| panic!("RESEARCH_IPC_RECEIVE_EOF phase={phase}"))
+        .unwrap_or_else(|_| panic!("RESEARCH_IPC_FRAME_INVALID phase={phase}"));
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| panic!("RESEARCH_IPC_FRAME_DECODE_FAILED phase={phase}"))
 }
 async fn start(
     root: &Path,
@@ -88,7 +101,7 @@ async fn start(
         },
     )
     .await;
-    match receive(&mut output).await {
+    match receive_phase(&mut output, "startup_hello").await {
         WorkerFrame::Hello {
             session: actual,
             producer_sha256,

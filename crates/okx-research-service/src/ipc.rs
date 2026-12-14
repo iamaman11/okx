@@ -279,17 +279,34 @@ where
             permits: Semaphore::new(MAX_IN_FLIGHT),
         }))
     });
+    let started = std::time::Instant::now();
+    tracing::info!(
+        stage = "producer_digest",
+        "research IPC startup phase started"
+    );
     let producer = tokio::task::spawn_blocking(move || {
         crate::producer::Producer::current_with_source(compiled_source)
     })
     .await
     .map_err(|_| "WORKER_PRODUCER_UNAVAILABLE")??;
+    tracing::info!(
+        stage = "producer_digest",
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "research IPC startup phase completed"
+    );
+    let started = std::time::Instant::now();
+    tracing::info!(stage = "catalog_open", "research IPC startup phase started");
     let service = AnalyticsService::new_scoped_with_producer(
         root,
         source,
         &expected_scope,
         producer.clone(),
     )?;
+    tracing::info!(
+        stage = "catalog_open",
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "research IPC startup phase completed"
+    );
     let hello = WorkerFrame::Hello {
         protocol: PROTOCOL_VERSION,
         storage: STORAGE_VERSION,
@@ -297,6 +314,8 @@ where
         scope: expected_scope,
         producer_sha256: producer.binary_sha256().to_owned(),
     };
+    let started = std::time::Instant::now();
+    tracing::info!(stage = "hello_write", "research IPC startup phase started");
     tokio::time::timeout(
         Duration::from_millis(REQUEST_TIMEOUT_MS),
         writer.send(bytes::Bytes::from(
@@ -306,6 +325,11 @@ where
     .await
     .map_err(|_| "HELLO_WRITE_TIMEOUT")?
     .map_err(|_| "HELLO_WRITE_FAILED")?;
+    tracing::info!(
+        stage = "hello_write",
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "research IPC startup phase completed"
+    );
     let mut writers = JoinSet::new();
     writers.spawn(async move {
         while let Some((frame, ack)) = rx.recv().await {

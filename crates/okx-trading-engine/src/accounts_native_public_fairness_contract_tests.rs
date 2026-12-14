@@ -77,12 +77,27 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
         let trade = fixture.trade.clone();
         let authority = fixture.authority.clone();
         let alias = format!("fixture-{label}");
-        callers.push(tokio::spawn(async move {
-            trade.trade(&alias, &request(), Some(&authority)).await
-        }));
-        tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
-            .await
-            .expect("actual account fee read must block only after its original HELD");
+        let mut caller =
+            tokio::spawn(async move { trade.trade(&alias, &request(), Some(&authority)).await });
+        tokio::select! {
+            biased;
+            entered = tokio::time::timeout(Duration::from_secs(8), gate.entered.notified()) => {
+                entered.expect("actual account fee read must block only after its original HELD");
+            }
+            result = &mut caller => {
+                let reason = match &result {
+                    Ok(Ok(wire)) => wire["data"]["primary_reason"]
+                        .as_str()
+                        .or_else(|| wire["reason_code"].as_str()),
+                    Ok(Err(reason)) => Some(reason.as_str()),
+                    Err(_) => None,
+                }
+                .unwrap_or("FAIRNESS_RESULT_REASON_MISSING");
+                eprintln!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
+                panic!("account {label} returned before its original HELD fee gate: {result:?}");
+            }
+        }
+        callers.push(caller);
         gates.push(gate);
     }
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
@@ -334,9 +349,9 @@ async fn risk_book_contract_native_public_b_executes_and_keeps_reserve_while_a_s
     fee(&fixture.feed, "fixture-observer-b", &at);
     fee(&fixture.feed, "fixture-observer-b", &at);
     leverage(&fixture.feed, "fixture-observer-b");
-    fixture
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":at}])));
+    // Sample the recorded venue clock at HTTP delivery, not before the
+    // independent cohort assessments. The production offset gate is unchanged.
+    fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key:"fixture-executor-b".into(), path:"/api/v5/trade/order".into(),
         expected_body:json!({"instId":INSTRUMENT,"tdMode":"cross","clOrdId":"__REQUEST_CL_ORD_ID__",

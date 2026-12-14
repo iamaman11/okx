@@ -336,13 +336,23 @@ async fn covered_through(fixture: &NativeFixture) -> i64 {
     let account = fixture.config.account_key.wire();
     let fills = fixture
         .owner
-        .source_cursor(account.clone(), "fills".into(), "SWAP".into())
+        .source_cursor(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account.clone(),
+            "fills".into(),
+            "SWAP".into(),
+        )
         .await
         .unwrap()
         .unwrap();
     let bills = fixture
         .owner
-        .source_cursor(account, "bills".into(), "account".into())
+        .source_cursor(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account,
+            "bills".into(),
+            "account".into(),
+        )
         .await
         .unwrap()
         .unwrap();

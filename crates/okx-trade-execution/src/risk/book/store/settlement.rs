@@ -184,11 +184,7 @@ impl RiskBookStore {
                 )
             }
         }
-        .map_err(|error| match error {
-            crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-            crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-            crate::StoreError::Io(error) => RiskStoreError::Io(error),
-        })?
+        .map_err(RiskStoreError::from)?
         .ok_or(RiskStoreError::EntrySqlUnproven)?;
         let proof = PartialEntrySqlProof::from_account_receipt(original.clone())?;
         if proof.account_key != account_key || proof.source != source {
@@ -229,11 +225,7 @@ impl RiskBookStore {
                 )
             }
         };
-        acknowledgement.map_err(|error| match error {
-            crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-            crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-            crate::StoreError::Io(error) => RiskStoreError::Io(error),
-        })?;
+        acknowledgement.map_err(RiskStoreError::from)?;
         Ok(accepted)
     }
 

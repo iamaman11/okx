@@ -520,7 +520,7 @@ impl AnalyticsService {
                 .map_err(|_| "JOINT_GRAPH_RANGE_INVALID")?;
                 // One typed preflight compiles and proves the native stream,
                 // including warmup and projected candle sources. The checked
-                // cells estimate is the same bars × graph steps contract as
+                // cells estimate is the same bars Г— graph steps contract as
                 // the protocol, without compiling this graph a second time.
                 let (_, sources) =
                     okx_research::graph_signal::preflight_graph_sources_closed_typed(
@@ -1001,9 +1001,12 @@ impl AnalyticsService {
         if !new {
             return Ok(json!(job));
         }
-        let this = self.clone();
+        let service = self.clone();
         tokio::spawn(async move {
-            let _runner = runner;
+            let guard = runner;
+            // Bind the owner after the guard so normal exit and unwinding
+            // release this clone before the last runner count is published.
+            let this = service;
             let progress = match &request {
                 ResearchRequest::Grid {
                     instruments,
@@ -1354,6 +1357,8 @@ impl AnalyticsService {
             // Cancel, error and success all release permits only after the
             // durable terminal transition has been attempted.
             drop(active_lease);
+            drop(this);
+            drop(guard);
         }.instrument(tracing::Span::current()));
         Ok(json!(job))
     }

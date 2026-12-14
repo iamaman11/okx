@@ -83,6 +83,40 @@ mod linux_proc {
         seen
     }
 
+    // Linux builds without CONFIG_CHECKPOINT_RESTORE lack task/children.
+    // Read one parent per process, never count unrelated processes or threads.
+    fn descendants_by_parent(root: u32) -> Option<HashSet<u32>> {
+        let mut children = HashMap::<u32, Vec<u32>>::new();
+        let mut root_observed = false;
+        for entry in fs::read_dir("/proc").ok()?.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(status) = fs::read_to_string(entry.path().join("status")) else {
+                continue; // a process can exit during the sample
+            };
+            let Some(parent) = status
+                .lines()
+                .find_map(|line| line.strip_prefix("PPid:"))
+                .and_then(|field| field.trim().parse::<u32>().ok())
+            else {
+                continue;
+            };
+            root_observed |= pid == root;
+            children.entry(parent).or_default().push(pid);
+        }
+        let mut seen = HashSet::from([root]);
+        let mut pending = vec![root];
+        while let Some(pid) = pending.pop() {
+            for child in children.remove(&pid).unwrap_or_default() {
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+            }
+        }
+        root_observed.then_some(seen)
+    }
+
     fn rss_bytes(pid: u32) -> Option<u64> {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
@@ -154,8 +188,7 @@ mod linux_proc {
         missing_io_observations: u64,
     }
     impl Samples {
-        fn observe(&mut self, root: u32) {
-            let processes = descendants(root);
+        fn observe(&mut self, root: u32, processes: HashSet<u32>) {
             self.count += 1;
             self.max_active_processes = self.max_active_processes.max(processes.len());
             self.max_active_descendants = self.max_active_descendants.max(processes.len() - 1);
@@ -195,6 +228,7 @@ mod linux_proc {
     pub(super) struct Measurement {
         pid: u32,
         initial_io: Option<IoCounters>,
+        use_parent_ids: bool,
         stop: Sender<()>,
         sampler: JoinHandle<Samples>,
     }
@@ -202,11 +236,19 @@ mod linux_proc {
         pub(super) fn begin() -> Self {
             let pid = std::process::id();
             let initial_io = IoCounters::read(pid);
+            let use_parent_ids =
+                fs::File::open(format!("/proc/{pid}/task/{pid}/children")).is_err();
             let (stop, receiver) = mpsc::channel();
             let sampler = thread::spawn(move || {
                 let mut samples = Samples::default();
                 loop {
-                    samples.observe(pid);
+                    if use_parent_ids {
+                        if let Some(processes) = descendants_by_parent(pid) {
+                            samples.observe(pid, processes);
+                        }
+                    } else {
+                        samples.observe(pid, descendants(pid));
+                    }
                     if receiver.recv_timeout(Duration::from_millis(20)).is_ok() {
                         break;
                     }
@@ -216,6 +258,7 @@ mod linux_proc {
             Self {
                 pid,
                 initial_io,
+                use_parent_ids,
                 stop,
                 sampler,
             }
@@ -265,9 +308,9 @@ mod linux_proc {
                     "measurement_semantics":"per-seen-PID maximum Linux procfs cumulative I/O counters; collector baseline subtracted, short-lived children and between-sample I/O can be missed; rchar includes pipes and cached reads, read_bytes is storage-backed"
                 })) } else { None },
                 "memory_semantics":"20ms-sampled sum of current per-process VmRSS (shared pages may double-count; between-sample peaks may be missed)",
-                "process_count_semantics":"active descendants sampled via every task/children file; distinct PIDs not durable process-creation accounting",
+                "process_count_semantics":"sampled live descendants, distinct PIDs do not establish durable process creation counts",
                 "rss_hard_limit_enforced":false,
-                "source":"linux_procfs_task_children_and_status",
+                "source": if self.use_parent_ids { "linux_procfs_status_ppid" } else { "linux_procfs_task_children_and_status" },
             })
         }
     }

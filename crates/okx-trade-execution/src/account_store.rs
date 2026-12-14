@@ -70,6 +70,57 @@ pub use futures_prices::{
     FuturesEventPriceKind, FuturesEventPriceReceipt, FuturesEventPriceSource, FuturesSourceRegion,
 };
 
+/// Exact original SQL facts for a dated bill outside the admissible snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct FuturesBillCutoffEvidence {
+    pub bill_at_ms: i64,
+    pub snapshot_cutoff_ms: i64,
+}
+impl FuturesBillCutoffEvidence {
+    pub const REASON_CODE: &'static str = "FUTURES_ACTIVE_BILL_NOT_BEFORE_SNAPSHOT";
+}
+impl std::fmt::Display for FuturesBillCutoffEvidence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(Self::REASON_CODE)
+    }
+}
+
+/// First failing boundary of the original campaign readiness receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "boundary", rename_all = "snake_case")]
+pub enum CampaignReadinessEvidence {
+    Origin {
+        recorded_ms: i64,
+        required_ms: i64,
+    },
+    CoverageAhead {
+        covered_ms: i64,
+        target_ms: i64,
+    },
+    CoverageAge {
+        covered_ms: i64,
+        target_ms: i64,
+    },
+    EconomicRevision {
+        recorded: i64,
+        current: i64,
+    },
+    /// Fixed source order: SPOT, MARGIN, SWAP, FUTURES, OPTION, bills.
+    /// None means the persisted generation field was absent or malformed.
+    SourceGenerations {
+        recorded: [Option<i64>; 6],
+        current: [i64; 6],
+    },
+}
+impl CampaignReadinessEvidence {
+    pub const REASON_CODE: &'static str = "CAMPAIGN_READINESS_STALE";
+}
+impl std::fmt::Display for CampaignReadinessEvidence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(Self::REASON_CODE)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("ACCOUNT_STORAGE_UNAVAILABLE: {0}")]
@@ -78,8 +129,23 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("{0}")]
+    FuturesBillCutoff(FuturesBillCutoffEvidence),
+    #[error("{0}")]
+    // Only the refusal path allocates; keep every successful StoreResult small.
+    CampaignReadiness(Box<CampaignReadinessEvidence>),
 }
 impl StoreError {
+    /// A source refusal is not an unavailable SQL or IO owner.
+    pub fn invalid_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Invalid(reason) => Some(*reason),
+            Self::FuturesBillCutoff(_) => Some(FuturesBillCutoffEvidence::REASON_CODE),
+            Self::CampaignReadiness(_) => Some(CampaignReadinessEvidence::REASON_CODE),
+            Self::Sql(_) | Self::Io(_) => None,
+        }
+    }
+
     /// Attach an operation phase only to a SQLite progress-handler interruption.
     /// Other storage errors retain their original error owner and diagnostics.
     pub fn with_interruption_stage(self, stage: &'static str) -> Self {
@@ -451,6 +517,61 @@ pub struct OperationReceipt {
     pub result_ref: String,
     pub committed_at: i64,
 }
+/// Authenticated reduction observations, not a financial or send grant.
+#[derive(Debug, Clone)]
+pub struct ProtectionResizeRequest {
+    pub reduction_id: String,
+    pub order_id: String,
+    pub filled: Decimal,
+    pub venue_at: i64,
+    pub position_qty: Decimal,
+}
+
+/// Independent signed cancellation, inventory and position observations.
+/// This proves retirement of a stop, never release of reserved capital.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectionRetirementEvidence {
+    pub original_intent_id: String,
+    pub algo_id: String,
+    pub venue_updated_at_ms: i64,
+    pub detail_observed_at_ms: i64,
+    pub inventory_observed_at_ms: i64,
+    pub position_observed_at_ms: i64,
+    pub source_digest: String,
+}
+
+/// The protection of this original intent, not the net account exposure
+/// or a permission to release its reservation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveProtection {
+    Live(Decimal),
+    Retired(ProtectionRetirementEvidence),
+    Released,
+}
+
+/// The original financial owner's coherent reduction snapshot.
+/// Only targets have allocated reductions; siblings must remain untouched.
+#[derive(Debug)]
+pub struct ProtectionResizeBatch {
+    pub targets: Vec<ProtectionResizeSource>,
+    pub siblings: Vec<(StoredIntent, ProtectionReceipt)>,
+    pub(crate) terminal_proof: String,
+}
+
+/// One affected original order and its exact allocation, never the net size.
+#[derive(Debug)]
+pub struct ProtectionResizeSource {
+    pub opening: StoredIntent,
+    pub old_stop: ProtectionReceipt,
+    pub remaining_quantity: Decimal,
+    pub reduced_quantity: Decimal,
+    pub operation_key: String,
+    pub request_hash: String,
+    pub prior: Option<OperationReceipt>,
+    pub verified: Option<OperationReceipt>,
+}
+
 /// Read-only identity projection of an existing protection-cleanup receipt.
 /// A receipt records SQL state only; it does not establish a venue ACK or
 /// signed readback after process restart.

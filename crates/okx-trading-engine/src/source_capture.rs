@@ -33,6 +33,26 @@ fn invalid(reason: &str) -> AgentError {
     AgentError::FinancialCaptureTask(reason.into())
 }
 
+/// One safe projection of the original source error for runtime and witnesses.
+pub(crate) fn failure_code(error: &AgentError) -> &str {
+    let safe = |code: &str| {
+        !code.is_empty()
+            && code.len() <= 96
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    };
+    match error {
+        AgentError::FinancialCaptureTask(code) if safe(code) => code.as_str(),
+        AgentError::Store(error) => error
+            .invalid_reason()
+            .filter(|code| safe(code))
+            .unwrap_or("ACCOUNT_SOURCE_SQL_FAILURE"),
+        AgentError::Okx(_) => "EXCHANGE_SOURCE_UNAVAILABLE",
+        _ => "SOURCE_CAPTURE_FAILED",
+    }
+}
+
 pub(crate) fn snapshot_failure_code(error: &AccountBootstrapError) -> &'static str {
     match error {
         AccountBootstrapError::PermissionRejected => "ACCOUNT_PERMISSION_REJECTED",
@@ -83,6 +103,11 @@ fn ts(s: &str) -> StoreResult<i64> {
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
+}
+
+// Preserve the local SQL admission cap without restarting the capture turn.
+fn source_sql_deadline(until: Instant) -> Instant {
+    deadline().min(until)
 }
 /// Single-cycle phase timings; source and ledger timestamps stay independent.
 #[derive(Clone, Debug, Default)]
@@ -235,7 +260,7 @@ struct CaptureTurn {
 
 // An account-local permit may span I/O to preserve monotonic cursor
 // ownership. Queue admission consumes the original financial source budget.
-async fn capture_source_permit_until(
+pub(crate) async fn capture_source_permit_until(
     serial: &tokio::sync::Semaphore,
     until: Instant,
 ) -> AgentResult<tokio::sync::SemaphorePermit<'_>> {
@@ -269,10 +294,27 @@ pub(crate) async fn capture_account_sources_traced(
     execution: &ExecutionRuntime,
     trace: Option<(Arc<crate::finance_trace::FinanceTrace>, u64)>,
 ) -> AgentResult<CaptureCompleted> {
+    capture_account_sources_until(
+        observer,
+        private_ws,
+        execution,
+        trace,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await
+}
+
+pub(crate) async fn capture_account_sources_until(
+    observer: &AccountBootstrapper,
+    private_ws: &PrivateWsHandle,
+    execution: &ExecutionRuntime,
+    trace: Option<(Arc<crate::finance_trace::FinanceTrace>, u64)>,
+    until: Instant,
+) -> AgentResult<CaptureCompleted> {
     // The periodic financial cycle, TradeService Status and recovery use this
     // same account-local capture admission; only one owns a cursor window.
     // The original ten-second source window includes owner queue admission.
-    let capture_until = Instant::now() + Duration::from_secs(10);
+    let capture_until = until.min(Instant::now() + Duration::from_secs(10));
     let _capture_owner =
         capture_source_permit_until(&execution.source_capture_serial, capture_until).await?;
     let initial = private_ws.status().await;
@@ -302,7 +344,7 @@ pub(crate) async fn capture_account_sources_traced(
         async {
             execution
                 .store
-                .source_capture_state(deadline())
+                .source_capture_state(source_sql_deadline(capture_until))
                 .await
                 .map(|state| (state.initialized_at, state.cursors))
                 .map_err(AgentError::from)
@@ -351,8 +393,8 @@ pub(crate) async fn capture_account_sources_traced(
         usd_per_currency,
     };
     // A bounded read per stream per turn; an unfinished window resumes next
-    // turn. Venue fetches still run concurrently, and all five durable
-    // cursor writes retain their previous ordered AccountStore owner.
+    // turn. Concurrent venue reads feed one durable SQL commit for this
+    // account. Each original page and cursor still has its own savepoint.
     let history_started = Instant::now();
     if let Some((store, id)) = trace.as_ref() {
         store.phase_started(*id, "history_and_ingest");
@@ -366,65 +408,111 @@ pub(crate) async fn capture_account_sources_traced(
     // Each production stream runs on the same Tokio runtime, but its large
     // finance/SQL async frame lives on the heap. Six inlined frames previously
     // bloated the parent TradeService task and overflowed Rust's test stack.
-    let history_result = tokio::try_join!(
-        Box::pin(capture_fills(
-            execution,
-            private_ws,
-            FillHistorySource {
-                partition: "SPOT",
-                cursor: cursors.spot,
-            },
-            turn,
-            &fx,
-        )),
-        Box::pin(capture_fills(
-            execution,
-            private_ws,
-            FillHistorySource {
-                partition: "MARGIN",
-                cursor: cursors.margin,
-            },
-            turn,
-            &fx,
-        )),
-        Box::pin(capture_fills(
-            execution,
-            private_ws,
-            FillHistorySource {
-                partition: "SWAP",
-                cursor: cursors.swap,
-            },
-            turn,
-            &fx,
-        )),
-        Box::pin(capture_fills(
-            execution,
-            private_ws,
-            FillHistorySource {
-                partition: "FUTURES",
-                cursor: cursors.futures,
-            },
-            turn,
-            &fx,
-        )),
-        Box::pin(capture_fills(
-            execution,
-            private_ws,
-            FillHistorySource {
-                partition: "OPTION",
-                cursor: cursors.options,
-            },
-            turn,
-            &fx,
-        )),
-        Box::pin(capture_bills(
-            execution,
-            private_ws,
-            cursors.bills,
-            turn,
-            &fx,
-        ))
-    );
+    let history_result = Box::pin(async {
+        let (spot, margin, swap, futures, options, bills) = tokio::join!(
+            Box::pin(capture_fills(
+                execution,
+                private_ws,
+                FillHistorySource {
+                    partition: "SPOT",
+                    cursor: cursors.spot,
+                },
+                turn,
+                &fx,
+            )),
+            Box::pin(capture_fills(
+                execution,
+                private_ws,
+                FillHistorySource {
+                    partition: "MARGIN",
+                    cursor: cursors.margin,
+                },
+                turn,
+                &fx,
+            )),
+            Box::pin(capture_fills(
+                execution,
+                private_ws,
+                FillHistorySource {
+                    partition: "SWAP",
+                    cursor: cursors.swap,
+                },
+                turn,
+                &fx,
+            )),
+            Box::pin(capture_fills(
+                execution,
+                private_ws,
+                FillHistorySource {
+                    partition: "FUTURES",
+                    cursor: cursors.futures,
+                },
+                turn,
+                &fx,
+            )),
+            Box::pin(capture_fills(
+                execution,
+                private_ws,
+                FillHistorySource {
+                    partition: "OPTION",
+                    cursor: cursors.options,
+                },
+                turn,
+                &fx,
+            )),
+            Box::pin(capture_bills(
+                execution,
+                private_ws,
+                cursors.bills,
+                turn,
+                &fx,
+            ))
+        );
+        let mut first_failure = None;
+        let mut pages = Vec::with_capacity(5);
+        let mut complete = true;
+        for result in [spot, margin, swap, futures, options] {
+            match result {
+                Ok((page, conversion, finished)) => {
+                    complete &= finished;
+                    pages.push((page, conversion));
+                }
+                Err(error) => {
+                    if first_failure.is_none() {
+                        first_failure = Some(error);
+                    }
+                }
+            }
+        }
+        let bills = match bills {
+            Ok((page, conversion, finished)) => {
+                complete &= finished;
+                Some((page, conversion))
+            }
+            Err(error) => {
+                if first_failure.is_none() {
+                    first_failure = Some(error);
+                }
+                None
+            }
+        };
+        // A failed independent venue read cannot certify complete coverage.
+        // Persist other verified pages only within the original capture budget.
+        if private_ws.status().await.connection_generation != initial.connection_generation {
+            return Err(invalid("SOURCE_GENERATION_CHANGED"));
+        }
+        if !pages.is_empty() || bills.is_some() {
+            execution
+                .store
+                .ingest_captured_history(source_sql_deadline(capture_until), pages, bills)
+                .await?;
+        }
+        match first_failure {
+            Some(error) => Err(error),
+            None => Ok(complete),
+        }
+    })
+    .await;
     if let Some((store, id)) = trace.as_ref() {
         store.phase_finished(
             *id,
@@ -433,7 +521,7 @@ pub(crate) async fn capture_account_sources_traced(
             history_result.is_ok(),
         );
     }
-    let (spot, margin, swap, futures, options, bills) = history_result?;
+    let complete = history_result?;
     #[cfg(test)]
     if let Ok(ready) = TEST_AFTER_HISTORY.try_with(Arc::clone) {
         ready.notify_one();
@@ -443,7 +531,6 @@ pub(crate) async fn capture_account_sources_traced(
     if private_ws.status().await.connection_generation != initial.connection_generation {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
-    let complete = spot && margin && swap && futures && options && bills;
     let balances = snapshot.balance.details.clone();
     let usd_equity = d(&snapshot.balance.total_equity_usd)?;
     // Validate all supplied marks even though no unproven strategy capital
@@ -517,6 +604,9 @@ pub(crate) async fn capture_account_sources_traced(
     )
     .await?;
     let nav_reconciliation_ms = phase_elapsed_ms(nav_started);
+    if Instant::now() >= capture_until {
+        return Err(invalid("ACCOUNT_SOURCE_DEADLINE_EXCEEDED"));
+    }
     if !complete {
         return Err(invalid("FINANCIAL_BACKFILL_PENDING"));
     }
@@ -630,7 +720,11 @@ async fn capture_fills(
     source: FillHistorySource,
     turn: CaptureTurn,
     fx: &UsdConversionEvidence,
-) -> AgentResult<bool> {
+) -> AgentResult<(
+    okx_trade_execution::CapturedFillPage,
+    UsdConversionEvidence,
+    bool,
+)> {
     let CaptureTurn {
         t0,
         now,
@@ -736,19 +830,15 @@ async fn capture_fills(
     if ws.status().await.connection_generation != generation as u64 {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
-    execution
-        .store
-        .ingest_captured_fills(
-            deadline(),
-            okx_trade_execution::CapturedFillPage {
-                partition: partition.into(),
-                cursor: next,
-                rows: parsed,
-            },
-            fx,
-        )
-        .await?;
-    Ok(complete)
+    Ok((
+        okx_trade_execution::CapturedFillPage {
+            partition: partition.into(),
+            cursor: next,
+            rows: parsed,
+        },
+        fx,
+        complete,
+    ))
 }
 // The signed account history provides the product separately from bill
 // subtype. A daily settlement is a cross-margin FUTURES event; delivery is
@@ -772,7 +862,11 @@ async fn capture_bills(
     cursor: Option<SourceCursor>,
     turn: CaptureTurn,
     fx: &UsdConversionEvidence,
-) -> AgentResult<bool> {
+) -> AgentResult<(
+    okx_trade_execution::CapturedBillPage,
+    UsdConversionEvidence,
+    bool,
+)> {
     let CaptureTurn {
         t0,
         now,
@@ -856,18 +950,14 @@ async fn capture_bills(
     if ws.status().await.connection_generation != generation as u64 {
         return Err(invalid("SOURCE_GENERATION_CHANGED"));
     }
-    execution
-        .store
-        .ingest_captured_bills(
-            deadline(),
-            okx_trade_execution::CapturedBillPage {
-                cursor: next,
-                rows: parsed,
-            },
-            fx,
-        )
-        .await?;
-    Ok(complete)
+    Ok((
+        okx_trade_execution::CapturedBillPage {
+            cursor: next,
+            rows: parsed,
+        },
+        fx,
+        complete,
+    ))
 }
 
 #[cfg(test)]
@@ -1147,6 +1237,18 @@ mod tests {
 #[cfg(test)]
 mod bounded_source_owner_tests {
     use super::*;
+
+    #[test]
+    fn sql_admission_never_extends_original_capture_window() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        assert_eq!(source_sql_deadline(expired), expired);
+        let short = Instant::now() + Duration::from_secs(1);
+        assert_eq!(source_sql_deadline(short), short);
+        let long = Instant::now() + Duration::from_secs(30);
+        let capped = source_sql_deadline(long);
+        assert!(capped < long);
+        assert!(capped <= Instant::now() + Duration::from_secs(5));
+    }
 
     #[tokio::test]
     async fn occupied_a_expires_b_proceeds_and_a_recovers() {

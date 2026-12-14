@@ -9,6 +9,42 @@ use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 impl UnifiedFinanceHandle {
+    /// An unconsumed claim is the only authority for a known-unsent failure
+    /// after BEGIN_POST. A lost claim or a durable readback cannot call this.
+    /// Both local reductions and central entry reservations are released
+    /// by their original financial owners in this same transaction.
+    pub async fn abandon_preflight(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        plan: String,
+        claim: crate::CommittedVenueSend,
+    ) -> StoreResult<()> {
+        let installation = self.installation.clone();
+        if !claim.matches(&installation, &account, &intent, &plan) {
+            return Err(StoreError::Invalid("POST_CLAIM_IDENTITY_MISMATCH"));
+        }
+        drop(claim);
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            AccountStore::reject_claimed_unsent_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &plan,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            release_original_unsent_status_sql(&tx, &installation, &account, &intent, &plan)?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Resolve a failed pre-send attempt using the original durable state.
     /// Rejection, its no-send receipt, RiskBook release and acknowledgement
     /// commit together. A committed BeginPost is an unconditional refusal,

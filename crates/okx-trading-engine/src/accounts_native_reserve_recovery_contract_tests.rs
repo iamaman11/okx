@@ -177,15 +177,19 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     let authority = fixture.authority.clone();
     let catalog = account_catalog_store::load(&root).unwrap();
     assert_eq!(catalog.accounts, vec![fixture.config.clone()]);
-    let mut closed = fixture.owner.termination_signal();
+    let closed = fixture.owner.termination_signal();
+    let phase = fixture.owner.shutdown_phase();
     drop(source_timer);
     drop(account);
     fixture.registry.shutdown().await;
     drop(fixture);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
-        .unwrap();
+    super::fixture::await_owner_termination(
+        closed,
+        phase,
+        Duration::from_secs(3),
+        "reserve_recovery_first_close",
+    )
+    .await;
 
     // New process-local limiter/WS transport; existing canonical SQLite and
     // catalog. Reconnection uses the production opening identity checks.
@@ -348,14 +352,18 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     drop(source_timer);
     drop(reconnected);
     registry.shutdown().await;
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
-        .unwrap();
+    super::fixture::await_owner_termination(
+        closed,
+        phase,
+        Duration::from_secs(3),
+        "reserve_recovery_reopen",
+    )
+    .await;
     assert!(!root.join("accounts").exists());
     assert!(!root.join("risk").exists());
     assert_eq!(

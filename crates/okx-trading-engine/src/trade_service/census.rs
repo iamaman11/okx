@@ -1,11 +1,54 @@
 //! One owner for pre-reserve, post-HELD, protection and terminal-release
 //! cohort census. Source proof is not permission to send an exchange order.
-use super::execute::{
-    ManagedProtectionCensusError, PostHeldSelected, classify_managed_protection_census_error,
-    native_process_incarnation, position_mismatch_reason, verify_post_held_selected,
-};
+use super::admission_source::{PostHeldSelected, verify_post_held_selected};
+use super::execute::native_process_incarnation;
 use super::*;
 use std::str::FromStr;
+
+// A more recent SQL fill cannot be judged against an older signed
+// venue-position observation. This is only SOURCE PENDING, never proof of
+// attribution or permission to increase risk.
+pub(super) const POSITION_SOURCE_BEFORE_SQL_FILL: &str = "COHORT_POSITION_SOURCE_BEFORE_SQL_FILL";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ManagedProtectionCensusError {
+    SourceBeforeLedgerFill,
+    PendingPeerPost,
+    Denied(String),
+}
+
+// New risk must still fail the complete census. For an ALREADY owned
+// position with its own independently checked live stop, a different
+// SQL intent in POSTING/UNKNOWN is an unresolved outcome, not proof
+// that this owned stop failed. Never turn that uncertainty into an
+// unverified emergency reduction. The positive protection test and
+// all other denial reasons remain unchanged.
+pub(super) fn classify_managed_protection_census_error(
+    reason: String,
+) -> ManagedProtectionCensusError {
+    match reason.as_str() {
+        POSITION_SOURCE_BEFORE_SQL_FILL => ManagedProtectionCensusError::SourceBeforeLedgerFill,
+        "COHORT_UNRESOLVED_POST_OUTCOME" => ManagedProtectionCensusError::PendingPeerPost,
+        _ => ManagedProtectionCensusError::Denied(reason),
+    }
+}
+
+pub(super) fn position_mismatch_reason(
+    venue_update_ms: Option<&str>,
+    newest_sql_lot_opened_ms: Option<i64>,
+) -> &'static str {
+    let venue_time = venue_update_ms
+        .and_then(|timestamp| timestamp.parse::<i64>().ok())
+        .filter(|timestamp| *timestamp > 0);
+    if venue_time
+        .zip(newest_sql_lot_opened_ms)
+        .is_some_and(|(venue, sql)| sql > venue)
+    {
+        POSITION_SOURCE_BEFORE_SQL_FILL
+    } else {
+        "UNATTRIBUTED_EXCHANGE_POSITION"
+    }
+}
 
 /// Assemble only signed venue objects from this original account scope.
 fn census_request(
@@ -95,22 +138,20 @@ impl TradeService {
     pub(super) async fn census_for_terminal_release(
         &self,
         state: &CentralGovernanceSnapshot,
-        account_key: &str,
-        intent_id: &str,
-        reservation_key: &str,
-        plan_hash: &str,
-        cash_base: Option<&str>,
+        scope: TerminalReleaseCensusScope<'_>,
+        until: Instant,
     ) -> Result<NativeRiskCensus, String> {
-        let scope = TerminalReleaseCensusScope {
-            account_key,
-            intent_id,
-            reservation_key,
-            plan_hash,
-            cash_base,
-        };
-        Self::census_with_reads(&self.accounts, state, None, None, None, None, Some(scope))
-            .await
-            .map(|v| v.0)
+        Self::census_with_reads(
+            &self.accounts,
+            state,
+            None,
+            None,
+            Some(until),
+            None,
+            Some(scope),
+        )
+        .await
+        .map(|v| v.0)
     }
 
     pub(super) async fn census_after_held(
@@ -188,7 +229,20 @@ impl TradeService {
                     return Err("COHORT_SOURCE_GENERATION_UNVERIFIED".into());
                 }
                 let generation = r.private_ws.status().await.connection_generation;
-                let report = |_phase: &str, reason: String| reason;
+                let page_start = Instant::now();
+                // Keep raw exchange errors, UIDs and order payloads out of traces.
+                // The caller still receives the original typed refusal string.
+                let report = |stage: &'static str, reason: String| {
+                    tracing::warn!(
+                        owner = "execution.census",
+                        stage,
+                        generation,
+                        elapsed_us = page_start.elapsed().as_micros() as u64,
+                        remaining_us = ?until.map(|end| end.saturating_duration_since(Instant::now()).as_micros() as u64),
+                        "census evidence refused"
+                    );
+                    reason
+                };
                 // Inventory can span several bounded REST scopes. Read the
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
@@ -208,7 +262,7 @@ impl TradeService {
                         .observer
                         .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
                         .await
-                        .map_err(err)?;
+                        .map_err(|e| report("ALGO_INVENTORY_CASH", err(e)))?;
                     if terminal_cash
                         && (!inventory.complete_within_bound
                             || inventory.rows != 0
@@ -250,6 +304,7 @@ impl TradeService {
                     (None, Some(a)) => (a.complete_within_bound, a.received_at_ms, &a.samples),
                     _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
+                let snapshot_start = Instant::now();
                 let snapshot = if let Some(witness) = selected {
                     verify_post_held_selected(
                         witness,
@@ -274,7 +329,7 @@ impl TradeService {
                     // settlement even when its balances were fetched later.
                     // Reuse the existing actual fresh-config snapshot ingress.
                     r.observer
-                        .snapshot_after_held_until(deadline())
+                        .snapshot_after_held_until(until.unwrap_or_else(deadline))
                         .await
                         .map_err(|e| report("ACCOUNT_SNAPSHOT_TERMINAL", err(e)))?
                 } else if let Some(until) = until {
@@ -291,6 +346,17 @@ impl TradeService {
                         .await
                         .map_err(|e| report("ACCOUNT_SNAPSHOT_NORMAL", err(e)))?
                 };
+                let snapshot_end = Instant::now();
+                tracing::debug!(
+                    owner = "execution.census",
+                    generation,
+                    inventory_us = snapshot_start.duration_since(page_start).as_micros() as u64,
+                    snapshot_us = snapshot_end.duration_since(snapshot_start).as_micros() as u64,
+                    selected_witness = selected.is_some(),
+                    post_held = held_received.is_some(),
+                    terminal = terminal_release.is_some(),
+                    "census sources acquired"
+                );
                 // The selected account's fresh USD/USDT conversion must
                 // still cover the identical reserved USD exposure. A rate
                 // change cannot silently reuse a smaller prior risk grant.
@@ -322,7 +388,7 @@ impl TradeService {
                             until.unwrap_or_else(deadline),
                         )
                         .await
-                        .map_err(err)?
+                        .map_err(|e| report("CENSUS_SQL_SNAPSHOT", err(e)))?
                 };
                 // Cash assets are balances rather than derivative positions.
                 // A local receipt alone is not evidence that its stop is live.
@@ -902,62 +968,6 @@ pub(super) fn certified_managed_external_exposure<'a>(
         return Err("COHORT_UNMANAGED_EXTERNAL_EXPOSURE".into());
     }
     Ok("0")
-}
-
-/// The reserved known quote is source-bound but NOT an all-in debit proof.
-/// If any source changes after HELD, do not reuse the prior risk grant. Fail
-/// rather than silently refresh the amount/cost or issue a second venue POST.
-pub(super) fn verify_post_held_entry_sources(
-    quote: &okx_trade_execution::EntryQuoteEvidence,
-    fee: &okx_observation::FeeScheduleSnapshot,
-    reference_generation: &str,
-    contract_value: Decimal,
-    fx: &UsdConversion,
-    observed_at_ms: i64,
-) -> Result<(), String> {
-    let current_fee = order_terms::verified_entry_fee_rate(
-        fee,
-        &quote.instrument_id,
-        reference_generation,
-        observed_at_ms,
-    )?;
-    if quote.contract_value != contract_value
-        || quote.reference_generation != reference_generation
-        || quote.fee_generation != fee.fee_generation
-        || quote.maker_rate != fee.maker_rate
-        || quote.taker_rate != fee.taker_rate
-        || quote.fee_level != fee.level
-        || quote.fee_rate != current_fee
-    {
-        return Err("POST_ENTRY_FEE_OR_SPEC_CHANGED".into());
-    }
-    if !crate::config::evidence_fresh(
-        quote.observed_at,
-        observed_at_ms,
-        crate::config::ACCOUNT_MAX_AGE_MS,
-    ) {
-        return Err("POST_ENTRY_QUOTE_EXPIRED".into());
-    }
-    if !fx.valid() {
-        return Err("POST_ENTRY_FX_SOURCE_INVALID".into());
-    }
-    let fx_timestamp =
-        i64::try_from(fx.observed_at_ms).map_err(|_| "POST_ENTRY_FX_TIMESTAMP_INVALID")?;
-    if !crate::config::evidence_fresh(
-        fx_timestamp,
-        observed_at_ms,
-        crate::config::ACCOUNT_MAX_AGE_MS,
-    ) {
-        return Err("POST_ENTRY_FX_STALE".into());
-    }
-    if quote.usd_per_usdt != dec(&fx.usd_per_usdt)? {
-        return Err("POST_ENTRY_FX_CHANGED".into());
-    }
-    // The historical quote keeps its original source digest in SQL.
-    // The authenticated post-HELD read can legitimately have a new account
-    // generation: its FX source must be valid/fresh and its exact observed
-    // conversion must still match the originally reserved rate.
-    Ok(())
 }
 
 /// A terminal release may gather a cohort census while precisely ONE

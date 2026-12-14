@@ -9,7 +9,7 @@ use crate::{
 };
 use okx_api::{AccountApi, Credentials, OkxEnvironment, OkxRestClient, RateBudget};
 use okx_ipc_contracts::accounts::{
-    AccountKey, Environment, VerifiedAccountConfig, valid_reference,
+    AccountCatalog, AccountKey, Environment, VerifiedAccountConfig, valid_reference,
 };
 use okx_market_runtime::{LiveWsConnector, PrivateWsCoordinator, PrivateWsHandle, WsConnector};
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
@@ -64,32 +64,6 @@ fn snapshot_age_at_publish_ms(source_received_at: &str, published_at_ms: i64) ->
         .ok()?
         .as_millisecond();
     published_at_ms.checked_sub(observed_ms)
-}
-
-fn source_capture_reason(error: &AgentError) -> String {
-    match error {
-        AgentError::FinancialCaptureTask(code)
-            if !code.is_empty()
-                && code.len() <= 96
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
-        {
-            code.clone()
-        }
-        AgentError::Store(okx_trade_execution::StoreError::Invalid(code))
-            if !code.is_empty()
-                && code.len() <= 96
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
-        {
-            (*code).into()
-        }
-        AgentError::Okx(_) => "EXCHANGE_SOURCE_UNAVAILABLE".into(),
-        AgentError::Store(_) => "ACCOUNT_SOURCE_SQL_FAILURE".into(),
-        _ => "SOURCE_CAPTURE_FAILED".into(),
-    }
 }
 
 pub struct AccountResources {
@@ -297,6 +271,23 @@ impl AccountRuntimeRegistry {
             catalog.installation_id.clone(),
         )
         .await?;
+        Self::compose_native_catalog(root, rate_budget, campaign, catalog, owner).await
+    }
+
+    // Compose only an already initialized or reopened original SQL owner.
+    // Both paths retain the same catalog, campaign and later policy gates.
+    async fn compose_native_catalog(
+        root: &Path,
+        rate_budget: RateBudget,
+        campaign: &str,
+        catalog: AccountCatalog,
+        owner: UnifiedFinanceHandle,
+    ) -> AgentResult<(Self, UnifiedFinanceHandle)> {
+        if owner.installation_id() != catalog.installation_id {
+            return Err(AgentError::FinancialCaptureTask(
+                "FINANCE_CATALOG_INSTALLATION_MISMATCH".into(),
+            ));
+        }
         if !campaign.is_empty()
             && let Some(configured) = owner
                 .configured_campaign(Instant::now() + std::time::Duration::from_secs(2))
@@ -887,7 +878,7 @@ fn start_sources(
                     ).await;
                 }
                 Err(error)=>{
-                    account.record_source_failure(&source_capture_reason(&error), capture_started, generation, cycle_id).await;
+                    account.record_source_failure(crate::source_capture::failure_code(&error), capture_started, generation, cycle_id).await;
                     eprintln!("account financial source awaiting coherent readback");
                 }
              }
@@ -1821,11 +1812,21 @@ pub(crate) mod tests {
             let scope = account.configuration.account_key.wire();
             let recorded = (
                 owner
-                    .source_cursor(scope.clone(), "fills".into(), "SWAP".into())
+                    .source_cursor(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                        scope.clone(),
+                        "fills".into(),
+                        "SWAP".into(),
+                    )
                     .await
                     .unwrap(),
                 owner
-                    .source_cursor(scope, "bills".into(), "account".into())
+                    .source_cursor(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                        scope,
+                        "bills".into(),
+                        "account".into(),
+                    )
                     .await
                     .unwrap(),
             );
@@ -1916,19 +1917,19 @@ pub(crate) mod tests {
     #[test]
     fn source_failure_codes_are_bounded_and_do_not_expose_raw_errors() {
         assert_eq!(
-            source_capture_reason(&AgentError::FinancialCaptureTask(
+            crate::source_capture::failure_code(&AgentError::FinancialCaptureTask(
                 "PRIVATE_SOURCE_NOT_READY".into()
             )),
             "PRIVATE_SOURCE_NOT_READY"
         );
         assert_eq!(
-            source_capture_reason(&AgentError::FinancialCaptureTask(
+            crate::source_capture::failure_code(&AgentError::FinancialCaptureTask(
                 "API secret leaked: credential".into()
             )),
             "SOURCE_CAPTURE_FAILED"
         );
         assert_eq!(
-            source_capture_reason(&AgentError::Store(
+            crate::source_capture::failure_code(&AgentError::Store(
                 okx_trade_execution::StoreError::Invalid("SOURCE_CURSOR_REGRESSION")
             )),
             "SOURCE_CURSOR_REGRESSION"

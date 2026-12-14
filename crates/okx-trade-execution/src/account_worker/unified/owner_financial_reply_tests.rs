@@ -482,3 +482,88 @@ async fn risk_book_contract_fresh_owner_financial_cancel_after_enqueue_still_com
     let committed = assert_once(&owner).await;
     replay_and_reopen(root, owner, committed).await;
 }
+
+#[tokio::test]
+async fn planning_reads_one_scoped_strategy_without_writing() {
+    let (_, owner) = fresh().await;
+    let changes = owner.submit(|db| Ok(db.total_changes())).await.unwrap();
+    let before = owner.sql_timing().observed_jobs;
+    let (definition, budget) = owner
+        .planning_strategy(deadline(), account(), "alpha".into(), true)
+        .await
+        .unwrap();
+    assert_eq!(definition.definition_id, "alpha");
+    assert_eq!(budget, Some(Decimal::ZERO));
+    let (manual, budget) = owner
+        .planning_strategy(deadline(), account(), "manual".into(), true)
+        .await
+        .unwrap();
+    assert!(budget.is_none());
+    assert_eq!(owner.sql_timing().observed_jobs, before + 2);
+    let instances = owner
+        .strategy_instances(deadline(), account())
+        .await
+        .unwrap();
+    assert_eq!(instances.len(), 2);
+    assert_eq!(instances[0].instance_id, "alpha");
+    assert_eq!(instances[1].instance_id, "manual");
+    assert_eq!(
+        owner.submit(|db| Ok(db.total_changes())).await.unwrap(),
+        changes
+    );
+    let created = owner
+        .ensure_manual_instance(deadline(), account())
+        .await
+        .unwrap();
+    assert_eq!(manual.version, created.version);
+    assert_eq!(manual.parameters_digest, created.parameters_digest);
+    assert_eq!(
+        owner
+            .planning_strategy(deadline(), account(), "unknown".into(), true)
+            .await
+            .unwrap_err()
+            .invalid_reason(),
+        Some("STRATEGY_INSTANCE_NOT_FOUND")
+    );
+    assert!(
+        owner
+            .planning_strategy(deadline(), "foreign".into(), "alpha".into(), true)
+            .await
+            .is_err()
+    );
+    close(owner).await;
+}
+
+#[tokio::test]
+async fn expired_assignment_and_generation_do_not_enter_the_owner() {
+    let (_, owner) = fresh().await;
+    let before = owner.sql_timing();
+    let end = Instant::now();
+    let result = owner.assign_capital_before(end, account(), command()).await;
+    assert_eq!(
+        result.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    assert_eq!(
+        owner
+            .source_generation_base_until(end, account())
+            .await
+            .unwrap_err()
+            .invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let after = owner.sql_timing();
+    assert_eq!(after.observed_jobs, before.observed_jobs);
+    assert_eq!(
+        after.expired_before_enqueue,
+        before.expired_before_enqueue + 2
+    );
+    assert!(
+        owner
+            .operation(deadline(), account(), command().operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    close(owner).await;
+}

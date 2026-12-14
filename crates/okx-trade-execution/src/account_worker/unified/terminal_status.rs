@@ -49,9 +49,9 @@ impl UnifiedFinanceHandle {
         reported: ReportedRiskCensus,
     ) -> StoreResult<u64> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.ResolveTerminal", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
             let campaign =
                 AccountStore::account_policy_sql(&tx, Some((&installation, &account)))?.campaign_id;
             let now = super::opening_ingress::owner_now_ms()?;
@@ -85,9 +85,7 @@ impl UnifiedFinanceHandle {
                     "NATIVE_TERMINAL_RELEASE_RECEIPT_UNEXPECTED",
                 ));
             };
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(book_sequence)
         })
         .await

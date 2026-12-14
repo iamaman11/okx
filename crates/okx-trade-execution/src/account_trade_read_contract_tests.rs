@@ -28,6 +28,73 @@ fn seed(source: &mut AccountStore, plan_hash: &str, qty: i64, price: i64) {
 }
 
 #[test]
+fn contract_order_readback_cannot_erase_captured_fill_or_advance_revision() {
+    let mut s = store();
+    intent(&mut s);
+    acknowledged_entry_intent(&mut s);
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::PartiallyFilled,
+        Decimal::new(4, 1),
+        5,
+    )
+    .unwrap();
+    s.ingest_attributed_fill(
+        Fill {
+            fill_id: "captured".into(),
+            instrument_id: "BTC-USDT-SWAP".into(),
+            trade_id: "captured-trade".into(),
+            exchange_order_id: "venue-order".into(),
+            intent_id: Some("intent".into()),
+            time: 6,
+            qty: Decimal::new(6, 1),
+            price: Decimal::from(100),
+            fee: Decimal::ZERO,
+            currency: "USDT".into(),
+            side: "buy".into(),
+        },
+        FillEffect::Open {
+            side: "long".into(),
+        },
+        None,
+    )
+    .unwrap();
+    let before = s.intent("intent").unwrap().unwrap();
+    assert!(matches!(
+        s.record_order_readback(
+            "intent",
+            "venue-order",
+            IntentState::PartiallyFilled,
+            Decimal::new(5, 1),
+            7,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_FILL_REGRESSION"))
+    ));
+    assert_eq!(
+        s.intent("intent").unwrap().unwrap().revision,
+        before.revision
+    );
+    let saved: String = s
+        .connection
+        .query_row(
+            "SELECT filled_qty FROM orders WHERE order_id='venue-order'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "0.4");
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::PartiallyFilled,
+        Decimal::new(6, 1),
+        8,
+    )
+    .unwrap();
+}
+
+#[test]
 fn risk_book_contract_trade_identity_lookup_and_lots_are_scoped_read_only() {
     let mut a = store_with_account("trade-read-A");
     let mut b = store_with_account("trade-read-B");

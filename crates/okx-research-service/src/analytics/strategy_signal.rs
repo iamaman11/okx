@@ -61,7 +61,10 @@ impl AnalyticsService {
         // Keep admission and scheduling in the same owned task even if the
         // IPC request is cancelled while SQLite is committing.
         tokio::spawn(async move {
-            let jobs = service.jobs.clone();
+            let guard = runner;
+            let slot = permit;
+            let owner = service;
+            let jobs = owner.jobs.clone();
             let slot_key = key.clone();
             let state = tokio::task::spawn_blocking(move || {
                 jobs.stage_strategy_signal(&slot_key, admitted, expires)
@@ -73,8 +76,9 @@ impl AnalyticsService {
                 SignalOutboxState::Ready(value) => Ok(value.filter(|v| v.valid_at(now_ms()))),
                 SignalOutboxState::Start => {
                     tokio::spawn(async move {
-                        let _permit = permit;
-                        let _runner = runner;
+                        let _runner = guard;
+                        let _permit = slot;
+                        let service = owner;
                         let proposal = match service.evaluate_signal(input.prices).await {
                             Ok(decision) if decision.position != SignalPosition::Warmup => {
                                 let produced = now_ms();

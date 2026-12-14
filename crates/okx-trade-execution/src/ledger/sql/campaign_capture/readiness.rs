@@ -118,13 +118,46 @@ impl CampaignCapture<'_> {
         // A changed economic epoch or capture generation is still an
         // unconditional refusal even within this freshness allowance.
         let frontiers = self.captured_complete_frontiers(from_ms, covered)?;
-        if origin != from_ms
-            || covered > through_ms
-            || through_ms.saturating_sub(covered) > 3_000
-            || revision != self.campaign_source_epoch()?
-            || generations != Self::campaign_source_generations(&frontiers)
-        {
-            return Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"));
+        use crate::CampaignReadinessEvidence as Refusal;
+        let failure = if origin != from_ms {
+            Some(Refusal::Origin {
+                recorded_ms: origin,
+                required_ms: from_ms,
+            })
+        } else if covered > through_ms {
+            Some(Refusal::CoverageAhead {
+                covered_ms: covered,
+                target_ms: through_ms,
+            })
+        } else if through_ms.saturating_sub(covered) > 3_000 {
+            Some(Refusal::CoverageAge {
+                covered_ms: covered,
+                target_ms: through_ms,
+            })
+        } else {
+            let current = self.campaign_source_epoch()?;
+            if revision != current {
+                Some(Refusal::EconomicRevision {
+                    recorded: revision,
+                    current,
+                })
+            } else if generations != Self::campaign_source_generations(&frontiers) {
+                // Preserve the actual numeric operands, never the raw SQL string.
+                let mut parts = generations.split('|');
+                Some(Refusal::SourceGenerations {
+                    recorded: std::array::from_fn(|i| {
+                        let (source, partition, _, _) = frontiers[i];
+                        let prefix = format!("{source}/{partition}:");
+                        parts.next()?.strip_prefix(prefix.as_str())?.parse().ok()
+                    }),
+                    current: std::array::from_fn(|i| frontiers[i].2),
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(failure) = failure {
+            return Err(StoreError::CampaignReadiness(Box::new(failure)));
         }
         // An attested capture with no durable economic total cannot
         // mint a fresh RiskBook opening or authorize another admission.
@@ -222,6 +255,12 @@ impl CampaignCapture<'_> {
             && prior_generations == generations
         {
             if revision == epoch {
+                // All source frontiers, provenance, origin and economic epoch
+                // have already been checked on this transaction. Identical
+                // coverage needs no write; only actual progress is persisted.
+                if covered == through_ms {
+                    return Ok(());
+                }
                 // Cursor-only advance: the immutable economic input is unchanged.
                 self.connection.execute(
                     self.sql("UPDATE campaign_entry_readiness SET covered_through_ms=?2

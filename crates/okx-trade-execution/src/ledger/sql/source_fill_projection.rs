@@ -50,7 +50,7 @@ impl AccountStore {
         fill: Fill,
         effect: FillEffect,
         cursor: Option<SourceCursor>,
-    ) -> StoreResult<IngestPage> {
+    ) -> StoreResult<(IngestPage, Vec<crate::finance::LotReduction>)> {
         use rusqlite::{params_from_iter, types::Value};
         if let Some((installation, account)) = scope {
             Self::verify_source_account_sql(db, installation, account)?;
@@ -92,11 +92,14 @@ impl AccountStore {
             |r| r.get(0),
         )?;
         if existing && !pending {
-            return Ok(IngestPage {
-                fills: vec![fill],
-                cursor,
-                ..Default::default()
-            });
+            return Ok((
+                IngestPage {
+                    fills: vec![fill],
+                    cursor,
+                    ..Default::default()
+                },
+                Vec::new(),
+            ));
         }
         // A managed cash buy owns only the acquired net base quantity.
         // The signed fee is already in the original source page. External
@@ -153,13 +156,16 @@ impl AccountStore {
                             &fill,
                             &active,
                         )?;
-                        return Ok(IngestPage {
-                            projected_fill_ids: vec![fill.fill_id.clone()],
-                            fills: vec![fill],
-                            lots: updates,
-                            cursor,
-                            ..Default::default()
-                        });
+                        return Ok((
+                            IngestPage {
+                                projected_fill_ids: vec![fill.fill_id.clone()],
+                                fills: vec![fill],
+                                lots: updates,
+                                cursor,
+                                ..Default::default()
+                            },
+                            Vec::new(),
+                        ));
                     }
                     _ => return Err(StoreError::Invalid("SPOT_MANAGED_FILL_PLAN_MISMATCH")),
                 };
@@ -185,13 +191,16 @@ impl AccountStore {
                     opened_at: fill.time,
                 });
             }
-            return Ok(IngestPage {
-                projected_fill_ids: vec![fill.fill_id.clone()],
-                fills: vec![fill],
-                lots,
-                cursor,
-                ..Default::default()
-            });
+            return Ok((
+                IngestPage {
+                    projected_fill_ids: vec![fill.fill_id.clone()],
+                    fills: vec![fill],
+                    lots,
+                    cursor,
+                    ..Default::default()
+                },
+                Vec::new(),
+            ));
         }
         // A two-asset address may be SPOT or MARGIN. Without an original
         // native product receipt neither can be projected as a derivative.
@@ -247,6 +256,7 @@ impl AccountStore {
                 reverses_entry_id: None,
             });
         }
+        let mut lot_reductions = Vec::new();
         match effect {
             FillEffect::Open { side } => {
                 if !matches!(side.as_str(), "long" | "short") {
@@ -308,14 +318,14 @@ impl AccountStore {
                         })
                     })
                     .collect::<StoreResult<Vec<_>>>()?;
-                let reductions = crate::finance::reduce_fifo(
+                lot_reductions = crate::finance::reduce_fifo(
                     &mut lots,
                     owner,
                     &fill.instrument_id,
                     fill.qty,
                     fill.price,
                 )?;
-                let pnl = reductions.iter().try_fold(Decimal::ZERO, |a, r| {
+                let pnl = lot_reductions.iter().try_fold(Decimal::ZERO, |a, r| {
                     a.checked_add(r.realized_pnl)
                         .ok_or(StoreError::Invalid("MONEY_OVERFLOW"))
                 })?;
@@ -351,7 +361,7 @@ impl AccountStore {
         }
         page.projected_fill_ids.push(fill.fill_id.clone());
         page.fills.push(fill);
-        Ok(page)
+        Ok((page, lot_reductions))
     }
     pub(crate) fn active_lots_sql(
         db: &Connection,

@@ -16,6 +16,7 @@ pub(super) enum PlanningSourceFailure {
     AccountGenerationUnverified,
     AccountEvidenceExpired,
     FinancialIncompleteOrStale,
+    InstanceNavIncomplete,
     PrivateGenerationChanged,
     PublicGenerationChanged,
 }
@@ -38,6 +39,7 @@ impl PlanningError {
                 PlanningSourceFailure::FinancialIncompleteOrStale => {
                     "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE"
                 }
+                PlanningSourceFailure::InstanceNavIncomplete => "INSTANCE_NAV_INCOMPLETE",
                 PlanningSourceFailure::PrivateGenerationChanged => {
                     "PRIVATE_SOURCE_GENERATION_CHANGED"
                 }
@@ -67,6 +69,9 @@ fn financial_admission_error(error: okx_trade_execution::StoreError) -> Planning
     match error {
         okx_trade_execution::StoreError::Invalid("FINANCIAL_SOURCE_INCOMPLETE_OR_STALE") => {
             PlanningError::Source(PlanningSourceFailure::FinancialIncompleteOrStale)
+        }
+        okx_trade_execution::StoreError::Invalid("INSTANCE_NAV_INCOMPLETE") => {
+            PlanningError::Source(PlanningSourceFailure::InstanceNavIncomplete)
         }
         other => PlanningError::Other(err(other)),
     }
@@ -202,6 +207,109 @@ pub(super) fn visible_nonzero_position_count<'a>(
 }
 
 impl TradeService {
+    // A transient source capture may be retried only inside the original
+    // admission deadline. This phase cannot prepare SQL, reserve risk or POST.
+    #[allow(clippy::too_many_arguments)] // The typed Execute fields are one admission command.
+    pub(super) async fn plan_execute_until(
+        &self,
+        r: &AccountResources,
+        control: &AccountControl,
+        operation: TradeOperation,
+        strategy_instance: &str,
+        instrument: &str,
+        side: PositionSide,
+        sizing: &Sizing,
+        order: &OrderConstraints,
+        protection: Option<&Protection>,
+        until: Instant,
+    ) -> Result<IntentPlan, String> {
+        let mut last_capture_failure: Option<String> = None;
+        let mut last_capture_succeeded = false;
+        let mut capture_attempts = 0_u32;
+        loop {
+            match self
+                .plan(
+                    r,
+                    control,
+                    operation,
+                    strategy_instance,
+                    instrument,
+                    side,
+                    sizing,
+                    order,
+                    protection,
+                    until,
+                    true,
+                )
+                .await
+            {
+                Ok(plan) => {
+                    if capture_attempts > 0 {
+                        tracing::debug!(
+                            owner = "engine.planning",
+                            capture_attempts,
+                            last_capture_succeeded,
+                            last_capture_failure =
+                                last_capture_failure.as_deref().unwrap_or("NONE"),
+                            "plan verified after source refresh"
+                        );
+                    }
+                    return Ok(plan);
+                }
+                Err(reason)
+                    if Instant::now() + Duration::from_millis(100) < until
+                        && reason.retryable_source() =>
+                {
+                    capture_attempts = capture_attempts.saturating_add(1);
+                    match tokio::time::timeout_at(
+                        until.into(),
+                        crate::source_capture::capture_account_sources_until(
+                            &r.observer,
+                            &r.private_ws,
+                            &r.execution,
+                            None,
+                            until,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => last_capture_succeeded = true,
+                        Ok(Err(error)) => {
+                            last_capture_succeeded = false;
+                            last_capture_failure =
+                                Some(crate::source_capture::failure_code(&error).to_owned());
+                        }
+                        Err(_) => {
+                            last_capture_succeeded = false;
+                            last_capture_failure = Some("PLAN_SOURCE_CAPTURE_DEADLINE".to_owned());
+                        }
+                    }
+                }
+                Err(reason) => {
+                    let source_refusal = reason.retryable_source();
+                    let reason = reason.into_reason();
+                    if capture_attempts > 0 {
+                        tracing::warn!(
+                            owner = "engine.planning",
+                            stage = "source_refresh",
+                            capture_attempts,
+                            last_capture_succeeded,
+                            planning_reason = if source_refusal {
+                                reason.as_str()
+                            } else {
+                                "PLAN_OTHER_REFUSAL"
+                            },
+                            last_capture_failure =
+                                last_capture_failure.as_deref().unwrap_or("NONE"),
+                            "plan refused after source refresh"
+                        );
+                    }
+                    return Err(reason);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)] // Explicit typed command fields share one admission path.
     pub(super) async fn plan(
         &self,
@@ -496,7 +604,7 @@ impl TradeService {
             let owned = r
                 .execution
                 .store
-                .active_lots(deadline(), inst)
+                .active_lots(until, inst)
                 .await
                 .map_err(err)?
                 .into_iter()
@@ -515,27 +623,26 @@ impl TradeService {
             Decimal::ZERO
         };
         if increase {
-            self.financial_admission(r, c, instance, &snap, loss, record_risk_state)
-                .await?;
+            let request =
+                Self::financial_admission_request(c, instance, &snap, loss, record_risk_state)?;
+            Self::financial_admission(r, request, until).await?;
         }
         if increase && qty * per_contract > dec(&c.limits.max_order_loss_usdt)? {
             return Err("MAX_ORDER_LOSS_EXCEEDED".into());
         }
         let instance_id = instance.to_owned();
-        let instances = r
-            .execution
-            .store
-            .strategy_instances(deadline())
+        let (owner, account) = r.execution.store.scope();
+        let (definition, budget) = owner
+            .planning_strategy(
+                until,
+                account.to_owned(),
+                instance_id.clone(),
+                record_risk_state,
+            )
             .await
             .map_err(err)?;
-        if instance != "manual" {
-            let i = instances
-                .iter()
-                .find(|i| i.instance_id == instance)
-                .ok_or("STRATEGY_INSTANCE_NOT_FOUND")?;
-            if increase && loss > i.budget {
-                return Err("STRATEGY_BUDGET_EXCEEDED".into());
-            }
+        if increase && budget.is_some_and(|budget| loss > budget) {
+            return Err("STRATEGY_BUDGET_EXCEEDED".into());
         }
         if increase && r.private_ws.status().await.connection_generation != private_generation {
             return Err(PlanningError::Source(
@@ -560,15 +667,6 @@ impl TradeService {
         if Instant::now() >= until {
             return Err("COMMAND_EXPIRED".into());
         }
-        let binding_id = instance_id.clone();
-        let definition = {
-            let (owner, account) = r.execution.store.scope();
-
-            owner
-                .plan_definition(until, account.to_owned(), binding_id, record_risk_state)
-                .await
-                .map_err(err)?
-        };
         Ok(IntentPlan {
             strategy_definition_id: definition.definition_id,
             strategy_definition_version: definition.version,
@@ -589,26 +687,32 @@ impl TradeService {
         })
     }
     async fn financial_admission(
-        &self,
         r: &AccountResources,
-        control: &AccountControl,
-        instance: &str,
-        snapshot: &okx_observation::AccountSnapshot,
-        candidate: Decimal,
-        record_risk_state: bool,
+        request: okx_trade_execution::FinancialAdmissionRequest,
+        until: Instant,
     ) -> Result<(), PlanningError> {
-        let request = Self::financial_admission_request(
-            control,
-            instance,
-            snapshot,
-            candidate,
-            record_risk_state,
-        )?;
+        let until = until.min(deadline());
+        // A named strategy needs both the account NAV and its matching
+        // strategy projection. Do not inspect a source turn halfway through
+        // those original SQL commits. Release the existing capture permit
+        // before any outer planning retry or exchange operation.
+        let _capture = if request.record_risk_state && request.strategy_instance != "manual" {
+            Some(
+                crate::source_capture::capture_source_permit_until(
+                    &r.execution.source_capture_serial,
+                    until,
+                )
+                .await
+                .map_err(err)?,
+            )
+        } else {
+            None
+        };
         let decision = {
             let (owner, account) = r.execution.store.scope();
 
             owner
-                .check_financial_admission(deadline(), account.to_owned(), request)
+                .check_financial_admission(until, account.to_owned(), request)
                 .await
                 .map_err(financial_admission_error)?
         };
@@ -729,6 +833,7 @@ mod tests {
                 Source::FinancialIncompleteOrStale,
                 "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
             ),
+            (Source::InstanceNavIncomplete, "INSTANCE_NAV_INCOMPLETE"),
             (
                 Source::PrivateGenerationChanged,
                 "PRIVATE_SOURCE_GENERATION_CHANGED",
@@ -753,10 +858,21 @@ mod tests {
         ));
         assert!(error.retryable_source());
         assert_eq!(error.into_reason(), "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE");
-        let reason = "unrelated: FINANCIAL_SOURCE_INCOMPLETE_OR_STALE";
-        let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(reason));
-        assert!(!error.retryable_source());
-        assert_eq!(error.into_reason(), reason);
+        let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(
+            "INSTANCE_NAV_INCOMPLETE",
+        ));
+        assert!(error.retryable_source());
+        assert_eq!(error.into_reason(), "INSTANCE_NAV_INCOMPLETE");
+        for reason in [
+            "unrelated: FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
+            "unrelated: INSTANCE_NAV_INCOMPLETE",
+            "STRATEGY_RISK_NAV_PROJECTION_CONFLICT",
+            "STRATEGY_RISK_LIMITS_UNCONFIGURED",
+        ] {
+            let error = financial_admission_error(okx_trade_execution::StoreError::Invalid(reason));
+            assert!(!error.retryable_source());
+            assert_eq!(error.into_reason(), reason);
+        }
     }
 
     #[test]

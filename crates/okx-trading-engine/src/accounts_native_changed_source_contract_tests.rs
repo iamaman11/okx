@@ -31,16 +31,34 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
     let trade = fixture.trade.clone();
     let alias = fixture.config.alias.clone();
     let authority = fixture.authority.clone();
-    let pending = tokio::spawn(async move {
+    let mut pending = tokio::spawn(async move {
         let mut request = execute();
         if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
             *expires_in_ms = 10_000;
         }
         trade.trade(&alias, &request, Some(&authority)).await
     });
-    tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
-        .await
-        .expect("the third actual fee GET must occur after original HELD");
+    // A real early refusal must not be reported as a gate timeout.
+    tokio::select! {
+        biased;
+        reached = tokio::time::timeout(Duration::from_secs(8), gate.entered.notified()) => {
+            reached.expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
+        }
+        result = &mut pending => {
+            match result {
+                Ok(Err(reason)) => panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}"),
+                Ok(Ok(response)) => {
+                    let reason = response
+                        .pointer("/data/primary_reason")
+                        .or_else(|| response.get("reason_code"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("UNCLASSIFIED");
+                    panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
+                }
+                Err(error) => panic!("Execute task ended before post-HELD gate: {error}"),
+            }
+        }
+    }
     let deadline = || Instant::now() + Duration::from_secs(3);
     let account = fixture.config.account_key.wire();
     let held = original_intent(&fixture).await;
@@ -129,7 +147,7 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
     gate.release.notify_one();
     let denied = tokio::time::timeout(Duration::from_secs(8), pending)
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .expect("a changed authenticated tariff returns the original no-POST result");
     assert_eq!(denied["data"]["risk_release_state"], "RELEASED", "{denied}");
@@ -271,7 +289,12 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
     super::filled_fixture::capture(&fixture).await;
     let source = fixture
         .owner
-        .source_cursor(account.clone(), "bills".into(), "account".into())
+        .source_cursor(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account.clone(),
+            "bills".into(),
+            "account".into(),
+        )
         .await
         .unwrap()
         .unwrap();

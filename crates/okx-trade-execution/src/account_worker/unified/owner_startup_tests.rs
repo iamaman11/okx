@@ -27,12 +27,11 @@ fn request() -> NewFinanceInstallation {
 async fn close(owner: UnifiedFinanceHandle) {
     let mut signal = owner.termination_signal();
     drop(owner);
-    if !*signal.borrow() {
-        tokio::time::timeout(Duration::from_secs(2), signal.changed())
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(2), signal.wait_for(|done| *done))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(*signal.borrow());
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(2)
@@ -45,6 +44,13 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
     let owner = UnifiedFinanceHandle::initialize_new(root.clone(), r.clone())
         .await
         .unwrap();
+    let active_limit = owner
+        .submit(|db| {
+            Ok(db.pragma_query_value(None, "journal_size_limit", |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active_limit, -1, "active commits must reuse WAL allocation");
     let initial = owner.installation_receipt(deadline()).await.unwrap();
     assert_eq!(initial.installation_id, r.installation_id);
     assert_eq!(initial.schema_version, 8);
@@ -58,7 +64,32 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
         second,
         Err(StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
     ));
+    // Windows permits a reader to deny deletion while allowing all
+    // normal reads and writes. The sole SQLite owner must finish its
+    // native checkpoint and release the leases without requiring unlink.
+    // These are actual OS file handles, not a simulated close or delay.
+    #[cfg(windows)]
+    let readers = {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        ["finance.sqlite-wal", "finance.sqlite-shm"].map(|name| {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .open(root.join("finance").join(name))
+                .unwrap()
+        })
+    };
     close(owner).await;
+    assert_eq!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0,
+        "clean close must checkpoint and truncate the original persistent WAL"
+    );
+    assert!(root.join("finance/finance.sqlite-shm").is_file());
+    #[cfg(windows)]
+    drop(readers);
     let replay = UnifiedFinanceHandle::initialize_new(root.clone(), r.clone())
         .await
         .unwrap();
@@ -100,6 +131,51 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
         .unwrap();
     assert!(!exists, "new model has no import/legacy authority record");
     close(current).await;
+}
+
+#[tokio::test]
+async fn native_final_checkpoint_refuses_an_active_sqlite_reader() {
+    let root = fresh_root();
+    let owner = UnifiedFinanceHandle::initialize_new(root.clone(), request())
+        .await
+        .unwrap();
+    let path = root.join("finance/finance.sqlite");
+    assert!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let reader = rusqlite::Connection::open_with_flags(path, flags).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let count: i64 = reader
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+        .unwrap();
+    assert!(count > 0);
+    let refused = owner
+        .submit(|db| super::owner::checkpoint_native_wal(db))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_BUSY"))
+    ));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    close(owner).await;
+    assert_eq!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    let current = UnifiedFinanceHandle::open_native(root.clone(), request().installation_id)
+        .await
+        .unwrap();
+    let receipt = current.installation_receipt(deadline()).await.unwrap();
+    assert_eq!(receipt.installation_id, request().installation_id);
+    close(current).await;
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

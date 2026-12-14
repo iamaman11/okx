@@ -324,6 +324,113 @@ impl AccountStore {
         }
         Ok(first)
     }
+    /// The caller consumed the original in-memory claim. Never erase the
+    /// committed POST fence; seal a distinct original no-send receipt.
+    /// Verify the original local or central reservation before recording.
+    pub(crate) fn reject_claimed_unsent_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        plan: &str,
+        now: i64,
+    ) -> StoreResult<()> {
+        let original = Self::find_product_intent_sql(tx, Some(scope), "intent_id", id)?
+            .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+        let (operation_matches, plan_hash, state, exchange_id, request_hash) = match original {
+            TradeIntentReadback::Contract(intent) => (
+                if intent.risk_increase {
+                    matches!(intent.plan.operation.as_str(), "open" | "add" | "replace")
+                } else {
+                    matches!(intent.plan.operation.as_str(), "close" | "reduce")
+                },
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.risk_increase,
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(intent) => (
+                !intent.risk_increase,
+                intent.plan_hash,
+                intent.state,
+                intent.exchange_order_id,
+                intent.request_hash,
+            ),
+        };
+        if !operation_matches
+            || plan_hash != plan
+            || state != IntentState::Posting
+            || exchange_id.is_some()
+        {
+            return Err(StoreError::Invalid("POST_UNSENT_UNPROVEN"));
+        }
+        let proved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents i JOIN risk_receipts r
+             USING(installation_id,account_key,intent_id)
+             WHERE i.installation_id=?1 AND i.account_key=?2 AND i.intent_id=?3
+               AND i.state='POSTING' AND i.begin_post_at>0 AND i.exchange_order_id IS NULL
+               AND r.state='POSTED'
+               AND r.plan_hash=i.plan_hash AND r.policy_revision=i.policy_revision
+               AND ((i.risk_increase=0 AND r.reservation_key='local:'||i.intent_id
+                   AND NOT EXISTS(SELECT 1 FROM risk_entries e WHERE e.installation_id=i.installation_id
+                       AND e.account_key=i.account_key AND e.intent_id=i.intent_id)
+                   AND NOT EXISTS(SELECT 1 FROM operation_receipts a WHERE a.installation_id=i.installation_id
+                       AND a.account_key=i.account_key AND a.operation_id='risk-reserve:'||i.intent_id))
+                 OR (i.risk_increase=1 AND EXISTS(
+                     SELECT 1 FROM risk_entries e JOIN account_policy p
+                       ON p.installation_id=e.installation_id AND p.account_key=e.account_key
+                       AND p.campaign_id=e.campaign_id AND p.singleton=1
+                     WHERE e.installation_id=i.installation_id AND e.account_key=i.account_key
+                       AND e.intent_id=i.intent_id AND e.reservation_key=r.reservation_key
+                       AND e.plan_sha256=i.plan_hash AND e.policy_revision=i.policy_revision
+                       AND e.state='POSTED' AND e.post_sequence>e.book_sequence
+                       AND e.post_authorized_at_ms>0 AND e.entry_settlement_revision=0
+                       AND e.entry_settled_usd='0' AND e.entry_settlement_digest='')) )
+               AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.installation_id=i.installation_id
+                   AND o.account_key=i.account_key AND o.intent_id=i.intent_id)
+               AND NOT EXISTS(SELECT 1 FROM fills f WHERE f.installation_id=i.installation_id
+                   AND f.account_key=i.account_key AND f.intent_id=i.intent_id))",
+            params![scope.0, scope.1, id],
+            |row| row.get(0),
+        )?;
+        if !proved {
+            return Err(StoreError::Invalid("POST_UNSENT_UNPROVEN"));
+        }
+        let reason = "POST_PREFLIGHT_FAILED";
+        let changed = tx.execute(
+            "UPDATE intents SET state='REJECTED',incident=?4,updated_at=?5,revision=revision+1
+             WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3 AND state='POSTING'",
+            params![scope.0, scope.1, id, reason, now],
+        )?;
+        let receipt = tx.execute(
+            "UPDATE risk_receipts SET state='UNSENT_PENDING_CENTRAL'
+             WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3 AND state='POSTED'",
+            params![scope.0, scope.1, id],
+        )?;
+        if changed != 1 || receipt != 1 {
+            return Err(StoreError::Invalid("POST_UNSENT_CAS_FAILED"));
+        }
+        tx.execute(
+            "INSERT INTO operation_receipts(installation_id,account_key,operation_id,kind,
+             request_hash,result_ref,committed_at) VALUES(?1,?2,?3,'REJECTED_POST_UNSENT',?4,?5,?6)",
+            params![
+                scope.0,
+                scope.1,
+                format!("terminal:{id}"),
+                request_hash,
+                reason,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn unsent_before_reserve_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,

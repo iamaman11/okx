@@ -79,6 +79,25 @@ impl NativeOpeningSource {
     }
 }
 
+// Owner time includes the actual census and SQL queue latency. Keep the
+// existing 5s age fence but distinguish its expiry from an invalid identity.
+fn verify_opening_source_age(as_of_ms: u64, now_ms: i64) -> Result<()> {
+    let Ok(source) = i64::try_from(as_of_ms) else {
+        return Err(RiskStoreError::Invalid("OPENING_TIME_RANGE"));
+    };
+    if source > now_ms {
+        return Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_FUTURE"));
+    }
+    if now_ms - source > 5_000 {
+        eprintln!(
+            "OKX_NATIVE_OPENING_AGE_REFUSAL_V1 source_as_of_ms={source} owner_now_ms={now_ms} age_ms={} limit_ms=5000",
+            now_ms - source
+        );
+        return Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_STALE"));
+    }
+    Ok(())
+}
+
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
@@ -87,13 +106,6 @@ pub(crate) struct EntryOpeningReceipt {
     pub source_digest: String,
     pub book_sequence: u64,
     pub replayed: bool,
-}
-fn source_error(error: crate::StoreError) -> RiskStoreError {
-    match error {
-        crate::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-        crate::StoreError::Sql(error) => RiskStoreError::Sql(error),
-        crate::StoreError::Io(error) => RiskStoreError::Io(error),
-    }
 }
 impl RiskBookStore {
     /// The original AccountStore per-account financial opening and original
@@ -112,14 +124,10 @@ impl RiskBookStore {
             || now_ms as u64 > LEGACY_MAX_SAFE_INTEGER
             || source.campaign_started_at_ms == 0
             || source.as_of_ms <= source.campaign_started_at_ms
-            || source.as_of_ms > now_ms as u64
-            || now_ms
-                - i64::try_from(source.as_of_ms)
-                    .map_err(|_| RiskStoreError::Invalid("OPENING_TIME_RANGE"))?
-                > 5_000
         {
             return Err(RiskStoreError::Invalid("UNIFIED_OPENING_IDENTITY_INVALID"));
         }
+        verify_opening_source_age(source.as_of_ms, now_ms)?;
         let expected = source.canonical_digest()?;
         if source.source_digest != expected {
             return Err(RiskStoreError::Invalid(
@@ -140,6 +148,17 @@ impl RiskBookStore {
                 < i64::try_from(source.as_of_ms).map_err(|_| RiskStoreError::CensusUnproven)?
             || !valid_digest(&census.source_digest)
         {
+            // Numeric operands distinguish a stale census from a history
+            // cutoff ahead of its oldest source. No account IDs or money.
+            eprintln!(
+                "OKX_OPENING_CENSUS_V1 complete={} generation_matches={} source_as_of_ms={} census_floor_ms={} census_generated_ms={} owner_now_ms={}",
+                census.complete,
+                census.generation == meta.generation,
+                source.as_of_ms,
+                census.read_floor_ms,
+                census.generated_at_ms,
+                now_ms
+            );
             return Err(RiskStoreError::CensusUnproven);
         }
         let limit = RiskAmount::parse_positive(&source.limit_usd)?;
@@ -234,7 +253,7 @@ impl RiskBookStore {
                 decimal,
                 &row.source_digest,
             )
-            .map_err(source_error)?;
+            .map_err(RiskStoreError::from)?;
             sum = sum.checked_add(&witnessed)?;
         }
         if sum != amount(source.consumed_usd.clone())? || sum > meta.entry_limit {
@@ -288,5 +307,27 @@ impl RiskBookStore {
             book_sequence: verified.sequence,
             replayed: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod opening_age_tests {
+    use super::*;
+
+    #[test]
+    fn opening_age_distinguishes_fresh_stale_and_future_sources() {
+        assert!(verify_opening_source_age(5_000, 10_000).is_ok());
+        assert!(matches!(
+            verify_opening_source_age(4_999, 10_000),
+            Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_STALE"))
+        ));
+        assert!(matches!(
+            verify_opening_source_age(10_001, 10_000),
+            Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_FUTURE"))
+        ));
+        assert!(matches!(
+            verify_opening_source_age(u64::MAX, 10_000),
+            Err(RiskStoreError::Invalid("OPENING_TIME_RANGE"))
+        ));
     }
 }

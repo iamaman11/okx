@@ -98,14 +98,18 @@ async fn risk_book_contract_native_diagnostic_busy_deadline_preserves_identity_a
     ));
     entered_rx.await.unwrap();
     let until = Instant::now() + Duration::from_millis(20);
-    // Exactly the public diagnostic's read-only call and bounded-await policy.
-    // Timeout is uncertainty, never an empty successful SQL snapshot.
-    let diagnostic = tokio::time::timeout_at(
-        until.into(),
+    // Require a definite rejection by the queue before the writer unblocks.
+    // The test watchdog must not race the queue's own admission timer.
+    let diagnostic = tokio::time::timeout(
+        Duration::from_secs(1),
         owner.inspect_intent_operation(until, account(), id.into()),
     )
     .await;
-    assert!(diagnostic.is_err());
+    assert!(matches!(
+        diagnostic,
+        Ok(Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")))
+    ));
+    assert_eq!(owner.sql_timing().expired_in_queue, 1);
     release_tx.send(()).unwrap();
     blocker.await.unwrap();
     let after = owner

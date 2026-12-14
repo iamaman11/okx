@@ -639,6 +639,9 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
     if std::env::var_os(FLAG).is_some() {
         let mut fixture = fixture().await;
         let (_market_stop, _market_task, _socket, _public) = opened_market(&mut fixture).await;
+        // Establish the same original account, campaign and market evidence
+        // as the public lost-ACK witness before arming the crash boundary.
+        super::filled_fixture::refresh_flat_entry_evidence(&fixture).await;
         let now = jiff::Timestamp::now().as_millisecond().to_string();
         // This witness controls the crash boundary. Sample venue time when
         // the public GET is served, after the entry preflight has run.
@@ -656,28 +659,6 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
                     "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]}),
             raw_response:envelope(json!([{"ordId":OPEN_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}]))});
         fixture.feed.arm_lost_next_create_ack();
-        // Refresh the original captured campaign receipt after market setup,
-        // exactly as the lost-ACK Execute witness does. A stale receipt must
-        // still refuse execution; this fixture does not test stale admission.
-        fixture
-            .trade
-            .install_captured_empty_campaign_opening(
-                &fixture.authority,
-                Instant::now() + Duration::from_secs(4),
-            )
-            .await
-            .expect("original captured campaign readiness before pending-fill crash Execute");
-        // Account/source setup and the refresh are asynchronous. Supply one
-        // explicitly budgeted public observation through the real parser
-        // before Execute, in addition to the two finite inventory events.
-        fixture
-            .market_boundary
-            .market_updates_expected
-            .store(3, Ordering::SeqCst);
-        fixture
-            .market_boundary
-            .publish_market_observation(Instant::now() + Duration::from_secs(3))
-            .await;
         let mut request = execute();
         if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
             *expires_in_ms = 10_000;
@@ -787,7 +768,11 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
         .unwrap();
     assert_eq!(
         owner
-            .project_pending_fills(account.clone(), 1000)
+            .project_pending_fills(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account.clone(),
+                1000
+            )
             .await
             .unwrap(),
         1
@@ -806,7 +791,17 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
         Some(intent.intent_id.as_str())
     );
     assert_eq!(lots[0].remaining_qty, Decimal::new(1, 1));
-    assert_eq!(owner.project_pending_fills(account, 1000).await.unwrap(), 0);
+    assert_eq!(
+        owner
+            .project_pending_fills(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account,
+                1000
+            )
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(counts(), (1, 0, 1));
     assert_eq!(
         fee_facts(),
@@ -815,11 +810,19 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
     );
     drop(db);
     let mut closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    let shutdown = tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v)).await;
+    if shutdown.is_err() {
+        eprintln!("NATIVE_FINANCE_SHUTDOWN_PHASE={:?}", *phase.borrow());
+    }
+    shutdown
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
+        .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
+    assert_eq!(
+        *phase.borrow(),
+        okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
+    );
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()

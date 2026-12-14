@@ -1575,7 +1575,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             Err(StoreError::Invalid("SPOT_FILL_CLIENT_ID_CONFLICT"))
         ));
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-        let projected =
+        let (projected, _) =
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
                 .unwrap();
         assert_eq!(projected.lots.len(), 1);
@@ -1591,7 +1591,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         .unwrap();
         let fill = page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-        let replay =
+        let (replay, _) =
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
                 .unwrap();
         assert!(replay.lots.is_empty() && replay.finance.is_empty());
@@ -2238,7 +2238,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap();
         let f = trigger_page.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
-        let projected =
+        let (projected, _) =
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), f.clone(), effect, None)
                 .unwrap();
         assert_eq!(projected.lots.len(), 1);
@@ -2255,6 +2255,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
         assert!(
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None)
                 .unwrap()
+                .0
                 .lots
                 .is_empty()
         );
@@ -2498,7 +2499,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap();
         let f = captured.fills[0].clone();
         let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &f).unwrap();
-        let projected =
+        let (projected, _) =
             AccountStore::project_attributed_fill_sql(&tx, Some(scope), f, effect, None).unwrap();
         assert_eq!(projected.lots[0].remaining_qty, Decimal::ZERO);
         AccountStore::record_position_lots_sql(&tx, Some(scope), &projected.lots).unwrap();
@@ -2827,7 +2828,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
                 .unwrap();
             let fill = sale_page.fills[0].clone();
             let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-            let reduced =
+            let (reduced, _) =
                 AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
                     .unwrap();
             assert_eq!(reduced.lots.len(), 1);
@@ -2842,7 +2843,7 @@ fn risk_book_contract_spot_plan_prepare_reopen_and_contract_fence() {
             .unwrap();
             let fill = sale_page.fills[0].clone();
             let effect = AccountStore::pending_fill_effect_sql(&tx, Some(scope), &fill).unwrap();
-            let replay =
+            let (replay, _) =
                 AccountStore::project_attributed_fill_sql(&tx, Some(scope), fill, effect, None)
                     .unwrap();
             assert!(replay.lots.is_empty());

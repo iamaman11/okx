@@ -72,6 +72,20 @@ fn scoped_campaign_baselines_and_readiness_preserve_two_accounts_same_campaign()
         .unwrap();
     assert_eq!(count, 2);
     let tx = db.transaction().unwrap();
+    let before = tx.total_changes();
+    AccountStore::refresh_campaign_entry_readiness_sql(
+        &tx,
+        Some((INSTALLATION, "account-A")),
+        &campaign,
+        2,
+        90,
+    )
+    .unwrap();
+    assert_eq!(
+        tx.total_changes(),
+        before,
+        "identical verified coverage must not write"
+    );
     AccountStore::refresh_campaign_entry_readiness_sql(
         &tx,
         Some((INSTALLATION, "account-A")),
@@ -80,6 +94,11 @@ fn scoped_campaign_baselines_and_readiness_preserve_two_accounts_same_campaign()
         95,
     )
     .unwrap();
+    assert_eq!(
+        tx.total_changes(),
+        before + 1,
+        "new coverage advances exactly once"
+    );
     let covered: i64 = tx
         .query_row(
             "SELECT covered_through_ms FROM campaign_entry_readiness WHERE account_key='account-B'",
@@ -196,12 +215,24 @@ fn scoped_campaign_readiness_never_hides_unknown_other_account_or_stale_source()
     let b = CampaignCapture::from_scope(&tx, Some((INSTALLATION, "account-B"))).unwrap();
     a.seal_captured_campaign_baseline(&campaign, 2, 90).unwrap();
     b.seal_captured_campaign_baseline(&campaign, 2, 90).unwrap();
-    tx.execute("UPDATE source_cursors SET generation=2 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
+    // An identical stream in A must not substitute for B's missing or
+    // incomplete evidence, even when both share one SQLite connection.
+    tx.execute("UPDATE source_cursors SET watermark=89 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
+    a.verify_campaign_entry_readiness(&campaign, 2, 90).unwrap();
+    assert!(matches!(
+        b.verify_campaign_entry_readiness(&campaign, 2, 90),
+        Err(StoreError::Invalid("ENTRY_BASELINE_CAPTURE_PENDING"))
+    ));
+    tx.execute("UPDATE source_cursors SET watermark=100,generation=2 WHERE account_key='account-B' AND stream_partition='SWAP'", []).unwrap();
     let before = tx.total_changes();
     a.verify_campaign_entry_readiness(&campaign, 2, 90).unwrap();
     assert!(matches!(
         b.verify_campaign_entry_readiness(&campaign, 2, 90),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(evidence))
+            if *evidence == (crate::CampaignReadinessEvidence::SourceGenerations {
+                recorded: [Some(1), Some(1), Some(1), Some(1), Some(1), Some(1)],
+                current: [1, 1, 2, 1, 1, 1],
+            })
     ));
     assert_eq!(
         tx.total_changes(),

@@ -216,6 +216,9 @@ async fn risk_book_contract_fresh_owner_queue_deadlines_and_dropped_caller() {
     );
     assert_eq!(expired_executions.load(Ordering::SeqCst), 0);
     assert_eq!(completed.load(Ordering::SeqCst), 1);
+    let timing = owner.sql_timing();
+    assert_eq!(timing.expired_before_enqueue, 1);
+    assert_eq!(timing.expired_in_queue, 1);
     close(owner).await;
     let reopened = UnifiedFinanceHandle::open_native(root, initial.installation_id.clone())
         .await
@@ -225,4 +228,159 @@ async fn risk_book_contract_fresh_owner_queue_deadlines_and_dropped_caller() {
         initial
     );
     close(reopened).await;
+}
+
+/// Deadline ownership is decided before SQL, independently of the preceding
+/// COMMIT. A watchdog here is longer than the actual admission budget.
+#[tokio::test]
+async fn deadline_returns_while_writer_is_blocked_and_expired_job_never_runs() {
+    let (_, owner) = fresh().await;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, blocked) = mpsc::channel();
+    let mut blocker = Box::pin(owner.submit(move |_| {
+        started.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(())
+    }));
+    enqueue(blocker.as_mut());
+    ready.await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let inside = calls.clone();
+    let expires = Instant::now() + Duration::from_millis(50);
+    let mut pending = Box::pin(owner.submit_before(Some(expires), move |_| {
+        inside.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }));
+    enqueue(pending.as_mut());
+    let result = tokio::time::timeout(Duration::from_secs(1), pending).await;
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    owner.installation_receipt(deadline()).await.unwrap(); // FIFO drain barrier
+    assert!(matches!(
+        result,
+        Ok(Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")))
+    ));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(owner.sql_timing().expired_in_queue, 1);
+    close(owner).await;
+}
+
+#[tokio::test]
+async fn deadline_does_not_cancel_an_already_started_write() {
+    let (_, owner) = fresh().await;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, blocked) = mpsc::channel();
+    let expires = Instant::now() + Duration::from_millis(200);
+    let mut writing = Box::pin(owner.submit_before(Some(expires), move |db| {
+        let tx = db.transaction()?;
+        tx.execute_batch("CREATE TEMP TABLE deadline_receipt(value INTEGER); INSERT INTO deadline_receipt VALUES (42)")?;
+        started.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        tx.commit()?;
+        Ok(42)
+    }));
+    enqueue(writing.as_mut());
+    ready.await.unwrap();
+    assert!(
+        tokio::time::timeout_at((expires + Duration::from_millis(20)).into(), &mut writing)
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    assert_eq!(writing.await.unwrap(), 42);
+    assert_eq!(
+        owner
+            .submit(
+                |db| Ok(db.query_row("SELECT value FROM deadline_receipt", [], |r| r
+                    .get::<_, i64>(0))?)
+            )
+            .await
+            .unwrap(),
+        42
+    );
+    assert_eq!(owner.sql_timing().expired_in_queue, 0);
+    close(owner).await;
+}
+
+#[tokio::test]
+async fn commit_failure_is_unknown_and_records_only_numeric_sqlite_evidence() {
+    let (_, owner) = fresh().await;
+    let before = owner.sql_timing().writes;
+    let error = owner
+        .submit_write_before(deadline(), "write.Prepare", |db, phases| {
+            let tx = phases.begin(db)?;
+            tx.execute_batch(
+                "CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            INSERT INTO child VALUES(42)",
+            )?;
+            phases.commit(tx)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid_reason(),
+        Some("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+    );
+    let after = owner.sql_timing().writes;
+    assert_eq!(after.commits, before.commits);
+    assert_eq!(after.commit_errors, before.commit_errors + 1);
+    let sample = after.last_error.unwrap();
+    assert_eq!(sample.failed_at, Some("commit"));
+    assert!(sample.commit_us.is_some());
+    assert_eq!(
+        sample.sqlite_code,
+        Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+    );
+    owner.installation_receipt(deadline()).await.unwrap();
+    close(owner).await;
+}
+
+#[tokio::test]
+async fn expired_risk_readbacks_and_unsent_release_do_not_enter_owner() {
+    let (root, owner) = fresh().await;
+    let before = owner.sql_timing();
+    let until = Instant::now();
+    let campaign = "campaign".to_owned();
+    let account = "okx:real:account".to_owned();
+    let summary = owner.campaign_summary_until(until, campaign.clone()).await;
+    assert_eq!(
+        summary.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let scoped = owner
+        .stopped_account_summary_until(until, campaign.clone(), account.clone())
+        .await;
+    assert_eq!(
+        scoped.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let released = owner
+        .release_bound_unsent_until(
+            until,
+            super::UnifiedFinanceBoundUnsent {
+                campaign,
+                reservation_key: "reservation".into(),
+                plan_sha256: "a".repeat(64),
+                expected_sequence: 1,
+                account_key: account,
+                intent_id: "intent".into(),
+                request_hash: "b".repeat(64),
+                reason: "COMMAND_EXPIRED".into(),
+                record_digest: "c".repeat(64),
+            },
+        )
+        .await;
+    assert_eq!(
+        released.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let after = owner.sql_timing();
+    assert_eq!(after.observed_jobs, before.observed_jobs);
+    assert_eq!(
+        after.expired_before_enqueue,
+        before.expired_before_enqueue + 3
+    );
+    close(owner).await;
+    std::fs::remove_dir_all(root).unwrap();
 }

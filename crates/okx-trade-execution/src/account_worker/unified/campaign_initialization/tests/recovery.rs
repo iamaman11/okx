@@ -67,6 +67,7 @@ async fn risk_book_contract_native_storage_recovery_scoped_sources_and_reopen() 
     ] {
         owner
             .ingest_source_page(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
                 key('a'),
                 crate::IngestPage {
                     cursor: Some(crate::SourceCursor {

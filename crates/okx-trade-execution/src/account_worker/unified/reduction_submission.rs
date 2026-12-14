@@ -86,7 +86,66 @@ fn claim_reduction_sql(
     )
 }
 
+// No external observation or venue action separates these local transitions.
+// Keep the original receipt and CAS; publish a send capability only after
+// their shared durable COMMIT. A failed claim rolls back the new reservation.
+fn reserve_and_claim_reduction_sql(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    account: &str,
+    receipt: &CentralReceipt,
+    now: i64,
+) -> StoreResult<bool> {
+    reserve_reduction_sql(tx, installation, account, receipt, now)?;
+    claim_reduction_sql(
+        tx,
+        installation,
+        account,
+        &receipt.intent_id,
+        &receipt.plan_hash,
+        receipt.policy_revision,
+        now,
+    )
+}
+
 impl UnifiedFinanceHandle {
+    /// Native contract Reduce/Close has no distributed risk reservation.
+    /// The original local HELD receipt and one-shot POST CAS share a commit.
+    pub async fn reserve_and_claim_local_reduction_send(
+        &self,
+        deadline: Instant,
+        account: String,
+        receipt: CentralReceipt,
+    ) -> StoreResult<Option<CommittedVenueSend>> {
+        let installation = self.installation.clone();
+        self.submit_write_before(
+            deadline,
+            "write.ReserveAndClaimLocalReduction",
+            move |db, phases| {
+                let tx = phases.begin(db)?;
+                phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
+                let claimed = reserve_and_claim_reduction_sql(
+                    &tx,
+                    &installation,
+                    &account,
+                    &receipt,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
+                if !claimed {
+                    return Ok(None);
+                }
+                phases.commit(tx)?;
+                Ok(Some(CommittedVenueSend::after_commit(
+                    installation,
+                    account,
+                    receipt.intent_id,
+                    receipt.plan_hash,
+                )))
+            },
+        )
+        .await
+    }
+
     /// Cash reduction uses the original local receipt and SQL writer.
     /// The Engine must produce signed base/fee/rule observations, not user data.
     pub async fn reserve_cash_spot_sale(
@@ -402,11 +461,56 @@ mod tests {
     #[test]
     fn risk_book_contract_partial_reduce_uses_same_original_cas() {
         let mut db = fixture("reduce", false, false);
+        {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            assert!(matches!(
+                reserve_and_claim_reduction_sql(&tx, "I", "A", &receipt("A"), 100),
+                Err(StoreError::Invalid("COMMAND_EXPIRED"))
+            ));
+            // The caller must not commit an unsuccessful combined command.
+        }
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        reserve_reduction_sql(&tx, "I", "A", &receipt("A"), 3).unwrap();
-        assert!(claim_reduction_sql(&tx, "I", "A", "intent", "plan", 1, 4).unwrap());
+        let original = reduction_intent(&tx, "I", "A", "intent").unwrap();
+        assert_eq!(original.state, crate::IntentState::Prepared);
+        assert!(
+            AccountStore::reservation_receipt_sql(
+                &tx,
+                Some(("I", "A")),
+                "intent",
+                CentralReceiptView::Retained,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(reserve_and_claim_reduction_sql(&tx, "I", "B", &receipt("A"), 3).is_err());
+        assert!(reserve_and_claim_reduction_sql(&tx, "I", "A", &receipt("A"), 3).unwrap());
+        tx.commit().unwrap();
+
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            reduction_intent(&tx, "I", "A", "intent").unwrap().state,
+            crate::IntentState::Posting
+        );
+        assert!(
+            AccountStore::reservation_receipt_sql(
+                &tx,
+                Some(("I", "A")),
+                "intent",
+                CentralReceiptView::Retained,
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(!claim_reduction_sql(&tx, "I", "A", "intent", "plan", 1, 4).unwrap());
+        assert!(reserve_and_claim_reduction_sql(&tx, "I", "A", &receipt("A"), 4).is_err());
+        assert_eq!(
+            reduction_intent(&tx, "I", "B", "intent").unwrap().state,
+            crate::IntentState::Prepared
+        );
         tx.commit().unwrap();
     }
 

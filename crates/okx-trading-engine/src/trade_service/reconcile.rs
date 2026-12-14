@@ -177,6 +177,91 @@ fn verify_venue_fill_coverage(
     Ok(())
 }
 
+/// Expose only cursor-covered fills linked to an independently verified
+/// venue order and fee bill. This is evidence, not settlement authority.
+async fn read_entry_fill_evidence(
+    r: &AccountResources,
+    i: &StoredIntent,
+    order: Option<&okx_api::TradeOrderDetails>,
+    financial: bool,
+) -> status::EntryFillEvidence {
+    use status::EntryFillEvidence;
+    if financial && i.risk_increase {
+        let evidence_id = i.intent_id.clone();
+        let source_result = async {
+            let partition =
+                okx_trade_execution::finance::LinearUsdtContract::parse(&i.instrument_id)
+                    .ok_or(okx_trade_execution::StoreError::Invalid(
+                        "ENTRY_FILL_COVERAGE_UNPROVEN",
+                    ))?
+                    .fill_partition();
+            let cursor = r
+                .execution
+                .store
+                .cursor(deadline(), "fills".into(), partition.into())
+                .await?
+                .ok_or(okx_trade_execution::StoreError::Invalid(
+                    "ENTRY_FILL_COVERAGE_UNPROVEN",
+                ))?;
+            r.execution
+                .store
+                .intent_fill_cost_evidence(deadline(), evidence_id, cursor.watermark)
+                .await
+        }
+        .await;
+        match source_result {
+            Ok(source) => match order {
+                Some(observed) => match verify_venue_fill_coverage(i, &source, observed) {
+                    Ok(()) => {
+                        // The independent venue order proves the
+                        // filled quantity, not that the venue has
+                        // published its final fee bill. Cross-check
+                        // each raw fill's fee with the SAME account
+                        // finance event linked by a real bill.
+                        let bill_id = i.intent_id.clone();
+                        let through = source.covered_through;
+                        match r
+                            .execution
+                            .store
+                            .intent_fee_bill_evidence(deadline(), bill_id, through)
+                            .await
+                        {
+                            Ok(billed) => EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+                                scope: "USDT_fee_bill_source_link_only",
+                                final_bill_and_margin_debit_proven: false,
+                                all_in_entry_cost_proven: false,
+                                source: billed,
+                            },
+                            Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
+                                scope: "USDT_fill_notional_and_fee_only",
+                                all_in_entry_cost_proven: false,
+                                reason_code: err(reason),
+                                source,
+                            },
+                        }
+                    }
+                    Err(reason) => EntryFillEvidence::Incomplete {
+                        all_in_entry_cost_proven: false,
+                        reason_code: reason,
+                    },
+                },
+                None => EntryFillEvidence::Incomplete {
+                    all_in_entry_cost_proven: false,
+                    reason_code: "ENTRY_FILL_VENUE_ORDER_UNAVAILABLE".into(),
+                },
+            },
+            Err(reason) => EntryFillEvidence::Incomplete {
+                all_in_entry_cost_proven: false,
+                reason_code: err(reason),
+            },
+        }
+    } else {
+        EntryFillEvidence::NotEvaluated {
+            all_in_entry_cost_proven: false,
+        }
+    }
+}
+
 /// One authoritative exchange update timestamp is reused for both fills and
 /// bills cursor checks. Malformed uTime may never bypass final reconciliation.
 pub(super) fn terminal_order_update_time(
@@ -205,6 +290,17 @@ pub(super) fn verified_live_protection(
     quantity: Decimal,
     source: &okx_api::TradeAlgoOrderDetails,
 ) -> Result<(), String> {
+    if source.state != "live" || !source.failure_code.is_empty() {
+        return Err("PROTECTION_LIVE_SOURCE_UNVERIFIED".into());
+    }
+    verified_protection_identity(intent, quantity, source)
+}
+
+pub(super) fn verified_protection_identity(
+    intent: &StoredIntent,
+    quantity: Decimal,
+    source: &okx_api::TradeAlgoOrderDetails,
+) -> Result<(), String> {
     let client_id = intent
         .client_order_id
         .get(..31)
@@ -218,10 +314,8 @@ pub(super) fn verified_live_protection(
         || source.instrument_id != intent.instrument_id
         || source.client_order_id != expected_client
         || source.algo_order_id.is_empty()
-        || source.state != "live"
         || !matches!(source.position_side.as_str(), "net" | "long" | "short")
         || (source.position_side != "net" && source.position_side != intent.plan.position_side)
-        || !source.failure_code.is_empty()
         || source.stop_loss_trigger_price_type != "mark"
         || !opposite
         || intent.plan.stop_price.is_none()
@@ -291,7 +385,7 @@ pub(super) fn verified_venue_position_direction(
 /// A one-intent status view must not present a net-mode opposite
 /// position as zero exposure. Such a read is inconclusive for its stop,
 /// so the existing reconcile/STOP route stays responsible.
-fn verified_intent_position_quantity<'a>(
+pub(super) fn verified_intent_position_quantity<'a>(
     expected_side: &str,
     positions: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<Decimal, String> {
@@ -418,6 +512,72 @@ pub(super) fn verified_order_readback(
     Ok(filled)
 }
 
+/// Interpret one contract order state only when its executed quantity is
+/// consistent with the venue state. A previously confirmed terminal state
+/// cannot be changed by a contradictory subsequent order observation.
+fn verified_contract_order_state(
+    intent: &StoredIntent,
+    order: &okx_api::TradeOrderDetails,
+    filled: Decimal,
+) -> Result<IntentState, String> {
+    let state = match order.state.as_str() {
+        "live" => IntentState::Acknowledged,
+        "partially_filled" => IntentState::PartiallyFilled,
+        "filled" => IntentState::Filled,
+        "canceled" | "mmp_canceled" => IntentState::Cancelled,
+        _ => return Err("EXCHANGE_ORDER_STATE_UNKNOWN".into()),
+    };
+    let valid = match state {
+        IntentState::Acknowledged => filled == Decimal::ZERO,
+        IntentState::PartiallyFilled => filled > Decimal::ZERO && filled < intent.plan.quantity,
+        IntentState::Filled => filled == intent.plan.quantity,
+        IntentState::Cancelled => filled < intent.plan.quantity,
+        _ => false,
+    };
+    if !valid {
+        return Err("ORDER_READBACK_STATE_QUANTITY_MISMATCH".into());
+    }
+    if intent.state.terminal() && intent.state != state {
+        return Err("ORDER_READBACK_TERMINAL_STATE_CONFLICT".into());
+    }
+    Ok(state)
+}
+
+/// The current real derivative sell admission proves a fixed maker price
+/// only for an opening Short. Keep this evidence distinct from the ordinary
+/// identity/quantity check used by protective reductions: a changed order
+/// must not establish normal completion or permit a replacement, but actual
+/// captured fills and risk-reducing remediation must not be discarded.
+fn verify_real_short_order_terms(
+    environment: okx_ipc_contracts::accounts::Environment,
+    intent: &StoredIntent,
+    order: &okx_api::TradeOrderDetails,
+) -> Result<(), String> {
+    if environment != okx_ipc_contracts::accounts::Environment::Real
+        || !intent.risk_increase
+        || intent.plan.side != "sell"
+    {
+        return Ok(());
+    }
+    // A matching submitted price alone does not establish a fixed-price
+    // fill. For nonzero execution require the independently observed
+    // average price to agree with the admission price as well. A missing
+    // or contradictory average must not complete normal reconciliation.
+    // The Status mismatch branch still captures actual signed economics.
+    let filled = verified_order_readback(intent, order)?;
+    if intent.plan.position_side != "short"
+        || order.order_type != "post_only"
+        || order.trade_mode != "cross"
+        || !matches!(order.position_side.as_str(), "short" | "net")
+        || dec(&order.price).ok() != Some(intent.plan.limit_price)
+        || (filled > Decimal::ZERO
+            && dec(&order.average_fill_price).ok() != Some(intent.plan.limit_price))
+    {
+        return Err("SHORT_ENTRY_ORDER_TERMS_MISMATCH".into());
+    }
+    Ok(())
+}
+
 /// Replace is a NEW entry, not a retry of the canceled entry. Even after
 /// a successful cancel ACK, an unavailable venue readback or ANY executed
 /// quantity must never be treated as an empty old order.
@@ -481,10 +641,12 @@ pub(super) fn verified_terminal_order_update_time(
     if intent.exchange_order_id.as_deref() != Some(o.order_id.as_str()) {
         return Err("TERMINAL_ORDER_IDENTITY_MISMATCH".into());
     }
-    verified_order_readback(intent, o).map_err(|_| "TERMINAL_ORDER_IDENTITY_OR_SIZE_UNVERIFIED")?;
+    let filled = verified_order_readback(intent, o)
+        .map_err(|_| "TERMINAL_ORDER_IDENTITY_OR_SIZE_UNVERIFIED")?;
     if !matches!(o.state.as_str(), "filled" | "canceled" | "mmp_canceled") {
         return Err("TERMINAL_ORDER_STATE_UNVERIFIED".into());
     }
+    verified_contract_order_state(intent, o, filled)?;
     terminal_order_update_time(Some(o))?.ok_or_else(|| "TERMINAL_ORDER_READBACK_MISSING".into())
 }
 
@@ -616,6 +778,87 @@ fn entry_cost_status(
     // The caller retains the checked Rust variant. Serialization belongs to
     // the outer trade.status boundary; this function never round-trips JSON.
     Ok(status)
+}
+
+impl TradeService {
+    pub(super) async fn find_intent(
+        &self,
+        r: &AccountResources,
+        reference: &str,
+    ) -> Result<StoredIntent, String> {
+        let reference = reference.to_owned();
+        r.execution
+            .store
+            .lookup_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND".into())
+    }
+
+    /// Observe the original ordinary order and persist only a verified
+    /// readback. A known unsent rejection has no venue order to observe.
+    pub(crate) async fn observe_intent_order(
+        &self,
+        r: &Arc<AccountResources>,
+        mut i: StoredIntent,
+    ) -> Result<(StoredIntent, Option<okx_api::TradeOrderDetails>), String> {
+        if i.state == IntentState::Rejected && i.exchange_order_id.is_none() {
+            return Ok((i, None));
+        }
+        let (order, _, _) = self
+            .observe_verified_order(r, &i, |intent, read| {
+                let filled = verified_order_readback(intent, read)?;
+                let state = verified_contract_order_state(intent, read, filled)?;
+                verify_real_short_order_terms(
+                    r.configuration.account_key.environment,
+                    intent,
+                    read,
+                )?;
+                Ok((state, filled))
+            })
+            .await?;
+        i = self.find_intent(r, &i.intent_id).await?;
+        Ok((i, Some(order)))
+    }
+
+    // One ordinary order observation path for cash and contracts. Product
+    // verification precedes SQL persistence, including terminal replay.
+    // No send permission or financial completion is derived here.
+    pub(super) async fn observe_verified_order<P>(
+        &self,
+        r: &AccountResources,
+        intent: &StoredIntent<P>,
+        verify: impl FnOnce(
+            &StoredIntent<P>,
+            &okx_api::TradeOrderDetails,
+        ) -> Result<(IntentState, Decimal), String>,
+    ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
+        let read = r
+            .execution
+            .trade
+            .order_by_client_id_until(&intent.instrument_id, &intent.client_order_id, deadline())
+            .await
+            .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
+        let (state, filled) = verify(intent, &read)?;
+        r.execution
+            .store
+            .record_order_readback(
+                deadline(),
+                intent.intent_id.clone(),
+                read.order_id.clone(),
+                state,
+                filled,
+            )
+            .await
+            .map_err(err)?;
+        Ok((read, state, filled))
+    }
 }
 
 #[cfg(test)]

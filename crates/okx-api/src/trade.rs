@@ -611,6 +611,15 @@ fn normalize_account_algo_risk_inventory(
     })
 }
 
+// Duration::ZERO is intentionally an immediate attempt in the rate limiter.
+// An expired caller deadline must instead prevent admission of the next scope.
+fn inventory_wait(until: Instant) -> Result<Duration, OkxError> {
+    until
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| OkxError::Clock("ALGO_INVENTORY_ADMISSION_EXPIRED".into()))
+}
+
 async fn read_derivative_scope(
     client: OkxRestClient,
     kind: String,
@@ -625,7 +634,7 @@ async fn read_derivative_scope(
                 ("instType", kind.clone()),
                 ("limit", PROTECTIVE_ALGO_PAGE_LIMIT.to_string()),
             ],
-            admission_deadline.saturating_duration_since(Instant::now()),
+            inventory_wait(admission_deadline)?,
         )
         .await?;
     Ok((
@@ -883,7 +892,7 @@ impl TradeApi {
                                 ("ordType", kind.to_owned()),
                                 ("limit", PROTECTIVE_ALGO_PAGE_LIMIT.to_string()),
                             ],
-                            admission_deadline.saturating_duration_since(Instant::now()),
+                            inventory_wait(admission_deadline)?,
                         )
                         .await?;
                     Ok::<_, OkxError>((
@@ -1559,6 +1568,14 @@ mod tests {
                     .map(move |kind| ((*instrument).to_owned(), (*kind).to_owned(), Vec::new()))
             })
             .collect()
+    }
+
+    #[test]
+    fn expired_inventory_cannot_start_another_scope_even_with_available_capacity() {
+        assert!(
+            matches!(inventory_wait(Instant::now()), Err(OkxError::Clock(code))
+            if code == "ALGO_INVENTORY_ADMISSION_EXPIRED")
+        );
     }
 
     #[test]

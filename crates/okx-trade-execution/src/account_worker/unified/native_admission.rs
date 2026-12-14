@@ -134,7 +134,7 @@ pub(crate) fn bind_census(
     {
         return Err(StoreError::Invalid("NATIVE_ADMISSION_COHORT_MISMATCH"));
     }
-    for account in &accounts {
+    for (account_index, account) in accounts.iter().enumerate() {
         let scope = Some((installation, account.as_str()));
         let policy = AccountStore::account_policy_sql(tx, scope)?;
         if policy.campaign_id != campaign || policy.revision != policy_revision {
@@ -144,6 +144,12 @@ pub(crate) fn bind_census(
         }
         let financial = AccountStore::financial_risk_sql(tx, scope, now, None)?;
         if !financial.nav_complete || financial.source_as_of < read_floor_ms {
+            // Numeric, scoped operands of the original safety decision.
+            // No account identifier, money, or raw source data is logged.
+            eprintln!(
+                "OKX_NATIVE_ADMISSION_NAV_REFUSAL_V1 account_index={account_index} nav_complete={} nav_as_of_ms={} census_floor_ms={read_floor_ms} census_generated_ms={generated_at_ms} owner_now_ms={now}",
+                financial.nav_complete, financial.source_as_of
+            );
             return Err(StoreError::Invalid(
                 "NATIVE_ADMISSION_FINANCIAL_SOURCE_INCOMPLETE",
             ));
@@ -180,6 +186,37 @@ pub(crate) fn bind_census(
         cumulative_loss_usd: parse(&reported.cumulative_loss_usd)?,
     })
 }
+// The attempt receipt belongs to the same sole SQL owner as the reserve.
+// A committed HELD or DENIED decision retains the original marker; a failed
+// transaction cannot leave an ambiguous attempt without a decision.
+fn bind_reported_reserve_attempt(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    receipt: &CentralReceipt,
+    request_hash: &str,
+    now: i64,
+) -> StoreResult<()> {
+    let scope = Some((installation, receipt.account_key.as_str()));
+    let operation = format!("risk-reserve:{}", receipt.intent_id);
+    if let Some(prior) = AccountStore::operation_sql(tx, scope, &operation)? {
+        if prior.kind != "RISK_RESERVE_ATTEMPT"
+            || prior.request_hash != request_hash
+            || prior.result_ref != receipt.reservation_key
+        {
+            return Err(StoreError::Invalid("RESERVE_ATTEMPT_IDEMPOTENCY_CONFLICT"));
+        }
+        // An exact replay must preserve the first committed marker time.
+        return Ok(());
+    }
+    AccountStore::mark_reserve_attempt_sql(
+        tx,
+        scope,
+        &receipt.intent_id,
+        &receipt.reservation_key,
+        now,
+    )
+}
+
 pub(crate) fn reserve_reported_sql(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,
@@ -241,6 +278,7 @@ pub(crate) fn reserve_reported_sql(
         now_ms: now,
     };
     let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
+    bind_reported_reserve_attempt(tx, installation, &receipt, &source.intent.request_hash, now)?;
     match super::apply_original_unified_finance_transaction(
         tx,
         installation,
@@ -398,6 +436,7 @@ fn reserve_cash_spot_reported_sql(
     };
     let census = bind_census(tx, installation, campaign, &reported, now)?;
     let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
+    bind_reported_reserve_attempt(tx, installation, &receipt, &intent.request_hash, now)?;
     match super::apply_original_unified_finance_transaction(
         tx,
         installation,
@@ -434,9 +473,9 @@ impl UnifiedFinanceHandle {
         census: ReportedRiskCensus,
     ) -> StoreResult<NativeReserveDecision> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.ReserveCashSpot", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
             let result = reserve_cash_spot_reported_sql(
                 &tx,
                 &installation,
@@ -445,9 +484,7 @@ impl UnifiedFinanceHandle {
                 census,
                 super::opening_ingress::owner_now_ms()?,
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await
@@ -455,16 +492,18 @@ impl UnifiedFinanceHandle {
 
     pub async fn reserve_reported(
         &self,
+        deadline: std::time::Instant,
         campaign: String,
         request: NativeReserveRequest,
         census: ReportedRiskCensus,
     ) -> StoreResult<NativeReserveDecision> {
         let installation = self.installation.clone();
-        self.submit_before(
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
-            move |db| {
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(
+            deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            "write.ReserveNative",
+            move |db, phases| {
+                let tx = phases.begin(db)?;
+                phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
                 let result = reserve_reported_sql(
                     &tx,
                     &installation,
@@ -473,9 +512,7 @@ impl UnifiedFinanceHandle {
                     census,
                     super::opening_ingress::owner_now_ms()?,
                 )?;
-                tx.commit().map_err(|_| {
-                    StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-                })?;
+                phases.commit(tx)?;
                 Ok(result)
             },
         )
@@ -492,9 +529,10 @@ impl UnifiedFinanceHandle {
         sources: crate::CashSpotPlanSources,
     ) -> StoreResult<NativePostDecision> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
+        self.submit_write_before(deadline, "write.BeginPost", move |db, phases| {
             begin_post_with_cash_observation(
                 db,
+                phases,
                 installation,
                 campaign,
                 request,
@@ -506,13 +544,17 @@ impl UnifiedFinanceHandle {
 
     pub async fn begin_post_reported(
         &self,
+        deadline: std::time::Instant,
         campaign: String,
         request: NativePostRequest,
     ) -> StoreResult<NativePostDecision> {
         let installation = self.installation.clone();
-        self.submit_before(
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
-            move |db| begin_post_reported_on_connection(db, installation, campaign, request),
+        self.submit_write_before(
+            deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            "write.BeginPost",
+            move |db, phases| {
+                begin_post_reported_on_connection(db, phases, installation, campaign, request)
+            },
         )
         .await
     }
@@ -521,22 +563,24 @@ impl UnifiedFinanceHandle {
 // The complete synchronous owner operation: capability construction follows COMMIT.
 pub(super) fn begin_post_reported_on_connection(
     db: &mut rusqlite::Connection,
+    phases: &mut super::owner::WritePhases,
     installation: String,
     campaign: String,
     request: NativePostRequest,
 ) -> StoreResult<NativePostDecision> {
-    begin_post_with_cash_observation(db, installation, campaign, request, None)
+    begin_post_with_cash_observation(db, phases, installation, campaign, request, None)
 }
 
 fn begin_post_with_cash_observation(
     db: &mut rusqlite::Connection,
+    phases: &mut super::owner::WritePhases,
     installation: String,
     campaign: String,
     mut request: NativePostRequest,
     cash: Option<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
 ) -> StoreResult<NativePostDecision> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    require_verified_live_finance_authority(&tx, &installation)?;
+    let tx = phases.begin(db)?;
+    phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
     // Identify the actual reservation with an indexed lookup. Preserve the
@@ -628,9 +672,7 @@ fn begin_post_with_cash_observation(
             )? {
                 // Preserve risk stops only under the current policy. No
                 // RiskBook or AccountStore POST transition has been attempted.
-                tx.commit().map_err(|_| {
-                    StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-                })?;
+                phases.commit(tx)?;
                 return Ok(NativePostDecision::Denied { reason });
             }
         }
@@ -677,9 +719,7 @@ fn begin_post_with_cash_observation(
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(NativePostDecision::Authorized {
                 claim: CommittedVenueSend::after_commit(
                     installation,
@@ -692,9 +732,7 @@ fn begin_post_with_cash_observation(
             })
         }
         UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::Denied { reason }) => {
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(NativePostDecision::Denied { reason })
         }
         _ => Err(StoreError::Invalid("NATIVE_POST_RECEIPT_UNEXPECTED")),

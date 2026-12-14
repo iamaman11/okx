@@ -228,7 +228,7 @@ impl AccountStore {
         if intent.plan.inverse
             || intent.plan.settlement_currency != "USDT"
             || intent.plan.contract_value <= Decimal::ZERO
-            || intent.plan.operation != "open"
+            || !matches!(intent.plan.operation.as_str(), "open" | "add")
         {
             return Err(invalid());
         }

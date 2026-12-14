@@ -67,6 +67,10 @@ ENGINE_FEEDBACK = (
     "trade_service::strategies::pending_strategy_turn_does_not_delay_a_second_recovery_turn",
     "trade_service::strategies::budget_contract_tests::strategy_risk_budget_not_notional",
     "trade_service::entry_budget::tests::e1_known_quote_rejects_bad_fx_identity_and_stale_fee_equally",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_short_without_price_upper_is_durably_unsent",
+    "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_fixed_maker_short_reserves_and_sends_once",
+    "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_fixed_maker_short_full_lifecycle_and_cold_reopen",
+    "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readback_and_sends_once",
     "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_public_dated_instrument_spec_precision_and_permission",
     "source_capture::native_nav::futures_capture_tests::exact_scheduled_address_is_not_a_nearest_price",
     "portfolio::tests::futures_strategy_attribution_does_not_inflate_account_cash",
@@ -501,7 +505,7 @@ def measured_mcp_native_under_research(output):
                 or memory.get("max_active_descendants", 0) < 2
                 or memory.get("samples", 0) < 2
                 or memory.get("peak_sampled_sum_rss_bytes", 0) <= 0
-                or memory.get("source") != "linux_procfs_task_children_and_status"
+                or memory.get("source") not in ("linux_procfs_task_children_and_status", "linux_procfs_status_ppid")
                 or memory.get("budget_status") != "NOT_PROVEN"
                 or memory.get("rss_hard_limit_enforced") is not False
                 or not isinstance(io, dict)

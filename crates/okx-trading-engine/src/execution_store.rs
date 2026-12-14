@@ -269,13 +269,13 @@ impl ExecutionStore {
     }
     pub async fn cursor(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         source: String,
         partition: String,
     ) -> StoreResult<Option<okx_trade_execution::SourceCursor>> {
         let Self { owner, account } = self;
         owner
-            .source_cursor(account.wire.clone(), source, partition)
+            .source_cursor(deadline, account.wire.clone(), source, partition)
             .await
     }
     /// Look up an operation using an operation ID, not an intent lookup.
@@ -328,15 +328,15 @@ impl ExecutionStore {
             .operation_receipt(deadline, account.wire.clone(), id.0, hash, kind, result)
             .await
     }
-    pub async fn effective_protected_quantity(
+    pub async fn effective_protection(
         &self,
         deadline: Instant,
         intent: String,
         filled: rust_decimal::Decimal,
-    ) -> StoreResult<Option<rust_decimal::Decimal>> {
+    ) -> StoreResult<okx_trade_execution::EffectiveProtection> {
         let Self { owner, account } = self;
         owner
-            .effective_protected_quantity(deadline, account.wire.clone(), intent, filled)
+            .effective_protection(deadline, account.wire.clone(), intent, filled)
             .await
     }
     pub async fn verify_protection(
@@ -397,8 +397,9 @@ impl ExecutionStore {
     /// Durable cursor seed comes from the same account-scoped finance queue.
     pub async fn source_generation_base(&self, deadline: Instant) -> StoreResult<u64> {
         let Self { owner, account } = self;
-        let _ = deadline;
-        owner.source_generation_base(account.wire.clone()).await
+        owner
+            .source_generation_base_until(deadline, account.wire.clone())
+            .await
     }
 
     /// Durable read-only traces for both supported diagnostic projections.
@@ -485,17 +486,6 @@ impl ExecutionStore {
             .bind_entry_evidence(deadline, account.wire.clone(), quote, admission)
             .await
     }
-    pub async fn mark_reserve_attempt(
-        &self,
-        deadline: Instant,
-        intent: String,
-        key: String,
-    ) -> StoreResult<()> {
-        let Self { owner, account } = self;
-        owner
-            .mark_reserve_attempt(deadline, account.wire.clone(), intent, key)
-            .await
-    }
     /// The original account-scoped order observation is committed by the sole
     /// finance owner. Callers never select an SQL backend.
     pub async fn record_order_readback(
@@ -568,8 +558,9 @@ impl ExecutionStore {
         page: okx_trade_execution::IngestPage,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
-        let _ = deadline;
-        owner.ingest_source_page(account.wire.clone(), page).await
+        owner
+            .ingest_source_page(deadline, account.wire.clone(), page)
+            .await
     }
 
     pub async fn recovery_position_owner(
@@ -583,27 +574,6 @@ impl ExecutionStore {
         let Self { owner, account } = self;
         owner
             .recovery_position_owner(deadline, account.wire.clone(), intent)
-            .await
-    }
-
-    /// Observe the original campaign source boundary through the existing
-    /// account scope; never expose the owner's SQL connection to Execute.
-    pub async fn verify_campaign_entry_readiness(
-        &self,
-        deadline: Instant,
-        campaign: String,
-        from: i64,
-        through: i64,
-    ) -> StoreResult<()> {
-        let Self { owner, account } = self;
-        owner
-            .verify_campaign_entry_readiness(
-                deadline,
-                account.wire.clone(),
-                campaign,
-                from,
-                through,
-            )
             .await
     }
 
@@ -724,12 +694,12 @@ impl ExecutionStore {
     }
     pub async fn record_intent_outcome(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         outcome: okx_trade_execution::IntentOutcome,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .record_intent_outcome(account.wire.clone(), outcome)
+            .record_intent_outcome_before(deadline, account.wire.clone(), outcome)
             .await
     }
     pub async fn source_capture_state(
@@ -753,17 +723,20 @@ impl ExecutionStore {
     }
     pub async fn assign_capital(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         command: okx_trade_execution::CapitalAssignmentCommand,
     ) -> StoreResult<okx_trade_execution::CapitalAssignmentResult> {
         let Self { owner, account } = self;
-        owner.assign_capital(account.wire.clone(), command).await
+        owner
+            .assign_capital_before(deadline, account.wire.clone(), command)
+            .await
     }
     /// Persist the exact public source receipt produced by the existing API
     /// client. The event identity must come from an independent source;
     /// this adapter never uses the account bill posting time as that identity.
     pub async fn record_futures_event_price(
         &self,
+        deadline: Instant,
         captured: okx_api::CapturedFuturesPrice,
     ) -> StoreResult<okx_trade_execution::FuturesEventPriceReceipt> {
         use okx_trade_execution::{
@@ -772,6 +745,7 @@ impl ExecutionStore {
         let Self { owner, account } = self;
         owner
             .record_futures_event_price(
+                deadline,
                 account.wire.clone(),
                 FuturesEventPriceSource {
                     kind: match captured.kind {
@@ -798,26 +772,44 @@ impl ExecutionStore {
             .await
     }
 
+    pub async fn ingest_captured_history(
+        &self,
+        deadline: Instant,
+        fills: Vec<(
+            okx_trade_execution::CapturedFillPage,
+            okx_trade_execution::UsdConversionEvidence,
+        )>,
+        bills: Option<(
+            okx_trade_execution::CapturedBillPage,
+            okx_trade_execution::UsdConversionEvidence,
+        )>,
+    ) -> StoreResult<()> {
+        let Self { owner, account } = self;
+        owner
+            .ingest_captured_history(deadline, account.wire.clone(), fills, bills)
+            .await
+    }
+
     pub async fn ingest_captured_bills(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         input: okx_trade_execution::CapturedBillPage,
         conversion: okx_trade_execution::UsdConversionEvidence,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .ingest_captured_bills(account.wire.clone(), input, conversion)
+            .ingest_captured_bills(deadline, account.wire.clone(), input, conversion)
             .await
     }
     pub async fn ingest_captured_fills(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         input: okx_trade_execution::CapturedFillPage,
         conversion: okx_trade_execution::UsdConversionEvidence,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .ingest_captured_fills(account.wire.clone(), input, conversion)
+            .ingest_captured_fills(deadline, account.wire.clone(), input, conversion)
             .await
     }
 }

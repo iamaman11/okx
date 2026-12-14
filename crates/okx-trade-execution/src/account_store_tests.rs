@@ -364,11 +364,17 @@ fn e1_campaign_admission_requires_cached_economic_and_capture_revision() {
         })
         .unwrap();
     }
+    // Error evidence is cold-path data, not a large inline Result payload.
+    assert!(std::mem::size_of::<StoreError>() <= 128);
     // A background proof at cutoff 10 remains fresh for a caller at 11.
     s.verify_campaign_entry_readiness(&campaign, 2, 11).unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 3_011),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(evidence))
+            if *evidence == (crate::CampaignReadinessEvidence::CoverageAge {
+                covered_ms: 10,
+                target_ms: 3_011,
+            })
     ));
     s.refresh_campaign_entry_readiness(&campaign, 2, 11)
         .unwrap();
@@ -388,7 +394,7 @@ fn e1_campaign_admission_requires_cached_economic_and_capture_revision() {
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     assert!(
         s.refresh_campaign_entry_readiness(&campaign, 2, 11)
@@ -453,7 +459,7 @@ fn e1_campaign_readiness_epoch_ignores_known_intent_lifecycle_but_detects_new_fi
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     assert!(matches!(
         s.refresh_campaign_entry_readiness(&campaign, 2, 10),
@@ -463,7 +469,7 @@ fn e1_campaign_readiness_epoch_ignores_known_intent_lifecycle_but_detects_new_fi
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
 }
 
@@ -507,7 +513,7 @@ fn e1_campaign_cash_flow_not_double_counted_as_entry() {
     .unwrap();
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     s.refresh_campaign_entry_readiness(&campaign, 2, 10)
         .unwrap();
@@ -573,7 +579,7 @@ fn e1_campaign_incremental_bill_review_is_bounded_and_fail_closed_until_complete
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 10),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     let reviewed: i64 = s
         .connection
@@ -649,7 +655,7 @@ fn e1_campaign_future_event_time_cannot_be_acknowledged_early() {
     ));
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 10),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     for (source, partition) in [
         ("fills", "SPOT"),
@@ -758,7 +764,7 @@ fn e1_campaign_admission_and_one_delta_stay_bounded_across_history_scales() {
         .unwrap();
         assert!(matches!(
             s.verify_campaign_entry_readiness(&campaign, 2, 11),
-            Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+            Err(StoreError::CampaignReadiness(_))
         ));
         s.refresh_campaign_entry_readiness(&campaign, 2, 10)
             .unwrap();
@@ -890,7 +896,7 @@ fn e1_terminal_event_cursor_pages_durably_without_opening_a_partial_window() {
     assert_eq!(cursor, 4096);
     assert!(matches!(
         s.verify_campaign_entry_readiness(&campaign, 2, 11),
-        Err(StoreError::Invalid("CAMPAIGN_READINESS_STALE"))
+        Err(StoreError::CampaignReadiness(_))
     ));
     let sealed = s.seal_captured_campaign_baseline(&campaign, 2, 11).unwrap();
     assert_eq!(sealed.0, Decimal::ZERO);
@@ -1707,6 +1713,94 @@ fn e1_campaign_native_receipts_are_applied_once_with_atomic_frontier() {
             .is_err(),
         "window proof cannot be deleted"
     );
+}
+
+#[test]
+fn contract_terminal_order_readback_is_immutable_after_release() {
+    let mut s = store();
+    intent(&mut s);
+    acknowledged_entry_intent(&mut s);
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::Cancelled,
+        Decimal::ZERO,
+        7,
+    )
+    .unwrap();
+    s.acknowledge_central_release("central-key", "signed-release")
+        .unwrap();
+    let snapshot = |s: &AccountStore| {
+        s.connection
+            .query_row(
+                "SELECT i.revision,i.updated_at,o.filled_qty,r.state
+                 FROM intents i JOIN orders o USING(intent_id)
+                 JOIN risk_receipts r USING(intent_id) WHERE i.intent_id='intent'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let before = snapshot(&s);
+    assert_eq!(before.3, "RELEASED");
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::Cancelled,
+        Decimal::ZERO,
+        8,
+    )
+    .unwrap();
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_order_readback(
+            "intent",
+            "venue-order",
+            IntentState::Cancelled,
+            Decimal::new(5, 1),
+            9,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_TERMINAL_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_order_readback(
+            "intent",
+            "other-order",
+            IntentState::Cancelled,
+            Decimal::ZERO,
+            10,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_IDENTITY_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
+    s.record_outcome(
+        "intent",
+        IntentState::Cancelled,
+        Some("venue-order"),
+        "authenticated-order-readback",
+        11,
+    )
+    .unwrap();
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_outcome(
+            "intent",
+            IntentState::Cancelled,
+            Some("venue-order"),
+            "conflicting-terminal-evidence",
+            12,
+        ),
+        Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
 }
 
 #[test]
@@ -6373,6 +6467,14 @@ fn intent_with_plan_hash_and_id(
     plan_hash: &str,
     intent_id: &str,
 ) -> StoredIntent {
+    intent_with_request_identity(s, plan_hash, intent_id, "body")
+}
+fn intent_with_request_identity(
+    s: &mut AccountStore,
+    plan_hash: &str,
+    intent_id: &str,
+    request_hash: &str,
+) -> StoredIntent {
     let definition = s.ensure_manual_instance(1).unwrap();
     let d = Decision {
         decision_id: "decision".into(),
@@ -6403,7 +6505,7 @@ fn intent_with_plan_hash_and_id(
         },
         intent_id: intent_id.into(),
         idempotency_key: "request".into(),
-        request_hash: "body".into(),
+        request_hash: request_hash.into(),
         client_order_id: "stableclient".into(),
         deadline: 100,
         plan_hash: plan_hash.into(),
@@ -13124,7 +13226,13 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
             cumulative_loss_usd: std::collections::BTreeMap::from([(a_key.clone(), "0".into())]),
         };
         assert!(matches!(
-            owner.install_reported_opening(source, reported).await,
+            owner
+                .install_reported_opening(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    source,
+                    reported,
+                )
+                .await,
             Err(StoreError::Invalid("FINANCE_CUTOVER_NOT_ACCEPTED"))
         ));
         assert_eq!(
@@ -13147,7 +13255,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     );
     for (account, expected) in [(&a_key, "cursor-A"), (&b_key, "cursor-B")] {
         let cursor = owner
-            .source_cursor(account.clone(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                account.clone(),
+                "fills".into(),
+                "SWAP".into(),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -13155,7 +13268,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
         assert_eq!(cursor.watermark, 20);
         assert!(
             owner
-                .source_cursor(account.clone(), "bills".into(), "SWAP".into())
+                .source_cursor(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    account.clone(),
+                    "bills".into(),
+                    "SWAP".into()
+                )
                 .await
                 .unwrap()
                 .is_none()
@@ -13167,7 +13285,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     ));
     assert!(matches!(
         owner
-            .source_cursor("foreign-account".into(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                "foreign-account".into(),
+                "fills".into(),
+                "SWAP".into()
+            )
             .await,
         Err(StoreError::Invalid("UNIFIED_SOURCE_ACCOUNT_NOT_FOUND"))
     ));
@@ -13861,7 +13984,12 @@ async fn risk_book_contract_one_installation_finance_owner_reuses_original_impor
     );
     assert_eq!(
         reopened
-            .source_cursor(a_key.clone(), "fills".into(), "SWAP".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                a_key.clone(),
+                "fills".into(),
+                "SWAP".into()
+            )
             .await
             .unwrap()
             .unwrap()

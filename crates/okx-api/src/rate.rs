@@ -120,6 +120,9 @@ pub struct RateBudgetSnapshot {
     pub next_subaccount_limit_per_2s: Option<u32>,
     pub exchange_rate_limit_observed_at_ms: Option<u64>,
     pub last_throttle: Option<RateThrottleEvidence>,
+    pub late_wakeups: u64,
+    pub total_local_wait_us: u64,
+    pub local_wait_count: u64,
 }
 
 #[derive(Debug, Default)]
@@ -135,6 +138,9 @@ struct RateBudgetState {
     next_subaccount_limit_per_2s: Option<u32>,
     exchange_rate_limit_observed_at_ms: Option<u64>,
     last_throttle: Option<RateThrottleEvidence>,
+    late_wakeups: u64,
+    total_local_wait_us: u64,
+    local_wait_count: u64,
 }
 
 impl Default for RateBudgetState {
@@ -145,6 +151,9 @@ impl Default for RateBudgetState {
             next_subaccount_limit_per_2s: None,
             exchange_rate_limit_observed_at_ms: None,
             last_throttle: None,
+            late_wakeups: 0,
+            total_local_wait_us: 0,
+            local_wait_count: 0,
         }
     }
 }
@@ -181,31 +190,39 @@ impl RateBudget {
         }
     }
 
-    /// Read-only analytics may wait for the SAME native rate-domain capacity.
-    /// No HTTP attempt is sent during the wait; exchange responses are never retried.
-    /// This is opt-in and does not change private/trading request admission.
+    /// Only opted-in reads may wait for local capacity. A zero budget still
+    /// allows one immediate attempt. No request is sent or retried here.
     pub async fn admit_wait(
         &self,
         plan: &RateRequestPlan,
         max_wait: Duration,
     ) -> Result<(), Box<RateThrottleEvidence>> {
         let started = Instant::now();
-        loop {
-            match self.admit(plan) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    if e.source != RateThrottleSource::LocalBudget || e.request_sent {
-                        return Err(e);
-                    }
-                    let remaining = max_wait.saturating_sub(started.elapsed());
-                    let delay = Duration::from_millis(e.local_defer_ms);
-                    if delay.is_zero() || delay > remaining {
-                        return Err(e);
-                    }
-                    tokio::time::sleep(delay).await;
-                }
+        let mut result = self.admit(plan);
+        while let Err(e) = result {
+            let delay = Duration::from_millis(e.local_defer_ms);
+            if e.source != RateThrottleSource::LocalBudget
+                || e.request_sent
+                || delay.is_zero()
+                || delay >= max_wait.saturating_sub(started.elapsed())
+            {
+                return Err(e);
             }
+            let waiting = Instant::now();
+            tokio::time::sleep(delay).await;
+            // Delayed polling and contention count against the same budget.
+            // Check under the window lock, before consuming a released slot.
+            let mut state = self.lock_state();
+            let now = Instant::now();
+            state.local_wait_count += 1;
+            state.total_local_wait_us += now.duration_since(waiting).as_micros() as u64;
+            if now.duration_since(started) >= max_wait {
+                state.late_wakeups += 1;
+                return Err(e);
+            }
+            result = Self::admit_locked(&mut state, plan, now);
         }
+        Ok(())
     }
 
     pub fn public_rest_plan(&self, path: &str, params: &[(&str, String)]) -> RateRequestPlan {
@@ -359,7 +376,8 @@ impl RateBudget {
     }
 
     pub fn admit(&self, plan: &RateRequestPlan) -> Result<(), Box<RateThrottleEvidence>> {
-        self.admit_at(plan, Instant::now())
+        let mut state = self.lock_state();
+        Self::admit_locked(&mut state, plan, Instant::now())
     }
 
     pub fn record_exchange_throttle(
@@ -420,15 +438,26 @@ impl RateBudget {
             next_subaccount_limit_per_2s: state.next_subaccount_limit_per_2s,
             exchange_rate_limit_observed_at_ms: state.exchange_rate_limit_observed_at_ms,
             last_throttle: state.last_throttle.clone(),
+            late_wakeups: state.late_wakeups,
+            total_local_wait_us: state.total_local_wait_us,
+            local_wait_count: state.local_wait_count,
         }
     }
 
+    #[cfg(test)]
     fn admit_at(
         &self,
         plan: &RateRequestPlan,
         now: Instant,
     ) -> Result<(), Box<RateThrottleEvidence>> {
-        let mut state = self.lock_state();
+        Self::admit_locked(&mut self.lock_state(), plan, now)
+    }
+
+    fn admit_locked(
+        state: &mut RateBudgetState,
+        plan: &RateRequestPlan,
+        now: Instant,
+    ) -> Result<(), Box<RateThrottleEvidence>> {
         let mut constraining: Option<(&RateWindowSpec, u64)> = None;
 
         for spec in &plan.domains {
@@ -671,6 +700,28 @@ mod tests {
             .await
             .unwrap();
         assert!(started.elapsed() >= Duration::from_millis(1_500));
+    }
+
+    #[tokio::test]
+    async fn delayed_wakeup_does_not_consume_a_released_slot_after_expiry() {
+        let budget = RateBudget::new();
+        let mut plan = budget.private_rest_plan("/api/v5/trade/orders-algo-pending", &[]);
+        plan.domains[0].max_requests = 1;
+        plan.domains[0].window_ms = 50;
+        budget.admit(&plan).unwrap();
+        let wait = budget.admit_wait(&plan, Duration::from_millis(100));
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        // Resume only after BOTH the venue window and our caller budget expire.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let error = wait.await.unwrap_err();
+        assert_eq!(error.source, RateThrottleSource::LocalBudget);
+        assert!(!error.request_sent);
+        let snapshot = budget.snapshot();
+        assert_eq!(snapshot.local_wait_count, 1);
+        assert_eq!(snapshot.late_wakeups, 1);
+        assert!(snapshot.total_local_wait_us >= 100_000);
+        budget.admit(&plan).expect("next caller has a free slot");
     }
 
     #[test]

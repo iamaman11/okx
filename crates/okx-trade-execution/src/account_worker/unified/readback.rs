@@ -112,8 +112,20 @@ impl UnifiedFinanceHandle {
     /// Resume the original observer generation from this account only.
     /// Reading a missing account is an error, never a fresh generation zero.
     pub async fn source_generation_base(&self, account: String) -> StoreResult<u64> {
+        self.source_generation_base_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account,
+        )
+        .await
+    }
+
+    pub async fn source_generation_base_until(
+        &self,
+        until: std::time::Instant,
+        account: String,
+    ) -> StoreResult<u64> {
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             AccountStore::source_generation_base_sql(db, Some((&installation, &account)))
         })
         .await
@@ -123,12 +135,13 @@ impl UnifiedFinanceHandle {
     /// account-local writable connection escapes to the source observer.
     pub async fn source_cursor(
         &self,
+        deadline: std::time::Instant,
         account: String,
         source: String,
         partition: String,
     ) -> StoreResult<Option<crate::SourceCursor>> {
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(deadline), move |db| {
             AccountStore::scoped_source_cursor_sql(db, &installation, &account, &source, &partition)
         })
         .await
@@ -169,11 +182,23 @@ impl UnifiedFinanceHandle {
         &self,
         campaign: String,
     ) -> StoreResult<UnifiedFinanceCampaignSummary> {
+        self.campaign_summary_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+        )
+        .await
+    }
+
+    pub async fn campaign_summary_until(
+        &self,
+        until: std::time::Instant,
+        campaign: String,
+    ) -> StoreResult<UnifiedFinanceCampaignSummary> {
         if campaign.is_empty() {
             return Err(StoreError::Invalid("UNIFIED_FINANCE_CAMPAIGN_EMPTY"));
         }
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
             let original =
                 crate::risk::read_unified_campaign_summary(&tx, &installation, &campaign)
@@ -231,11 +256,25 @@ impl UnifiedFinanceHandle {
         campaign: String,
         account_key: String,
     ) -> StoreResult<crate::risk::AccountReadback> {
+        self.account_summary_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+            account_key,
+        )
+        .await
+    }
+
+    async fn account_summary_until(
+        &self,
+        until: std::time::Instant,
+        campaign: String,
+        account_key: String,
+    ) -> StoreResult<crate::risk::AccountReadback> {
         if campaign.is_empty() || account_key.is_empty() {
             return Err(StoreError::Invalid("UNIFIED_FINANCE_ACCOUNT_SCOPE_INVALID"));
         }
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
             let readback = crate::risk::read_unified_campaign_account_summary(
                 &tx,
@@ -258,8 +297,26 @@ impl UnifiedFinanceHandle {
         campaign: String,
         account_key: String,
     ) -> StoreResult<UnifiedFinanceAccountReadback> {
-        let original = self.account_summary(campaign, account_key).await?;
-        Ok(UnifiedFinanceAccountReadback {
+        self.account_summary(campaign, account_key)
+            .await
+            .map(Self::project_account_summary)
+    }
+
+    pub async fn stopped_account_summary_until(
+        &self,
+        until: std::time::Instant,
+        campaign: String,
+        account_key: String,
+    ) -> StoreResult<UnifiedFinanceAccountReadback> {
+        self.account_summary_until(until, campaign, account_key)
+            .await
+            .map(Self::project_account_summary)
+    }
+
+    fn project_account_summary(
+        original: crate::risk::AccountReadback,
+    ) -> UnifiedFinanceAccountReadback {
+        UnifiedFinanceAccountReadback {
             account_key: original.account_key,
             policy_revision: original.policy_revision,
             book_sequence: original.book_sequence,
@@ -268,7 +325,7 @@ impl UnifiedFinanceHandle {
             reserved_loss_usd: original.reserved_loss_usd,
             cumulative_loss_usd: original.cumulative_loss_usd,
             latest_activity_ms: original.latest_activity_ms,
-        })
+        }
     }
 
     /// Missing or foreign reservation is None (UNKNOWN), never an
@@ -279,8 +336,24 @@ impl UnifiedFinanceHandle {
         reservation_key: String,
         plan_sha256: String,
     ) -> StoreResult<Option<UnifiedFinanceReservationReadback>> {
+        self.stopped_inspect_reservation_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+            reservation_key,
+            plan_sha256,
+        )
+        .await
+    }
+
+    pub async fn stopped_inspect_reservation_until(
+        &self,
+        until: std::time::Instant,
+        campaign: String,
+        reservation_key: String,
+        plan_sha256: String,
+    ) -> StoreResult<Option<UnifiedFinanceReservationReadback>> {
         let found = self
-            .inspect_reservation(campaign, reservation_key, plan_sha256)
+            .inspect_reservation_until(until, campaign, reservation_key, plan_sha256)
             .await?;
         Ok(found.map(|original| {
             use crate::risk::model::RiskEntryState;

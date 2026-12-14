@@ -47,6 +47,19 @@ impl UnifiedFinanceHandle {
         hash: String,
         kind: String,
     ) -> StoreResult<bool> {
+        if id.starts_with(AccountStore::REDUCE_ALLOCATION_PREFIX)
+            || kind == AccountStore::REDUCE_ALLOCATION_KIND
+        {
+            return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
+        }
+        if id.starts_with("protection-shrink:")
+            || matches!(
+                kind.as_str(),
+                "protection_shrink" | "protection_shrink_verified"
+            )
+        {
+            return Err(StoreError::Invalid("PROTECTION_SHRINK_OWNER_ONLY"));
+        }
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -75,10 +88,23 @@ impl UnifiedFinanceHandle {
         kind: String,
         result: String,
     ) -> StoreResult<OperationReceipt> {
+        if id.starts_with(AccountStore::REDUCE_ALLOCATION_PREFIX)
+            || kind == AccountStore::REDUCE_ALLOCATION_KIND
+        {
+            return Err(StoreError::Invalid("REDUCE_ALLOCATION_OWNER_ONLY"));
+        }
+        if id.starts_with("protection-shrink:")
+            || matches!(
+                kind.as_str(),
+                "protection_shrink" | "protection_shrink_verified"
+            )
+        {
+            return Err(StoreError::Invalid("PROTECTION_SHRINK_OWNER_ONLY"));
+        }
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.OperationReceipt", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
             let receipt = AccountStore::operation_receipt_sql(
                 &tx,
                 Some((&installation, &account)),
@@ -88,9 +114,7 @@ impl UnifiedFinanceHandle {
                 &result,
                 super::opening_ingress::owner_now_ms()?,
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(receipt)
         })
         .await

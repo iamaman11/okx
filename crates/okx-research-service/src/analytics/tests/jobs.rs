@@ -115,7 +115,7 @@ fn explicit_retention_pin_is_durable_typed_idempotent_and_does_not_revive_old_re
     assert_eq!(jobs.retention_stats().unwrap().pinned_jobs, 1);
     drop(jobs);
 
-    let restarted = reopen_after_root_release(file);
+    let restarted = Jobs::open(file).unwrap();
     assert!(restarted.retention_inspect(&id).unwrap().pinned);
     let unpinned = restarted.retention_pin(&id, false).unwrap();
     assert!(!unpinned.pinned);
@@ -261,25 +261,6 @@ fn path(label: &str) -> PathBuf {
             jiff::Timestamp::now().as_nanosecond()
         ))
         .join("catalog.sqlite")
-}
-
-// The owner is already dropped. Allow a bounded OS lock-release delay, but
-// never tolerate a retained owner or a different catalog initialization error.
-fn reopen_after_root_release(file: PathBuf) -> Jobs {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-    loop {
-        match Jobs::open(file.clone()) {
-            Ok(jobs) => return jobs,
-            Err(error) if error == "RESEARCH_ROOT_LOCKED" => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "research catalog root lock remained held after owner drop"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(error) => panic!("research catalog did not unlock after owner drop: {error}"),
-        }
-    }
 }
 
 #[test]
@@ -854,8 +835,13 @@ fn c17_terminal_manifest_survives_restart_and_rejects_late_overwrite() {
     );
     assert!(matches!(Jobs::open(file.clone()), Err(e) if e == "RESEARCH_ROOT_LOCKED"));
     assert_eq!(std::sync::Arc::strong_count(&original._root_lock), 1);
+    // Duplicate the file description without a fork scheduling race.
+    #[cfg(unix)]
+    let inherited = original._root_lock.0.try_clone().unwrap();
     drop(original);
-    let restarted = reopen_after_root_release(file);
+    let restarted = Jobs::open(file).unwrap();
+    #[cfg(unix)]
+    drop(inherited);
     assert_eq!(restarted.get("c17-id").unwrap().state, State::Completed);
     assert_eq!(restarted.get("c17-id").unwrap().artifact, saved.artifact);
     assert!(
@@ -902,7 +888,7 @@ fn c17_restart_interrupts_incomplete_without_resurrecting_it() {
     // to tolerate the next open failing.
     assert_eq!(std::sync::Arc::strong_count(&before._root_lock), 1);
     drop(before);
-    let after = reopen_after_root_release(file);
+    let after = Jobs::open(file).unwrap();
     assert_eq!(after.get("queued").unwrap().state, State::Interrupted);
     assert_eq!(after.get("running").unwrap().state, State::Interrupted);
     assert_eq!(
@@ -926,6 +912,66 @@ fn c17_restart_interrupts_incomplete_without_resurrecting_it() {
             .unwrap()
             .1
     );
+}
+
+#[test]
+fn failed_startup_recovery_does_not_publish_partial_catalog_changes() {
+    let file = path("startup-atomic-recovery");
+    let jobs = Jobs::open(file.clone()).unwrap();
+    jobs.enqueue("startup-key".into(), "startup-job".into())
+        .unwrap();
+    {
+        let db = jobs.db.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO research_signal_outbox(signal_key,admitted_ms,expires_ms,result)
+                VALUES('pending-signal',1,2,NULL);
+             CREATE TRIGGER reject_startup_recovery BEFORE UPDATE OF state ON research_jobs
+                BEGIN SELECT RAISE(ABORT,'fixture startup recovery refusal'); END;",
+        )
+        .unwrap();
+    }
+    drop(jobs);
+
+    // The pending outbox deletion precedes job interruption in the original
+    // startup sequence. A failure at interruption must publish neither.
+    assert!(
+        matches!(Jobs::open(file.clone()), Err(e) if e.contains("fixture startup recovery refusal"))
+    );
+    let db = Connection::open(&file).unwrap();
+    let pending: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM research_signal_outbox WHERE signal_key='pending-signal'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 1);
+    let state: String = db
+        .query_row(
+            "SELECT state FROM research_jobs WHERE id='startup-job'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "queued");
+    db.execute_batch("DROP TRIGGER reject_startup_recovery")
+        .unwrap();
+    drop(db);
+
+    let reopened = Jobs::open(file).unwrap();
+    assert_eq!(
+        reopened.get("startup-job").unwrap().state,
+        State::Interrupted
+    );
+    let pending: i64 = reopened
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM research_signal_outbox", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 0);
 }
 
 #[test]

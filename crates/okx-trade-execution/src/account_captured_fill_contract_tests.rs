@@ -47,20 +47,21 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
     };
     let mut a = store_with_account("captured-A");
     let mut b = store_with_account("captured-B");
-    for (store, order) in [(&mut a, "order-A"), (&mut b, "order-B")] {
+    for store in [&mut a, &mut b] {
         intent(store);
         reserve(store);
         assert!(store.begin_post("intent", 1, 4).unwrap());
-        store
-            .record_outcome(
-                "intent",
-                IntentState::Acknowledged,
-                Some(order),
-                "fixture-ack",
-                5,
-            )
-            .unwrap();
     }
+    a.record_outcome(
+        "intent",
+        IntentState::Acknowledged,
+        Some("order-A"),
+        "fixture-ack",
+        5,
+    )
+    .unwrap();
+    // B deliberately remains POSTING: the authenticated source can arrive
+    // before its Create acknowledgement, through the original client ID.
     // Legacy production entrypoint uses the SAME binder as the unified command.
     for _ in 0..2 {
         a.ingest_captured_fills(&captured("order-A", "same-trade"), &fx)
@@ -101,6 +102,68 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
             UnifiedFinanceWriteReceipt::SourcePageIngested
         ));
     }
+    let scope = Some(("installation", "captured-B"));
+    let original = AccountStore::find_intent_sql(&tx, scope, "intent_id", "intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.state, IntentState::Posting);
+    assert!(original.exchange_order_id.is_none());
+    assert_eq!(
+        tx.query_row::<String, _, _>(
+            "SELECT intent_id FROM fills WHERE account_key='captured-B' AND exchange_order_id='order-B'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap(),
+        "intent"
+    );
+    let before = tx.total_changes();
+    assert!(matches!(
+        AccountStore::record_outcome_sql_transaction(
+            &tx,
+            scope,
+            "intent",
+            IntentState::Acknowledged,
+            Some("order-A"),
+            "exchange-ack",
+            8,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_FILL_IDENTITY_CONFLICT"))
+    ));
+    assert_eq!(tx.total_changes(), before, "conflicting ACK must not write");
+    let unchanged = AccountStore::find_intent_sql(&tx, scope, "intent_id", "intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.revision, original.revision);
+    assert_eq!(unchanged.state, IntentState::Posting);
+    assert!(unchanged.exchange_order_id.is_none());
+
+    // Matching ACK is still accepted, despite the sibling account having
+    // the same local intent/client IDs and a different venue order.
+    AccountStore::record_outcome_sql_transaction(
+        &tx,
+        scope,
+        "intent",
+        IntentState::Acknowledged,
+        Some("order-B"),
+        "exchange-ack",
+        8,
+    )
+    .unwrap();
+    let acknowledged = AccountStore::find_intent_sql(&tx, scope, "intent_id", "intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acknowledged.state, IntentState::Acknowledged);
+    assert_eq!(acknowledged.exchange_order_id.as_deref(), Some("order-B"));
+    let sibling = AccountStore::find_intent_sql(
+        &tx,
+        Some(("installation", "captured-A")),
+        "intent_id",
+        "intent",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(sibling.exchange_order_id.as_deref(), Some("order-A"));
     for account in ["captured-A", "captured-B"] {
         assert_eq!(tx.query_row::<String,_,_>("SELECT intent_id FROM fills WHERE installation_id='installation' AND account_key=?1 AND trade_id='same-trade'",[account],|r|r.get(0)).unwrap(),"intent");
         assert_eq!(tx.query_row::<String,_,_>("SELECT campaign_loss FROM account_policy WHERE installation_id='installation' AND account_key=?1",[account],|r|r.get(0)).unwrap(),"0.01");

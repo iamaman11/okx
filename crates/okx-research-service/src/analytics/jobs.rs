@@ -167,6 +167,16 @@ impl ResultRetirement {
     }
 }
 
+/// Release the root lease explicitly on every exit after acquisition,
+/// including failed catalog initialization. A temporary inherited OS handle
+/// must not keep the original exclusive lock alive after its owner exits.
+struct CatalogRootLease(std::fs::File);
+impl Drop for CatalogRootLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The SQLite connection is the sole metadata owner. The in-memory map contains
 /// only cancellers for currently running requests. The diagnostic projection
 /// retains bounded, non-authoritative observations, never the complete catalog.
@@ -174,7 +184,7 @@ impl ResultRetirement {
 pub struct Jobs {
     db: Arc<Mutex<Connection>>,
     producer: Option<crate::producer::Producer>,
-    _root_lock: Arc<std::fs::File>,
+    _root_lock: Arc<CatalogRootLease>,
     cancel: Arc<Mutex<BTreeMap<String, Arc<super::cpu_executor::Cancel>>>>,
     diagnostic: Arc<job_diagnostics::Projection>,
     draining: Arc<AtomicBool>,
@@ -247,6 +257,7 @@ impl Jobs {
         root_lock
             .try_lock()
             .map_err(|_| "RESEARCH_ROOT_LOCKED".to_string())?;
+        let root_lock = CatalogRootLease(root_lock);
         let mut connection = if existing {
             use rusqlite::OpenFlags;
             Connection::open_with_flags(
@@ -295,8 +306,23 @@ impl Jobs {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  PRAGMA foreign_keys=ON;
-                 PRAGMA busy_timeout=100;
-                 CREATE TABLE IF NOT EXISTS research_jobs(
+                 PRAGMA busy_timeout=100;",
+            )
+            .map_err(|e| e.to_string())?;
+        // Schema setup, original restart recovery and incremental migration
+        // form one atomic publication under the already verified root lease.
+        // Do not autocommit every CREATE/DELETE/UPDATE separately.
+        let started = std::time::Instant::now();
+        tracing::info!(
+            stage = "catalog_schema_recovery",
+            "research startup phase started"
+        );
+        let migration = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        migration
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS research_jobs(
                     id TEXT PRIMARY KEY,
                     request_hash TEXT NOT NULL,
                     idempotency_key TEXT NOT NULL UNIQUE,
@@ -350,9 +376,6 @@ impl Jobs {
             )
             .map_err(|e| e.to_string())?;
         // Existing catalogs gain only a metadata reference; immutable result roots stay unchanged.
-        let migration = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
         let has_decision = migration
             .prepare("PRAGMA table_info(research_jobs)")
             .map_err(|e| e.to_string())?
@@ -442,6 +465,11 @@ impl Jobs {
             )
             .map_err(|e| e.to_string())?;
         migration.commit().map_err(|e| e.to_string())?;
+        tracing::info!(
+            stage = "catalog_schema_recovery",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "research startup phase completed"
+        );
         let diagnostic = Arc::new(job_diagnostics::Projection::default());
         diagnostic.restore(&connection);
         Ok(Self {

@@ -1207,7 +1207,9 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     assert.match(regression, new RegExp(`'--skip','trade_service::terminal_release::tests::${witness}'`));
   }
   assert.match(regression, /name: Serial terminal release source-frontier regression/);
-  assert.match(regression, /cargo test --locked -p okx-trading-engine --lib trade_service::terminal_release::tests::stale_ -- --test-threads 1/);
+  assert.match(regression, /cargo test --locked -p okx-trading-engine --lib trade_service::terminal_release::tests::stale_ -- --test-threads 1 --show-output/);
+  assert.match(regression, /NATIVE_TERMINAL_SOURCE_WRITE_PHASES observed=/);
+  assert.match(regression, /\$phases \| Select-Object -First 100 \| Out-Host/);
   assert.match(regression, /2 passed; 0 failed;/);
   assert.match(regression, /BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED/);
   const terminalWitness = 'trade_service::terminal_release::tests::missing_real_sql_reservation_denies_opening_but_not_reduction';
@@ -2168,6 +2170,10 @@ assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
   'RESEARCH_CACHE_PRIME_MUST_NOT_BE_SILENTLY_DISABLED');
 assert.throws(() => validate(source.replace('BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED',
   'WE_DID_NOT_VERIFY_THE_TWO_TESTS'), workflows));
+assert.throws(() => validate(source.replace(
+  'trade_service::terminal_release::tests::stale_ -- --test-threads 1 --show-output',
+  'trade_service::terminal_release::tests::stale_ -- --test-threads 1'), workflows),
+  'TERMINAL_SOURCE_SUCCESS_PHASES_MUST_BE_OBSERVABLE');
 for (const [before, after] of [
   ['TERMINAL_NO_RESERVATION_WITNESS_REQUIRED', 'TERMINAL_WITNESS_SKIPPED'],
   ['missing_real_sql_reservation_denies_opening_but_not_reduction', 'irrelevant_test'],

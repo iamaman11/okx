@@ -60,7 +60,7 @@ impl AccountStore {
     ) -> StoreResult<()> {
         let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
-        let (proof, instrument, request_hash) = match product {
+        let (proof, request_hash) = match product {
             TradeIntentReadback::CashSpotSale(intent) => (
                 Self::cash_sale_terminal_proof_sql(
                     tx,
@@ -71,27 +71,48 @@ impl AccountStore {
                     venue_at,
                 )?
                 .0,
-                intent.instrument_id,
                 intent.request_hash,
             ),
-            TradeIntentReadback::Contract(intent) => (
-                Self::local_terminal_close_evidence_sql(tx, scope, id, order_id, filled, venue_at)?
-                    .4,
-                intent.instrument_id,
-                intent.request_hash,
-            ),
+            TradeIntentReadback::Contract(intent) => {
+                let proof = Self::local_terminal_close_evidence_sql(
+                    tx, scope, id, order_id, filled, venue_at,
+                )?
+                .4;
+                Self::require_local_contract_flat_sql(tx, scope, &intent)?;
+                (proof, intent.request_hash)
+            }
             TradeIntentReadback::CashSpot(_) => {
                 return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
             }
         };
-        // A dated reduction may have a valid execution proof while its
-        // position still awaits a lifecycle reconciliation. Do not release
-        // the local marker until the original owner has projected all fills.
-        if crate::finance::LinearUsdtContract::parse(&instrument)
-            .is_some_and(crate::finance::LinearUsdtContract::is_dated)
+        Self::acknowledge_local_terminal_proof_sql(tx, scope, id, &request_hash, &proof, now)
+    }
+
+    /// Flat completion must be proved again inside the original SQL write
+    /// transaction for both contract products. A venue snapshot observed by
+    /// Engine before this transaction cannot exclude a newly projected lot.
+    fn require_local_contract_flat_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        intent: &StoredIntent,
+    ) -> StoreResult<()> {
+        let dated = crate::finance::LinearUsdtContract::parse(&intent.instrument_id)
+            .is_some_and(crate::finance::LinearUsdtContract::is_dated);
+        let reason = if dated {
+            "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED"
+        } else {
+            "LOCAL_CLOSE_POSITION_UNRECONCILED"
+        };
+        let lots = Self::active_lots_sql(tx, scope, &intent.instrument_id)?;
+        if intent.plan.operation == "reduce"
+            && lots.iter().any(|lot| lot.remaining_qty > Decimal::ZERO)
         {
-            let (installation, account) =
-                scope.ok_or(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"))?;
+            return Err(StoreError::Invalid("LOCAL_REDUCE_PROTECTION_REQUIRED"));
+        }
+        if lots.iter().any(|lot| lot.remaining_qty != Decimal::ZERO) {
+            return Err(StoreError::Invalid(reason));
+        }
+        if let Some((installation, account)) = scope {
             let unresolved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
                  USING(installation_id,account_key,fill_id)
@@ -99,16 +120,16 @@ impl AccountStore {
                  OR EXISTS(SELECT 1 FROM position_lots
                  WHERE installation_id=?1 AND account_key=?2 AND instrument_id=?3
                  AND remaining_qty<>'0')",
-                params![installation, account, instrument],
+                params![installation, account, intent.instrument_id],
                 |r| r.get(0),
             )?;
             if unresolved {
-                return Err(StoreError::Invalid(
-                    "LOCAL_CLOSE_FUTURES_POSITION_UNRECONCILED",
-                ));
+                return Err(StoreError::Invalid(reason));
             }
+        } else if dated {
+            return Err(StoreError::Invalid("LOCAL_CLOSE_TERMINAL_PROOF_INVALID"));
         }
-        Self::acknowledge_local_terminal_proof_sql(tx, scope, id, &request_hash, &proof, now)
+        Ok(())
     }
 
     pub(super) fn acknowledge_local_terminal_proof_sql(
@@ -331,7 +352,7 @@ impl AccountStore {
             verify(&fill)?;
             let source_bill =
                 Self::verified_spot_fill_bill_id_sql(db, Some(scope), &fill, Some(client))?
-                    .ok_or_else(invalid)?;
+                    .ok_or(StoreError::Invalid("SPOT_SALE_FILL_BILL_UNVERIFIED"))?;
             let (bill, bill_at) =
                 Self::cash_sale_fee_bill_sql(db, scope, &fill, &source_bill, bill_through)?;
             if !bills.insert(bill.clone()) {
@@ -344,7 +365,7 @@ impl AccountStore {
             proof_rows.push((fill, bill, bill_at));
         }
         if total != filled {
-            return Err(invalid());
+            return Err(StoreError::Invalid("SPOT_SALE_FILL_TOTAL_MISMATCH"));
         }
         // Additional money events for this order, including late arrivals,
         // must not be silently excluded from the fixed terminal receipt.
@@ -910,6 +931,46 @@ impl AccountStore {
                     |r| r.get(0),
                 )?;
                 if unsent {
+                    continue;
+                }
+                // A proven post-claim abandonment has no venue execution.
+                // Keep the original BEGIN_POST history and verify the exact
+                // local release before excluding it from sold-base totals.
+                if let Some(proof) =
+                    Self::unsent_release_receipt_sql(tx, Some(scope.0), scope.1, &sale_id)?
+                {
+                    let receipt = Self::reservation_receipt_sql(
+                        tx,
+                        Some(scope),
+                        &sale_id,
+                        CentralReceiptView::Retained,
+                    )?
+                    .ok_or_else(denied)?;
+                    let release = Self::operation_sql(
+                        tx,
+                        Some(scope),
+                        &format!("central-release:{}", proof.reservation_key),
+                    )?
+                    .ok_or_else(denied)?;
+                    let encoded = serde_json::to_vec(&proof).map_err(|_| denied())?;
+                    let expected = format!("local-unsent-sql:{:x}", Sha256::digest(encoded));
+                    let released: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM risk_receipts WHERE installation_id=?1
+                         AND account_key=?2 AND intent_id=?3 AND state='RELEASED'
+                         AND reservation_key='local:'||intent_id)",
+                        params![scope.0, scope.1, sale_id],
+                        |row| row.get(0),
+                    )?;
+                    if !released
+                        || proof.reservation_key != format!("local:{sale_id}")
+                        || receipt.reservation_key != proof.reservation_key
+                        || release.kind != "CENTRAL_RELEASE"
+                        || release.request_hash != receipt.receipt_hash
+                        || release.result_ref != expected
+                        || release.committed_at >= read_floor
+                    {
+                        return Err(denied());
+                    }
                     continue;
                 }
                 let terminal =

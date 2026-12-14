@@ -12,11 +12,15 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{SyncSender, TrySendError, sync_channel},
+        mpsc::{SyncSender, sync_channel},
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, watch};
+mod queue;
+mod write;
+pub(super) use write::WritePhases;
+
 type FinanceJob = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 
 pub(super) struct FinanceWorkerOwner {
@@ -24,6 +28,22 @@ pub(super) struct FinanceWorkerOwner {
     terminated: watch::Receiver<bool>,
     shutdown_phase: watch::Receiver<crate::account_worker::FinanceShutdownPhase>,
     timings: Arc<super::super::SqlTimingCounters>,
+}
+
+/// Complete the final Native checkpoint under the original writer lease.
+/// SQLite returns BUSY in the result row even when the SQL statement succeeds.
+pub(super) fn checkpoint_native_wal(db: &rusqlite::Connection) -> StoreResult<()> {
+    let (busy, log, checkpointed): (i64, i64, i64) =
+        db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_BUSY"));
+    }
+    if log != 0 || checkpointed != 0 {
+        return Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_UNVERIFIED"));
+    }
+    Ok(())
 }
 
 impl UnifiedFinanceHandle {
@@ -89,6 +109,10 @@ impl UnifiedFinanceHandle {
         std::thread::Builder::new()
             .name("okx-finance-sql".into())
             .spawn(move || {
+                let native = !matches!(
+                    &startup_mode,
+                    super::owner_startup::Startup::StoppedImport { .. }
+                );
                 let startup =
                     super::owner_startup::open(&runtime_root, &startup_installation, startup_mode);
                 let (mut db, lease, mode_lease) = match startup {
@@ -104,8 +128,56 @@ impl UnifiedFinanceHandle {
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
+                let close_started = Instant::now();
+                let mut checkpoint_time = Duration::ZERO;
+                let mut configure_time = Duration::ZERO;
+                if native {
+                    // Drain already completed. Preserve FULL durability and
+                    // the persistent WAL files; require SQLite's own explicit
+                    // successful truncate before claiming a clean shutdown.
+                    phase_tx.send_replace(FinanceShutdownPhase::CheckpointingWal);
+                    let started = Instant::now();
+                    let checkpoint = checkpoint_native_wal(&db);
+                    checkpoint_time = started.elapsed();
+                    if let Err(error) = checkpoint {
+                        eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=checkpoint elapsed_ms={} error={error}", checkpoint_time.as_millis());
+                        return;
+                    }
+                    // No more writes can occur. Do not repeat a checkpoint
+                    // inside sqlite3_close after its verified completion.
+                    phase_tx.send_replace(FinanceShutdownPhase::ConfiguringSqliteClose);
+                    let started = Instant::now();
+                    use rusqlite::config::DbConfig;
+                    match db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error=FINANCE_CLOSE_CONFIG_UNVERIFIED");
+                            return;
+                        }
+                        Err(error) => {
+                            eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error={error}");
+                            return;
+                        }
+                    }
+                    configure_time = started.elapsed();
+                }
                 phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
-                drop(db);
+                let started = Instant::now();
+                if let Err((connection, error)) = db.close() {
+                    eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close error={error}");
+                    drop(connection);
+                    return;
+                }
+                let elapsed = close_started.elapsed();
+                if elapsed >= Duration::from_millis(250) {
+                    eprintln!(
+                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={}",
+                        configure_time.as_millis(),
+                        started.elapsed().as_millis(),
+                        elapsed.as_millis(),
+                        checkpoint_time.as_millis()
+                    );
+                }
                 phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
                 drop(lease);
                 phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
@@ -158,83 +230,6 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
-    /// Actual observations of this installation writer, never legacy timings.
-    pub fn sql_timing(&self) -> super::super::AccountSqlTimingV1 {
-        use std::sync::atomic::Ordering;
-        let t = &self.owner.timings;
-        super::super::AccountSqlTimingV1 {
-            schema: "okx.account-sql-timing/v1",
-            observed_jobs: t.jobs.load(Ordering::Relaxed),
-            last_queue_wait_ms: t.last_queue_wait_ms.load(Ordering::Relaxed),
-            last_sql_owner_ms: t.last_sql_owner_ms.load(Ordering::Relaxed),
-            max_queue_wait_ms: t.max_queue_wait_ms.load(Ordering::Relaxed),
-            max_sql_owner_ms: t.max_sql_owner_ms.load(Ordering::Relaxed),
-        }
-    }
-
-    // One FIFO and a single Connection for all future typed account/campaign
-    // calls. Raw SQL jobs remain PRIVATE to this module; callers cannot
-    // bypass the original ledger/RiskBook business owners via this API.
-    pub(super) async fn submit<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
-    ) -> StoreResult<T> {
-        self.submit_before(None, operation).await
-    }
-
-    /// The deadline applies only BEFORE execution begins. Once the FIFO accepts
-    /// a financial job, dropping its caller never aborts a possible COMMIT.
-    /// A vanished worker/reply after enqueue is UNKNOWN, not a safe retry.
-    pub(super) async fn submit_before<T: Send + 'static>(
-        &self,
-        start_deadline: Option<Instant>,
-        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
-    ) -> StoreResult<T> {
-        if start_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"));
-        }
-        let (tx, rx) = oneshot::channel();
-        let enqueued = Instant::now();
-        let timings = self.owner.timings.clone();
-        let job: FinanceJob = Box::new(move |db| {
-            if start_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                let _ = tx.send(Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")));
-                return;
-            }
-            let started = Instant::now();
-            let result = operation(db);
-            use std::sync::atomic::Ordering;
-            let queue_ms =
-                u64::try_from(started.duration_since(enqueued).as_millis()).unwrap_or(u64::MAX);
-            let owner_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            timings.jobs.fetch_add(1, Ordering::Relaxed);
-            timings
-                .last_queue_wait_ms
-                .store(queue_ms, Ordering::Relaxed);
-            timings.last_sql_owner_ms.store(owner_ms, Ordering::Relaxed);
-            timings
-                .max_queue_wait_ms
-                .fetch_max(queue_ms, Ordering::Relaxed);
-            timings
-                .max_sql_owner_ms
-                .fetch_max(owner_ms, Ordering::Relaxed);
-            let _ = tx.send(result);
-        });
-        self.owner
-            .sender
-            .try_send(job)
-            .map_err(|error| match error {
-                TrySendError::Full(_) => StoreError::Invalid("UNIFIED_FINANCE_QUEUE_FULL"),
-                TrySendError::Disconnected(_) => {
-                    StoreError::Invalid("UNIFIED_FINANCE_WORKER_STOPPED")
-                }
-            })?;
-        // Accepted is not completed. On cancellation the worker still runs.
-        // If the one-shot is lost, only a durable identity readback may resolve it.
-        rx.await
-            .map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))?
-    }
-
     /// One typed financial write on the installation FIFO. The original
     /// source/policy/opening gates and AccountStore/RiskBook transitions are
     /// checked in the same transaction; a lost reply never permits blind replay.
@@ -242,17 +237,27 @@ impl UnifiedFinanceHandle {
         &self,
         command: UnifiedFinanceWrite,
     ) -> StoreResult<UnifiedFinanceWriteReceipt> {
+        self.apply_financial_write_before(Instant::now() + Duration::from_secs(10), command)
+            .await
+    }
+
+    pub(super) async fn apply_financial_write_before(
+        &self,
+        deadline: Instant,
+        command: UnifiedFinanceWrite,
+    ) -> StoreResult<UnifiedFinanceWriteReceipt> {
         let installation = self.installation.clone();
         // A queued mutation is safe to reject BEFORE the SQL owner starts it.
         // After start, neither a dropped caller nor a late reply can cancel the
         // transaction or authorize a blind retry of a financial/venue command.
-        self.submit_before(Some(Instant::now() + Duration::from_secs(10)), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            super::source_permission::require_command_permission(&tx, &installation, &command)?;
-            let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+        let operation_name = command.operation_name();
+        self.submit_write_before(deadline, operation_name, move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| {
+                super::source_permission::require_command_permission(&tx, &installation, &command)
             })?;
+            let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await
@@ -263,15 +268,32 @@ impl UnifiedFinanceHandle {
         account: String,
         outcome: crate::IntentOutcome,
     ) -> StoreResult<()> {
+        self.record_intent_outcome_before(
+            Instant::now() + Duration::from_secs(10),
+            account,
+            outcome,
+        )
+        .await
+    }
+
+    pub async fn record_intent_outcome_before(
+        &self,
+        deadline: Instant,
+        account: String,
+        outcome: crate::IntentOutcome,
+    ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::RecordOutcome {
-                account,
-                intent: outcome.intent_id,
-                state: outcome.state,
-                exchange_order_id: outcome.exchange_order_id,
-                evidence: outcome.evidence,
-                now: outcome.observed_at,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::RecordOutcome {
+                    account,
+                    intent: outcome.intent_id,
+                    state: outcome.state,
+                    exchange_order_id: outcome.exchange_order_id,
+                    evidence: outcome.evidence,
+                    now: outcome.observed_at,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::OutcomeRecorded => Ok(()),
@@ -284,8 +306,21 @@ impl UnifiedFinanceHandle {
         account: String,
         command: crate::CapitalAssignmentCommand,
     ) -> StoreResult<crate::CapitalAssignmentResult> {
+        self.assign_capital_before(Instant::now() + Duration::from_secs(10), account, command)
+            .await
+    }
+
+    pub async fn assign_capital_before(
+        &self,
+        deadline: Instant,
+        account: String,
+        command: crate::CapitalAssignmentCommand,
+    ) -> StoreResult<crate::CapitalAssignmentResult> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::AssignBoundCapital { account, command })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::AssignBoundCapital { account, command },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::CapitalAssignmentReported(result) => Ok(result),
@@ -316,16 +351,20 @@ impl UnifiedFinanceHandle {
     /// Source reconciliation, immutable NAV witnesses and coverage share one commit.
     pub async fn commit_reconciled_strategy_nav_with_cursor(
         &self,
+        deadline: Instant,
         account: String,
         evidence: crate::StrategyValuationEvidence,
         cursor: crate::SourceCursor,
     ) -> StoreResult<crate::StrategyValuationReconciliation> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::CommitStrategyNav {
-                account,
-                evidence,
-                cursor,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::CommitStrategyNav {
+                    account,
+                    evidence,
+                    cursor,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::StrategyNavCommitted(summary) => Ok(summary),
@@ -337,14 +376,49 @@ impl UnifiedFinanceHandle {
 
     pub async fn project_account_nav(
         &self,
+        deadline: Instant,
         account: String,
         snapshot: crate::AccountNavSnapshot,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ProjectAccountNav { account, snapshot })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectAccountNav { account, snapshot },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
+            _ => Err(StoreError::Invalid(
+                "UNIFIED_ACCOUNT_NAV_RECEIPT_UNEXPECTED",
+            )),
+        }
+    }
+
+    /// Complete the local stages after history is durable and the caller has
+    /// rechecked source generation. The original dispatcher owns the COMMIT.
+    pub async fn project_complete_capture_nav(
+        &self,
+        deadline: Instant,
+        account: String,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+    ) -> StoreResult<()> {
+        match self
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectCompleteCaptureNav {
+                    account,
+                    snapshot,
+                    conversion,
+                    deadline,
+                },
+            )
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
+            UnifiedFinanceWriteReceipt::SourcePageRejected { reason } => {
+                Err(StoreError::Invalid(reason))
+            }
             _ => Err(StoreError::Invalid(
                 "UNIFIED_ACCOUNT_NAV_RECEIPT_UNEXPECTED",
             )),
@@ -355,9 +429,17 @@ impl UnifiedFinanceHandle {
     /// An unresolved FUTURES row leaves its own marker intact and reports
     /// incomplete projection after that commit; it does not undo other products.
     /// Repeating the operation cannot reapply an acknowledged ordinary fill.
-    pub async fn project_pending_fills(&self, account: String, limit: usize) -> StoreResult<usize> {
+    pub async fn project_pending_fills(
+        &self,
+        deadline: Instant,
+        account: String,
+        limit: usize,
+    ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ProjectPendingFills { account, limit })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ProjectPendingFills { account, limit },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FillsProjected {
@@ -376,16 +458,20 @@ impl UnifiedFinanceHandle {
 
     pub async fn attribute_pending_funding(
         &self,
+        deadline: Instant,
         account: String,
         conversion: crate::UsdConversionEvidence,
         limit: usize,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::AttributePendingFunding {
-                account,
-                conversion,
-                limit,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::AttributePendingFunding {
+                    account,
+                    conversion,
+                    limit,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FundingAttributed { count } => Ok(count),
@@ -399,14 +485,15 @@ impl UnifiedFinanceHandle {
     /// Same financial owner, reconciling paired fills before the first reset.
     pub async fn reconcile_futures_active(
         &self,
+        deadline: Instant,
         account: String,
         evidence: crate::StrategyValuationEvidence,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesActive {
-                account,
-                evidence,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ReconcileFuturesActive { account, evidence },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
@@ -421,6 +508,7 @@ impl UnifiedFinanceHandle {
     /// does not accept a caller-built financial batch or authorize trading.
     pub async fn reconcile_futures_delivery(
         &self,
+        deadline: Instant,
         account: String,
         region: crate::FuturesSourceRegion,
         side: crate::finance::FuturesPositionSide,
@@ -428,13 +516,16 @@ impl UnifiedFinanceHandle {
         evidence: crate::StrategyValuationEvidence,
     ) -> StoreResult<usize> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReconcileFuturesDelivery {
-                account,
-                region,
-                side,
-                events,
-                evidence,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::ReconcileFuturesDelivery {
+                    account,
+                    region,
+                    side,
+                    events,
+                    evidence,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesPositionReconciled { projected_fills } => {
@@ -447,11 +538,15 @@ impl UnifiedFinanceHandle {
     /// Public price evidence only. No account position or monetary mutation.
     pub async fn record_futures_event_price(
         &self,
+        deadline: Instant,
         account: String,
         source: crate::FuturesEventPriceSource,
     ) -> StoreResult<crate::FuturesEventPriceReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::RecordFuturesEventPrice { account, source })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::RecordFuturesEventPrice { account, source },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(receipt) => Ok(receipt),
@@ -459,18 +554,101 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Persist the independently authenticated pages of one capture turn
+    /// with one durable COMMIT. Each page retains its original permission,
+    /// binder, cursor validation and command savepoint. A rejected page
+    /// cannot advance its frontier; successful sibling pages remain durable.
+    pub async fn ingest_captured_history(
+        &self,
+        deadline: Instant,
+        account: String,
+        fills: Vec<(crate::CapturedFillPage, crate::UsdConversionEvidence)>,
+        bills: Option<(crate::CapturedBillPage, crate::UsdConversionEvidence)>,
+    ) -> StoreResult<()> {
+        let mut partitions = std::collections::BTreeSet::new();
+        if fills.len() > 5
+            || (fills.is_empty() && bills.is_none())
+            || fills.iter().any(|(page, _)| {
+                !matches!(
+                    page.partition.as_str(),
+                    "SPOT" | "MARGIN" | "SWAP" | "FUTURES" | "OPTION"
+                ) || !partitions.insert(page.partition.as_str())
+            })
+        {
+            return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
+        }
+        let installation = self.installation.clone();
+        let operation_name = "write.IngestCapturedHistory";
+        self.submit_write_before(deadline, operation_name, move |db, phases| {
+            let tx = phases.begin(db)?;
+            let commands = fills
+                .into_iter()
+                .map(
+                    |(input, conversion)| UnifiedFinanceWrite::IngestCapturedFills {
+                        account: account.clone(),
+                        input,
+                        conversion,
+                    },
+                )
+                .chain(bills.into_iter().map(|(input, conversion)| {
+                    UnifiedFinanceWrite::IngestCapturedBills {
+                        account: account.clone(),
+                        input,
+                        conversion,
+                    }
+                }));
+            let mut first_refusal = None;
+            for command in commands {
+                phases.authorize(|| {
+                    super::source_permission::require_command_permission(
+                        &tx,
+                        &installation,
+                        &command,
+                    )
+                })?;
+                let receipt =
+                    apply_original_unified_finance_transaction(&tx, &installation, command);
+                let refusal = match receipt {
+                    Ok(UnifiedFinanceWriteReceipt::SourcePageIngested) => continue,
+                    Ok(UnifiedFinanceWriteReceipt::SourcePageRejected { reason }) => {
+                        StoreError::Invalid(reason)
+                    }
+                    Err(error @ StoreError::Invalid(_)) => error,
+                    // A storage error is not a normal source refusal. Do not
+                    // attempt to commit a potentially damaged transaction.
+                    Err(error) => return Err(error),
+                    Ok(_) => {
+                        return Err(StoreError::Invalid(
+                            "UNIFIED_SOURCE_PAGE_RECEIPT_UNEXPECTED",
+                        ));
+                    }
+                };
+                if first_refusal.is_none() {
+                    first_refusal = Some(refusal);
+                }
+            }
+            phases.commit(tx)?;
+            first_refusal.map_or(Ok(()), Err)
+        })
+        .await
+    }
+
     pub async fn ingest_captured_bills(
         &self,
+        deadline: Instant,
         account: String,
         input: crate::CapturedBillPage,
         conversion: crate::UsdConversionEvidence,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestCapturedBills {
-                account,
-                input,
-                conversion,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestCapturedBills {
+                    account,
+                    input,
+                    conversion,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
@@ -487,16 +665,20 @@ impl UnifiedFinanceHandle {
     /// transaction. No source attribution can race a separate SQL readback.
     pub async fn ingest_captured_fills(
         &self,
+        deadline: Instant,
         account: String,
         input: crate::CapturedFillPage,
         conversion: crate::UsdConversionEvidence,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestCapturedFills {
-                account,
-                input,
-                conversion,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestCapturedFills {
+                    account,
+                    input,
+                    conversion,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
@@ -540,11 +722,15 @@ impl UnifiedFinanceHandle {
     /// remains independently required before this owner can commit.
     pub async fn ingest_source_page(
         &self,
+        deadline: Instant,
         account: String,
         page: crate::IngestPage,
     ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::IngestSourcePage { account, page })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::IngestSourcePage { account, page },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::SourcePageIngested => Ok(()),
@@ -616,8 +802,20 @@ impl UnifiedFinanceHandle {
         &self,
         request: UnifiedFinanceBoundSettlement,
     ) -> StoreResult<UnifiedFinanceBoundSettlementReceipt> {
+        self.settle_bound_entry_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            request,
+        )
+        .await
+    }
+
+    pub async fn settle_bound_entry_until(
+        &self,
+        until: std::time::Instant,
+        request: UnifiedFinanceBoundSettlement,
+    ) -> StoreResult<UnifiedFinanceBoundSettlementReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::SettleBoundEntry { request })
+            .apply_financial_write_before(until, UnifiedFinanceWrite::SettleBoundEntry { request })
             .await?
         {
             UnifiedFinanceWriteReceipt::BoundEntrySettled(receipt) => Ok(receipt),
@@ -632,8 +830,20 @@ impl UnifiedFinanceHandle {
         &self,
         request: UnifiedFinanceBoundUnsent,
     ) -> StoreResult<UnifiedFinanceBoundUnsentReceipt> {
+        self.release_bound_unsent_until(Instant::now() + Duration::from_secs(10), request)
+            .await
+    }
+
+    pub async fn release_bound_unsent_until(
+        &self,
+        until: Instant,
+        request: UnifiedFinanceBoundUnsent,
+    ) -> StoreResult<UnifiedFinanceBoundUnsentReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReleaseBoundUnsent { request })
+            .apply_financial_write_before(
+                until,
+                UnifiedFinanceWrite::ReleaseBoundUnsent { request },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::BoundUnsentReleased(receipt) => Ok(receipt),
@@ -849,8 +1059,25 @@ impl UnifiedFinanceHandle {
 
     /// The original RiskBook Inspect returns None for missing/foreign
     /// reservation or wrong plan. Absence is UNKNOWN, NOT permission to POST.
+    #[cfg(test)]
     pub(crate) async fn inspect_reservation(
         &self,
+        campaign: String,
+        reservation_key: String,
+        plan_sha256: String,
+    ) -> StoreResult<Option<crate::risk::ReservationReadback>> {
+        self.inspect_reservation_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+            reservation_key,
+            plan_sha256,
+        )
+        .await
+    }
+
+    pub(crate) async fn inspect_reservation_until(
+        &self,
+        until: std::time::Instant,
         campaign: String,
         reservation_key: String,
         plan_sha256: String,
@@ -859,7 +1086,7 @@ impl UnifiedFinanceHandle {
             return Err(StoreError::Invalid("UNIFIED_FINANCE_CAMPAIGN_EMPTY"));
         }
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
             let readback = crate::risk::read_unified_campaign_reservation(
                 &tx,

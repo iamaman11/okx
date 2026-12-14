@@ -224,6 +224,12 @@ pub(crate) enum UnifiedFinanceWrite {
         account: String,
         snapshot: crate::AccountNavSnapshot,
     },
+    ProjectCompleteCaptureNav {
+        account: String,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+        deadline: std::time::Instant,
+    },
     ProjectPendingFills {
         account: String,
         limit: usize,
@@ -363,6 +369,52 @@ pub(crate) enum UnifiedFinanceWrite {
         evidence: String,
         now: i64,
     },
+}
+
+impl UnifiedFinanceWrite {
+    /// Static variant identity only; no source or account data is formatted.
+    fn operation_name(&self) -> &'static str {
+        match self {
+            Self::ReserveNative { .. } => "write.ReserveNative",
+            Self::ReserveCashSpot { .. } => "write.ReserveCashSpot",
+            Self::InstallReportedOpening { .. } => "write.InstallReportedOpening",
+            Self::AssignBoundCapital { .. } => "write.AssignBoundCapital",
+            Self::AssignCapital { .. } => "write.AssignCapital",
+            Self::CommitStrategyNav { .. } => "write.CommitStrategyNav",
+            Self::ProjectAccountNav { .. } => "write.ProjectAccountNav",
+            Self::ProjectCompleteCaptureNav { .. } => "write.ProjectCompleteCaptureNav",
+            Self::ProjectPendingFills { .. } => "write.ProjectPendingFills",
+            Self::AttributePendingFunding { .. } => "write.AttributePendingFunding",
+            Self::RecordFuturesEventPrice { .. } => "write.RecordFuturesEventPrice",
+            Self::ReconcileFuturesActive { .. } => "write.ReconcileFuturesActive",
+            Self::ReconcileFuturesDelivery { .. } => "write.ReconcileFuturesDelivery",
+            Self::IngestCapturedBills { .. } => "write.IngestCapturedBills",
+            Self::IngestCapturedFills { .. } => "write.IngestCapturedFills",
+            Self::IngestSourcePageUsd { .. } => "write.IngestSourcePageUsd",
+            Self::IngestSourcePage { .. } => "write.IngestSourcePage",
+            Self::RecordSourceBills { .. } => "write.RecordSourceBills",
+            Self::RecordSourceFills { .. } => "write.RecordSourceFills",
+            Self::Prepare { .. } => "write.Prepare",
+            Self::PrepareCashSpot { .. } => "write.PrepareCashSpot",
+            Self::PrepareCashSpotSale { .. } => "write.PrepareCashSpotSale",
+            Self::ApplyPolicy { .. } => "write.ApplyPolicy",
+            #[cfg(test)]
+            Self::InstallEntryOpening { .. } => "write.InstallEntryOpening",
+            #[cfg(test)]
+            Self::Reserve { .. } => "write.Reserve",
+            Self::BeginPost { .. } => "write.BeginPost",
+            #[cfg(test)]
+            Self::SettleEntry { .. } => "write.SettleEntry",
+            Self::SettleBoundEntry { .. } => "write.SettleBoundEntry",
+            Self::ReleaseBoundUnsent { .. } => "write.ReleaseBoundUnsent",
+            Self::ResolveTerminal { .. } => "write.ResolveTerminal",
+            #[cfg(test)]
+            Self::ReleaseUnsent { .. } => "write.ReleaseUnsent",
+            Self::RecoverPosting { .. } => "write.RecoverPosting",
+            Self::RecoverInstallation { .. } => "write.RecoverInstallation",
+            Self::RecordOutcome { .. } => "write.RecordOutcome",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

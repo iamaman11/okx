@@ -63,7 +63,7 @@ impl AccountStore {
             return Ok(());
         }
         let initialized_at =
-            Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
+            Self::source_capture_initialized_at_sql(tx, Some((installation, account)))?;
         for row in input
             .rows
             .iter()
@@ -215,7 +215,7 @@ impl AccountStore {
         .ok_or(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))?;
         let operation_matches = match effect {
             crate::finance::FuturesHistoricalEffect::Open => {
-                owner.risk_increase && owner.plan.operation == "open"
+                owner.risk_increase && matches!(owner.plan.operation.as_str(), "open" | "add")
             }
             crate::finance::FuturesHistoricalEffect::Reduce { .. } => {
                 !owner.risk_increase && matches!(owner.plan.operation.as_str(), "close" | "reduce")
@@ -431,7 +431,7 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("FILL_HISTORY_SOURCE_TYPE_MISMATCH"));
         }
-        let initialized_at = Self::source_capture_state_sql(db, scope)?.initialized_at;
+        let initialized_at = Self::source_capture_initialized_at_sql(db, scope)?;
         let mut page = IngestPage {
             cursor: Some(input.cursor.clone()),
             ..Default::default()

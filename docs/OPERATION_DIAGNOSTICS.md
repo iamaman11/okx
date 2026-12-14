@@ -221,3 +221,59 @@ These are consistency checks on existing typed envelopes, not new actions,
 diagnostic storage or an assertion of physical owner health. An invalid or
 unmatched response provides no evidence that a financial mutation did not
 happen, and never permits automatic retry of an `UNKNOWN` intent.
+
+## Native finance admission and timing
+
+PLAN reads one strategy definition and its applicable budget in a scoped
+snapshot. PREPARE checks the binding in the transaction that creates the
+intent. Trade admission passes its absolute monotonic deadline through
+governance, planning, capture retries and reservation. Shorter local limits
+can still apply. Terminal release is an independent recovery attempt with
+one deadline for SQL reads, risk operations and the fresh cohort census.
+Durable work and reconciliation can continue after a caller stops waiting.
+
+| Observation | Interpretation |
+| --- | --- |
+| `BEFORE_ENQUEUE`, `WAIT_EXPIRED` or `DEQUEUED` with `UNIFIED_FINANCE_QUEUE_DEADLINE` | This job never began SQL. Earlier operations on the intent can still have committed. |
+| `UNIFIED_FINANCE_QUEUE_FULL` | The bounded FIFO rejected this job before admission. Expired entries occupy slots until drained. |
+| Caller disconnect or outer timeout | Check the original identity. A dropped receiver does not cancel accepted work. |
+| `UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY` | The original result requires reconciliation. Never use a timer or missing reply to authorize another exchange POST. |
+
+The storage snapshot's `account_sql_timing` covers the **installation** since
+owner startup. Compare counter deltas on that same owner. Queue and owner
+times are available in microseconds and whole milliseconds. `full` counts
+capacity refusals. `lost_replies` counts completed jobs with no receiver.
+`writes` keeps cumulative phase times, commit counts, the last instrumented
+operation, the slowest commit and the last error. These are bounded observations
+shared by accounts. They carry no account identifiers, arguments or SQL text.
+
+For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
+`OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
+application and COMMIT separately. `apply_us` includes local receipt work and
+any rollback outside COMMIT. `commit_us=none` means no commit was attempted.
+A committed refusal or verified prefix can have `failed_at=apply`. A failed
+COMMIT retains the numeric extended SQLite code when available. Timings
+measure elapsed time in each call, including descheduling.
+
+For a slow Windows sample, correlate `pid` and `observed_unix_us` (time of
+logging, zero if unavailable) with a local Windows Performance Recorder trace
+of File I/O, Disk I/O and thread scheduling. Inspect the writer's WAL flush,
+database writes, checkpoints and execution gaps in the preceding interval.
+Correlate the actual thread and files before attributing elapsed time to
+storage. Keep raw OS traces private. A long SQLite call alone cannot identify
+the physical cause.
+
+For delays before SQL, `execution.census` traces report the failing source
+stage and remaining budget. Debug events separate inventory and snapshot
+durations and identify reuse of a selected witness. Rate snapshots count
+completed local waits, cumulative wait microseconds and late wakeups across
+the shared rate backend. Concurrent waits overlap.
+
+Run `cargo run --locked -p okx-native-finance-check -- --known --samples 2`
+on a clean tree with the repository's Node dependencies installed. Inspect
+each sample's `owner_workload.transfer_totals_us` alongside the raw 64
+latencies, 16-way concurrency, 64 replay receipts and 128 ledger legs.
+Queue totals across callers overlap. The debug workload has a 240 s ceiling
+and a 180 s target. Known-witness runs report PARTIAL. Full resource acceptance
+requires the supported direct-process counters. Two runs cannot establish
+a whole-suite p95 or a live trading latency guarantee.

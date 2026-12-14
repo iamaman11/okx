@@ -338,11 +338,13 @@ async fn risk_book_contract_native_two_accounts_concurrent_owner_reserves_share_
     };
     let (first, second) = tokio::join!(
         fixture.owner.reserve_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
             fixture.campaign.clone(),
             requests[0].clone(),
             census.clone()
         ),
         fixture.owner.reserve_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
             fixture.campaign.clone(),
             requests[1].clone(),
             census.clone()
@@ -419,7 +421,12 @@ async fn risk_book_contract_native_two_accounts_concurrent_owner_reserves_share_
     assert_eq!(retained.global_reserved_usdt, "0.1");
     let replay = fixture
         .owner
-        .reserve_reported(fixture.campaign.clone(), requests[winner].clone(), census)
+        .reserve_reported(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            fixture.campaign.clone(),
+            requests[winner].clone(),
+            census,
+        )
         .await
         .unwrap();
     let NativeReserveDecision::Held {

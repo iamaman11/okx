@@ -1,9 +1,7 @@
 //! Two public Execute callers and their original whole-cohort census share
 //! one Native financial owner. A recorded caller can wait after durable HELD
 //! and before fresh observations; no fixture constructs a plan or money fact.
-use super::filled_fixture::{
-    keep_captured_readiness_current, opened_market_with_public_client, stop_captured_readiness,
-};
+use super::filled_fixture::opened_market_with_public_client;
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 use rust_decimal::Decimal;
@@ -180,7 +178,12 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
         let key = account.configuration.account_key.wire();
         let source = fixture
             .owner
-            .source_cursor(key.clone(), "bills".into(), "account".into())
+            .source_cursor(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                key.clone(),
+                "bills".into(),
+                "account".into(),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -403,14 +406,9 @@ async fn refresh_held_cohort_readiness(
     b: &AccountResources,
     campaign_started_at: i64,
 ) {
-    // The test owns this one capture turn. Do not race the periodic capture
-    // producer with the six independently verified source frontiers.
-    let _capture_a = tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
-        .await
-        .expect("A source capture boundary");
-    let _capture_b = tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
-        .await
-        .expect("B source capture boundary");
+    // The caller retains both recorded timer leases for the whole
+    // interleaving. This explicit capture still uses the real production
+    // account-local admission, authenticated sources and financial owner.
     // The accounts have distinct authenticated sources and account-local
     // capture admission. Start both real captures together; the same native
     // SQL owner still serializes its transactions. Sequential whole-account
@@ -463,23 +461,17 @@ async fn refresh_held_cohort_readiness(
         }
     }
     assert!(through > campaign_started_at);
-    tokio::try_join!(
-        fixture.owner.refresh_campaign_entry_readiness(
+    fixture
+        .owner
+        .refresh_campaign_cohort_readiness(
             deadline(),
-            key_a.clone(),
+            vec![key_a.clone(), key_b.clone()],
             fixture.campaign.clone(),
             campaign_started_at,
             through,
-        ),
-        fixture.owner.refresh_campaign_entry_readiness(
-            deadline(),
-            key_b.clone(),
-            fixture.campaign.clone(),
-            campaign_started_at,
-            through,
-        ),
-    )
-    .expect("original owner refreshes both captured cohort readiness records");
+        )
+        .await
+        .expect("original owner refreshes both captured cohort readiness records");
     let (risk_a, risk_b) = tokio::try_join!(
         fixture.owner.financial_readiness(key_a, None, deadline()),
         fixture.owner.financial_readiness(key_b, None, deadline()),
@@ -529,7 +521,32 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     // The same six full account inventories remain mandatory; no source
     // freshness threshold or original Execute lifetime is changed.
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    // This witness owns readiness at three explicit source boundaries:
+    // before A, before B and before A resumes. A second periodic readiness
+    // producer would enqueue the same account maintenance independently
+    // while A's immutable quote is already aging.
+    let a = fixture.registry.resolve("fixture-a").await.unwrap();
+    let b = fixture.registry.resolve("fixture-b").await.unwrap();
+    let key_a = a.configuration.account_key.wire();
+    let key_b = b.configuration.account_key.wire();
+    // Three explicit authenticated captures own the source schedule of
+    // this particular HELD/denied/POST interleaving. Retain the timer leases
+    // across them, not only inside each capture: otherwise both two-second
+    // timers can enqueue duplicate independent turns during the held gate.
+    // Other source/concurrency witnesses retain their original producers.
+    let timer_a = tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
+        .await
+        .expect("A cohort capture boundary");
+    let timer_b = tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
+        .await
+        .expect("B cohort capture boundary");
+    let origin = fixture
+        .owner
+        .campaign_summary(fixture.campaign.clone())
+        .await
+        .unwrap();
+    let campaign_started_at = i64::try_from(origin.campaign_started_at_ms.unwrap()).unwrap();
+    refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
     let gate = Arc::new(crate::trade_service::RecordedPostHeldGate::default());
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at); // A plan
@@ -539,6 +556,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     let trade = fixture.trade.clone();
     let authority = fixture.authority.clone();
     let observation_gate = gate.clone();
+    let a_started = Instant::now();
     let pending_a = tokio::spawn(async move {
         let request = request();
         crate::trade_service::RECORDED_POST_HELD_GATE
@@ -551,6 +569,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
+    let held_observed = Instant::now();
     assert_eq!(
         fixture
             .market_boundary
@@ -559,10 +578,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         2
     );
     let deadline = || Instant::now() + Duration::from_secs(3);
-    let a = fixture.registry.resolve("fixture-a").await.unwrap();
-    let b = fixture.registry.resolve("fixture-b").await.unwrap();
-    let key_a = a.configuration.account_key.wire();
-    let key_b = b.configuration.account_key.wire();
     let held_a = fixture
         .owner
         .lookup_intent(
@@ -604,7 +619,10 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     // A is durably HELD, but has not acquired post-HELD observations.
     // Synchronize B's independent command with actual captured evidence,
     // not the timing of an unrelated periodic campaign maintenance tick.
-    let campaign_started_at = i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap();
+    assert_eq!(
+        i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap(),
+        campaign_started_at
+    );
     refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
 
     // B receives exactly its own two assessments. It must independently read
@@ -614,11 +632,46 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     leverage(&fixture.feed, "fixture-observer-b");
     leverage(&fixture.feed, "fixture-observer-b");
     fee(&fixture.feed, "fixture-observer-b", &at);
+    let b_started = Instant::now();
     let denied_b = fixture
         .trade
         .trade("fixture-b", &request(), Some(&fixture.authority))
         .await
         .expect("B public Execute returns the original shared-cap decision");
+    if denied_b["data"]["primary_reason"] != "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED" {
+        // Read durable facts only on failure, never add queue work to the
+        // successful after-HELD window. These are post-failure observations,
+        // not an invented atomic view at B's reserve decision.
+        let a_elapsed_ms = a_started.elapsed().as_millis();
+        let held_elapsed_ms = held_observed.elapsed().as_millis();
+        let b_elapsed_ms = b_started.elapsed().as_millis();
+        let a_finished = pending_a.is_finished();
+        let (actual_a, actual_b, budget) = tokio::join!(
+            fixture.owner.lookup_intent(
+                key_a.clone(),
+                TradeIntentLookup::IntentId(held_a.intent_id.clone()),
+                deadline(),
+            ),
+            fixture.owner.lookup_intent(
+                key_b.clone(),
+                TradeIntentLookup::IdempotencyKey("native_opening_required_001".into()),
+                deadline(),
+            ),
+            fixture.owner.campaign_summary(fixture.campaign.clone()),
+        );
+        let a_state = actual_a.map(|intent| intent.map(|intent| intent.state));
+        let b_state = actual_b.map(|intent| intent.map(|intent| intent.state));
+        let budget = budget.map(|summary| {
+            (
+                summary.book_sequence,
+                summary.reserved_entry_usd,
+                summary.remaining_entry_usd,
+            )
+        });
+        eprintln!(
+            "NATIVE_COHORT_AFTER_FAILURE_V1 a_elapsed_ms={a_elapsed_ms} held_elapsed_ms={held_elapsed_ms} b_elapsed_ms={b_elapsed_ms} a_finished={a_finished} a_state={a_state:?} b_state={b_state:?} budget={budget:?}"
+        );
+    }
     assert_eq!(
         denied_b["data"]["primary_reason"], "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED",
         "{denied_b}"
@@ -664,7 +717,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .expect("A public Execute continues from its original HELD receipt");
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
@@ -709,6 +761,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             .unwrap()
             .is_none()
     );
+    if result_a["data"]["exchange_code"] != "51008" {
+        let reason = result_a["data"]["primary_reason"]
+            .as_str()
+            .or_else(|| result_a["reason_code"].as_str())
+            .unwrap_or("COHORT_RESULT_REASON_MISSING");
+        eprintln!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
+    }
     assert_eq!(result_a["data"]["exchange_code"], "51008", "{result_a}");
     assert_eq!(result_a["data"]["state"], "REJECTED", "{result_a}");
     assert_eq!(
@@ -725,16 +784,8 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     // B's durable denial must remain readable after A's independent POST.
     // Diagnostics are not on the critical path of the five-second quote.
-    // Exclude the fixture's independent background capture from the exact
-    // zero-private-request diagnostic witness, not from either Execute.
-    let diagnostic_capture_a =
-        tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
-            .await
-            .expect("A diagnostic capture boundary");
-    let diagnostic_capture_b =
-        tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
-            .await
-            .expect("B diagnostic capture boundary");
+    // The same timer leases still protect the zero-private-request
+    // diagnostic witness. Neither public Execute uses these test leases.
     let reads_before_diagnostic = fixture.feed.requests.lock().unwrap().clone();
     let posts_before_diagnostic = fixture.feed.outbound_posts.lock().unwrap().clone();
     let reference = format!("intent:{}", stored_b.intent_id);
@@ -790,8 +841,8 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         fixture.feed.outbound_posts.lock().unwrap().as_slice(),
         posts_before_diagnostic.as_slice()
     );
-    drop(diagnostic_capture_b);
-    drop(diagnostic_capture_a);
+    drop(timer_b);
+    drop(timer_a);
     let retained = fixture
         .owner
         .campaign_summary(fixture.campaign.clone())

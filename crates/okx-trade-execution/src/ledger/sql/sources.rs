@@ -17,10 +17,12 @@ impl AccountStore {
         if prior.is_some_and(|(g, w)| c.generation < g || (c.generation == g && c.watermark < w)) {
             return Err(StoreError::Invalid("SOURCE_CURSOR_REGRESSION"));
         }
+        // A replay of an identical frontier is not a new durable fact.
+        // A different continuation or gap at the same watermark must persist.
         match scope {
-            None => tx.execute("INSERT INTO source_cursors VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source,stream_partition) DO UPDATE SET cursor=excluded.cursor,watermark=excluded.watermark,generation=excluded.generation,coverage_gaps=excluded.coverage_gaps",
+            None => tx.execute("INSERT INTO source_cursors VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source,stream_partition) DO UPDATE SET cursor=excluded.cursor,watermark=excluded.watermark,generation=excluded.generation,coverage_gaps=excluded.coverage_gaps WHERE source_cursors.cursor IS NOT excluded.cursor OR source_cursors.watermark IS NOT excluded.watermark OR source_cursors.generation IS NOT excluded.generation OR source_cursors.coverage_gaps IS NOT excluded.coverage_gaps",
                 params![c.source,c.stream_partition,c.cursor,c.watermark,c.generation,c.coverage_gaps])?,
-            Some((installation,account)) => tx.execute("INSERT INTO source_cursors VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(installation_id,account_key,source,stream_partition) DO UPDATE SET cursor=excluded.cursor,watermark=excluded.watermark,generation=excluded.generation,coverage_gaps=excluded.coverage_gaps",
+            Some((installation,account)) => tx.execute("INSERT INTO source_cursors VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(installation_id,account_key,source,stream_partition) DO UPDATE SET cursor=excluded.cursor,watermark=excluded.watermark,generation=excluded.generation,coverage_gaps=excluded.coverage_gaps WHERE source_cursors.cursor IS NOT excluded.cursor OR source_cursors.watermark IS NOT excluded.watermark OR source_cursors.generation IS NOT excluded.generation OR source_cursors.coverage_gaps IS NOT excluded.coverage_gaps",
                 params![installation,account,c.source,c.stream_partition,c.cursor,c.watermark,c.generation,c.coverage_gaps])?,
         };
         Ok(())

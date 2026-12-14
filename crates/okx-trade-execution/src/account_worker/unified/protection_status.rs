@@ -231,17 +231,17 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
-    pub async fn effective_protected_quantity(
+    pub async fn effective_protection(
         &self,
         deadline: Instant,
         account: String,
         intent: String,
         filled: rust_decimal::Decimal,
-    ) -> StoreResult<Option<rust_decimal::Decimal>> {
+    ) -> StoreResult<crate::EffectiveProtection> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-            let result = AccountStore::effective_protected_quantity_sql(
+            let result = AccountStore::effective_protection_sql(
                 &tx,
                 Some((&installation, &account)),
                 &intent,

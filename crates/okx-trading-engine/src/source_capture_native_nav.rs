@@ -14,6 +14,9 @@ async fn measured<T>(
     let started = Instant::now();
     let result = operation.await;
     if let Some((store, id)) = trace {
+        if let Err(StoreError::FuturesBillCutoff(evidence)) = &result {
+            store.futures_bill_cutoff(*id, *evidence);
+        }
         store.phase_finished(
             *id,
             phase,
@@ -38,26 +41,24 @@ pub(super) async fn reconcile(
     let now = input.as_of;
     let generation = input.generation;
     let source = input.source_ref.clone();
-    let mut account_nav_committed = false;
     if complete {
         match measured(
             trace,
-            "fill_projection",
-            owner.project_pending_fills(account.into(), 1000),
+            "complete_capture_nav",
+            owner.project_complete_capture_nav(until, account.into(), input.clone(), fx.clone()),
         )
         .await
         {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED")) => {
                 let positions = valuation_positions
                     .as_ref()
                     .map_err(|_| StoreError::Invalid("FUTURES_TERMINAL_POSITION_UNPROVEN"))?;
-                // This point describes account money only. Strategy NAV
-                // remains incomplete until all pending projections finish.
+                // Ordinary fills have committed; the FUTURES branch retains
+                // its original account NAV and external evidence boundary.
                 owner
-                    .project_account_nav(account.into(), input.clone())
+                    .project_account_nav(until, account.into(), input)
                     .await?;
-                account_nav_committed = true;
                 let evidence = StrategyValuationEvidence {
                     account_key: account.into(),
                     account_nav_source: source.clone(),
@@ -71,36 +72,34 @@ pub(super) async fn reconcile(
                     reconcile_pending_lifecycle(execution, private_ws, generation, until, evidence),
                 )
                 .await?;
-                owner.project_pending_fills(account.into(), 1000).await?;
+                owner
+                    .project_pending_fills(until, account.into(), 1000)
+                    .await?;
+                measured(
+                    trace,
+                    "funding_attribution",
+                    owner.attribute_pending_funding(until, account.into(), fx.clone(), 100),
+                )
+                .await?;
+                measured(
+                    trace,
+                    "stop_resolution",
+                    owner.resolve_source_stop(
+                        source_sql_deadline(until),
+                        account.into(),
+                        "usd-conversion-unavailable".into(),
+                        fx.source_digest.clone(),
+                    ),
+                )
+                .await?;
             }
             Err(error) => return Err(error),
         }
-        measured(
-            trace,
-            "funding_attribution",
-            owner.attribute_pending_funding(account.into(), fx.clone(), 100),
-        )
-        .await?;
-        measured(
-            trace,
-            "stop_resolution",
-            owner.resolve_source_stop(
-                deadline(),
-                account.into(),
-                "usd-conversion-unavailable".into(),
-                fx.source_digest.clone(),
-            ),
-        )
-        .await?;
-    }
-    // The owner's original ProjectAccountNav performs cashflow reads, page
-    // construction and ingest in one transaction. Never split its internal
-    // timing into invented CashFlows/Build/Commit measurements.
-    if !account_nav_committed {
+    } else {
         measured(
             trace,
             "account_nav_projection",
-            owner.project_account_nav(account.into(), input),
+            owner.project_account_nav(until, account.into(), input),
         )
         .await?;
     }
@@ -120,7 +119,7 @@ pub(super) async fn reconcile(
         match measured(
             trace,
             "capital",
-            owner.capital_state(account.into(), now, deadline()),
+            owner.capital_state(account.into(), now, source_sql_deadline(until)),
         )
         .await
         {
@@ -136,6 +135,7 @@ pub(super) async fn reconcile(
                         trace,
                         "strategy_valuation",
                         owner.commit_reconciled_strategy_nav_with_cursor(
+                            until,
                             account.into(),
                             StrategyValuationEvidence {
                                 account_key: account.into(),
@@ -163,6 +163,14 @@ pub(super) async fn reconcile(
     };
     let gap = match strategy_result {
         Ok(()) => String::new(),
+        Err(
+            error @ StoreError::Invalid(
+                "UNIFIED_FINANCE_QUEUE_DEADLINE"
+                | "UNIFIED_FINANCE_QUEUE_FULL"
+                | "UNIFIED_FINANCE_WORKER_STOPPED"
+                | "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+            ),
+        ) => return Err(error),
         Err(StoreError::Invalid(reason)) => reason.into(),
         Err(e) => return Err(e),
     };
@@ -172,6 +180,7 @@ pub(super) async fn reconcile(
                 trace,
                 "cursor_read",
                 owner.source_cursor(
+                    until,
                     account.into(),
                     "strategy_valuation".into(),
                     "account".into(),
@@ -187,6 +196,7 @@ pub(super) async fn reconcile(
                 trace,
                 "cursor_commit",
                 owner.ingest_source_page(
+                    until,
                     account.into(),
                     IngestPage {
                         cursor: Some(SourceCursor {
@@ -266,7 +276,7 @@ async fn reconcile_pending_lifecycle(
             return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DEADLINE"));
         }
         return owner
-            .reconcile_futures_active(account.into(), evidence)
+            .reconcile_futures_active(until, account.into(), evidence)
             .await;
     };
     let environment = execution.environment;
@@ -310,6 +320,7 @@ async fn reconcile_pending_lifecycle(
                 }
                 owner
                     .record_futures_event_price(
+                        until,
                         account.into(),
                         FuturesEventPriceSource {
                             kind,
@@ -343,7 +354,7 @@ async fn reconcile_pending_lifecycle(
         return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DEADLINE"));
     }
     owner
-        .reconcile_futures_delivery(account.into(), region, source.side, events, evidence)
+        .reconcile_futures_delivery(until, account.into(), region, source.side, events, evidence)
         .await
 }
 
@@ -469,6 +480,7 @@ mod futures_capture_tests {
         };
         owner
             .ingest_captured_fills(
+                Instant::now() + Duration::from_secs(10),
                 account.clone(),
                 CapturedFillPage {
                     partition: "FUTURES".into(),
@@ -545,6 +557,7 @@ mod futures_capture_tests {
         source.reported_balance_change = "10".into();
         owner
             .ingest_captured_bills(
+                Instant::now() + Duration::from_secs(10),
                 account.clone(),
                 CapturedBillPage {
                     cursor: cursor("bills", "account"),
@@ -557,6 +570,7 @@ mod futures_capture_tests {
         for partition in ["SPOT", "MARGIN", "SWAP", "OPTION"] {
             owner
                 .ingest_source_page(
+                    std::time::Instant::now() + std::time::Duration::from_secs(10),
                     account.clone(),
                     IngestPage {
                         cursor: Some(cursor("fills", partition)),

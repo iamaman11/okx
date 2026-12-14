@@ -67,6 +67,11 @@ async fn risk_book_contract_fresh_owner_bounded_financial_workload_and_reopen() 
     assert_eq!(state.unattributed_residual_usd, Decimal::new(9936, 2));
     let timing = owner.sql_timing();
     assert_eq!(timing.observed_jobs - before.observed_jobs, 65);
+    let writes = timing.writes;
+    let base = before.writes;
+    assert_eq!(writes.commits - base.commits, 64);
+    assert_eq!(writes.commit_errors, base.commit_errors);
+    assert_eq!(writes.last.unwrap().operation, "write.AssignBoundCapital");
     assert!(timing.max_queue_wait_ms < OPERATION_BUDGET.as_millis() as u64);
     assert!(timing.max_sql_owner_ms < OPERATION_BUDGET.as_millis() as u64);
     close(owner).await;
@@ -157,6 +162,13 @@ async fn risk_book_contract_fresh_owner_bounded_financial_workload_and_reopen() 
             "schema":"okx.native-owner-workload/v1",
             "run_id":std::env::var("OKX_NATIVE_ACCEPTANCE_RUN_ID").unwrap(),
             "operations":64,"concurrency":16,"replays":64,"ledger_legs":legs,
+            "transfer_totals_us":{
+                "queue":writes.total_queue_us-base.total_queue_us,
+                "begin":writes.total_begin_us-base.total_begin_us,
+                "permission":writes.total_permission_us-base.total_permission_us,
+                "apply":writes.total_apply_us-base.total_apply_us,
+                "commit":writes.total_commit_us-base.total_commit_us
+            },
             "latency_us":latency_us,"p50_us":latency_us[31],"p95_us":latency_us[60],
             "max_us":latency_us[63],"sql_jobs":timing.observed_jobs-before.observed_jobs,
             "max_queue_wait_ms":timing.max_queue_wait_ms,"max_sql_owner_ms":timing.max_sql_owner_ms,

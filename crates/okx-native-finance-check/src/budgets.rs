@@ -9,6 +9,9 @@ use std::path::PathBuf;
 
 pub(super) const WITNESS: &str = "measured_native_workload_and_resource_budgets";
 const MIB: u64 = 1024 * 1024;
+// Owner-approved aggregate CODE acceptance ceiling for the expanded roster.
+// This is not a production timeout or the separate 180s performance target.
+const ACCEPTANCE_WALL_LIMIT_MS: u64 = 240_000;
 pub(super) struct Measurements(PathBuf);
 impl Measurements {
     pub fn new(run_id: &str) -> Result<Self> {
@@ -77,6 +80,18 @@ pub(super) fn validate_workload(v: &Value, run_id: &str) -> Result<()> {
     {
         return Err("WORKLOAD_PERCENTILE_OR_COUNT_INVALID");
     }
+    // The phases partition a subset of each end-to-end transfer latency.
+    // Sum in u128 so untrusted counters cannot wrap into the envelope.
+    let totals = &v["transfer_totals_us"];
+    let mut phase_sum = 0u128;
+    for phase in ["queue", "begin", "permission", "apply", "commit"] {
+        phase_sum += u128::from(number(totals, phase)?);
+    }
+    if totals.as_object().is_none_or(|fields| fields.len() != 5)
+        || phase_sum > values.iter().copied().map(u128::from).sum::<u128>()
+    {
+        return Err("WORKLOAD_PHASE_TOTALS_INVALID");
+    }
     if values[63] >= 5_000_000
         || number(v, "max_queue_wait_ms")? >= 5_000
         || number(v, "max_sql_owner_ms")? >= 5_000
@@ -88,8 +103,9 @@ pub(super) fn validate_workload(v: &Value, run_id: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
-    // One group per package, an extra isolated Engine group, three guards and transport.
-    let required_stages = super::PACKAGES.len() + 1 + 3 + 1;
+    // One group per package, separate owner-load and two Engine clock groups,
+    // three guards and transport. All count toward the same wall envelope.
+    let required_stages = super::PACKAGES.len() + 3 + 3 + 1;
     let stages = report["stages"]
         .as_array()
         .ok_or("RESOURCE_STAGES_MISSING")?;
@@ -112,8 +128,19 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
                     Some("clock_sensitive"),
                     Some(super::CLOCK_SENSITIVE_TEST_THREADS),
                 ) => "lib:okx-trading-engine:clock_sensitive".into(),
+                (
+                    Some("okx-trading-engine"),
+                    Some("clock_owner_pair"),
+                    Some(super::CLOCK_OWNER_PAIR_TEST_THREADS),
+                ) => "lib:okx-trading-engine:clock_owner_pair".into(),
+                (Some("okx-trade-execution"), Some("parallel"), Some(4)) => {
+                    "lib:okx-trade-execution:parallel".into()
+                }
+                (Some("okx-trade-execution"), Some("owner_workload"), Some(1)) => {
+                    "lib:okx-trade-execution:owner_workload".into()
+                }
                 (Some(p), Some("all"), Some(4))
-                    if super::PACKAGES.contains(&p) && p != "okx-trading-engine" =>
+                    if matches!(p, "okx-ipc-contracts" | "okx-market-runtime") =>
                 {
                     format!("lib:{p}:all")
                 }
@@ -164,7 +191,8 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
     let wall = number(report, "runtime_setup_to_teardown_ms")?;
     // The prior same-workload local baseline is 81.798/82.765/89.091s on
     // Windows x86_64, Intel family6 model60,8 logical CPUs, debug threads4.
-    //180s is a portable CI watchdog (~2x observed max), not a speedup claim.
+    // The expanded current roster took 196.624s on CI. The 240s hard
+    // acceptance envelope leaves headroom without asserting a speedup.
     let workload_identity = observed
         .iter()
         .map(|(p, n)| format!("{p}\t{n}"))
@@ -185,7 +213,7 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
         "observed":{"wall_ms":wall,"direct_cpu_100ns":available.then_some(cpu),
             "max_direct_peak_bytes":available.then_some(peak),
             "direct_read_bytes":available.then_some(reads),"direct_write_bytes":available.then_some(writes)},
-        "limits":{"wall_ms":180000,"direct_cpu_100ns":900000000,
+        "limits":{"wall_ms":ACCEPTANCE_WALL_LIMIT_MS,"direct_cpu_100ns":900000000,
             "max_direct_peak_bytes":512*MIB,"direct_read_bytes":512*MIB,"direct_write_bytes":512*MIB},
         "scope":"direct processes only; excludes descendants; IO includes pipes, not disk-only",
         "baseline":{"head":"d35565e06f478bb83ef2699bee90cabeafd4c1d1",
@@ -195,7 +223,7 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
         "percentiles":"64 operation latencies; whole-run p95 requires a separate sufficient sample"});
     let mut violations = Vec::new();
     for (field, actual, limit) in [
-        ("wall_ms", wall, 180_000),
+        ("wall_ms", wall, ACCEPTANCE_WALL_LIMIT_MS),
         ("direct_cpu_100ns", cpu, 900_000_000),
         ("max_direct_peak_bytes", peak, 512 * MIB),
         ("direct_read_bytes", reads, 512 * MIB),
@@ -222,6 +250,7 @@ mod tests {
     fn sample() -> Value {
         json!({"schema":"okx.native-owner-workload/v1","run_id":"test",
         "operations":64,"concurrency":16,"replays":64,"ledger_legs":128,"sql_jobs":65,
+        "transfer_totals_us":{"queue":120,"begin":8,"permission":13,"apply":89,"commit":105},
         "latency_us":(1..=64).collect::<Vec<u64>>(),"p50_us":32,"p95_us":61,"max_us":64,
         "max_queue_wait_ms":1,"max_sql_owner_ms":1,"storage_bytes":4096,
         "setup_through_teardown_us":1000})
@@ -232,6 +261,11 @@ mod tests {
         for (key, value) in [
             ("run_id", json!("foreign")),
             ("operations", json!(0)),
+            ("transfer_totals_us", json!({})),
+            (
+                "transfer_totals_us",
+                json!({"queue":1,"begin":0,"permission":1,"apply":1,"commit":u64::MAX}),
+            ),
             ("latency_us", json!([])),
             ("p95_us", json!(64)),
             ("max_queue_wait_ms", json!(5000)),
@@ -250,11 +284,15 @@ mod tests {
             .iter()
             .map(|p| {
                 json!({"stage":"libtest","package":p,
-                "group":if *p=="okx-trading-engine"{"parallel"}else{"all"},"test_threads":4})
+                "group":if matches!(*p,"okx-trading-engine" | "okx-trade-execution"){"parallel"}else{"all"},"test_threads":4})
             })
             .collect();
+        stages.push(json!({"stage":"libtest","package":"okx-trade-execution",
+            "group":"owner_workload","test_threads":1}));
         stages.push(json!({"stage":"libtest","package":"okx-trading-engine",
             "group":"clock_sensitive","test_threads":super::super::CLOCK_SENSITIVE_TEST_THREADS}));
+        stages.push(json!({"stage":"libtest","package":"okx-trading-engine",
+            "group":"clock_owner_pair","test_threads":super::super::CLOCK_OWNER_PAIR_TEST_THREADS}));
         stages.push(json!({"stage":"retained_transport"}));
         for command in [
             json!(["scripts/check_architecture.py"]),
@@ -277,15 +315,54 @@ mod tests {
         let mut duplicate = measured_report();
         duplicate["stages"][1] = duplicate["stages"][0].clone();
         assert!(verify(&mut duplicate, &Witnesses::new()).is_err());
-        let mut unisolated = measured_report();
-        let isolated_index = unisolated["stages"]
+        let isolated_index = measured_report()["stages"]
             .as_array()
             .unwrap()
             .iter()
             .position(|stage| stage["group"] == "clock_sensitive")
             .unwrap();
-        unisolated["stages"][isolated_index]["test_threads"] = json!(4);
-        assert!(verify(&mut unisolated, &Witnesses::new()).is_err());
+        for wrong_threads in [
+            0,
+            super::super::CLOCK_SENSITIVE_TEST_THREADS - 1,
+            super::super::CLOCK_SENSITIVE_TEST_THREADS + 1,
+        ] {
+            let mut wrong_schedule = measured_report();
+            wrong_schedule["stages"][isolated_index]["test_threads"] = json!(wrong_threads);
+            assert!(matches!(
+                verify(&mut wrong_schedule, &Witnesses::new()),
+                Err("RESOURCE_STAGE_IDENTITY_INVALID")
+            ));
+        }
+        let pair_index = measured_report()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|stage| stage["group"] == "clock_owner_pair")
+            .unwrap();
+        let mut wrong_pair = measured_report();
+        wrong_pair["stages"][pair_index]["test_threads"] = json!(4);
+        assert!(verify(&mut wrong_pair, &Witnesses::new()).is_err());
+        let mut missing_pair = measured_report();
+        missing_pair["stages"]
+            .as_array_mut()
+            .unwrap()
+            .remove(pair_index);
+        assert!(verify(&mut missing_pair, &Witnesses::new()).is_err());
+        let workload_index = measured_report()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|stage| stage["group"] == "owner_workload")
+            .unwrap();
+        let mut missing_workload = measured_report();
+        missing_workload["stages"]
+            .as_array_mut()
+            .unwrap()
+            .remove(workload_index);
+        assert!(verify(&mut missing_workload, &Witnesses::new()).is_err());
+        let mut wrong_workload = measured_report();
+        wrong_workload["stages"][workload_index]["test_threads"] = json!(4);
+        assert!(verify(&mut wrong_workload, &Witnesses::new()).is_err());
         let mut wrong_group = measured_report();
         wrong_group["stages"][isolated_index]["group"] = json!("parallel");
         assert!(verify(&mut wrong_group, &Witnesses::new()).is_err());
@@ -312,9 +389,20 @@ mod tests {
             exceeded["stages"][0]["direct_process_resources"][field] = json!(u64::MAX);
             assert!(verify(&mut exceeded, &Witnesses::new()).is_err(), "{field}");
         }
+        let mut at_limit = measured_report();
+        at_limit["runtime_setup_to_teardown_ms"] = json!(ACCEPTANCE_WALL_LIMIT_MS);
+        assert!(verify(&mut at_limit, &Witnesses::new()).unwrap());
+        assert_eq!(
+            at_limit["resource_budgets"]["limits"]["wall_ms"],
+            json!(ACCEPTANCE_WALL_LIMIT_MS)
+        );
         let mut slow = measured_report();
-        slow["runtime_setup_to_teardown_ms"] = json!(180001);
+        slow["runtime_setup_to_teardown_ms"] = json!(ACCEPTANCE_WALL_LIMIT_MS + 1);
         assert!(verify(&mut slow, &Witnesses::new()).is_err());
         assert_eq!(slow["budget_violations"][0]["field"], "wall_ms");
+        assert_eq!(
+            slow["budget_violations"][0]["limit"],
+            json!(ACCEPTANCE_WALL_LIMIT_MS)
+        );
     }
 }

@@ -46,6 +46,14 @@ impl AdmissionFailure {
         };
         let (cause, stable_wire_code) = match error {
             StoreError::Invalid(code) => (AdmissionCause::Invalid, code),
+            StoreError::FuturesBillCutoff(_) => (
+                AdmissionCause::Invalid,
+                okx_trade_execution::FuturesBillCutoffEvidence::REASON_CODE,
+            ),
+            StoreError::CampaignReadiness(_) => (
+                AdmissionCause::Invalid,
+                okx_trade_execution::CampaignReadinessEvidence::REASON_CODE,
+            ),
             StoreError::Sql(error) => {
                 let code = match error {
                     rusqlite::Error::SqliteFailure(code, _) => Some(code.code),

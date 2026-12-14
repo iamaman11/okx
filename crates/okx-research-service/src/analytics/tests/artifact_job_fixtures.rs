@@ -25,6 +25,19 @@ async fn drain_waits_for_runner_after_durable_cancellation() {
     drop(guard);
     assert_eq!(service.begin_drain().await.unwrap().active_jobs, 0);
 }
+/// Seal admission, then await the original runner count reaching zero.
+/// The second SQL observation refuses an incomplete durable transition.
+pub(super) async fn drain(service: &AnalyticsService) {
+    service.begin_drain().await.unwrap();
+    let mut runners = service.runners.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        runners.wait_for(|count| *count == 0).await.unwrap();
+    })
+    .await
+    .expect("Research runner did not release its owner");
+    assert_eq!(service.begin_drain().await.unwrap().active_jobs, 0);
+}
+
 pub(super) fn service() -> (PathBuf, AnalyticsService) {
     let transport = crate::independent_source::test_support::RecordedGet::new(Vec::new());
     service_with_source(transport.client())

@@ -694,7 +694,10 @@ jobs:
           export OKX_RESEARCH_SERVICE_TEST_EXE="$PWD/target/debug/okx-research-service"
           cargo test --locked -p okx-research-service --lib -- --test-threads 2 | tee "$RUNNER_TEMP/research-worker-unit.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/research-worker-unit.log"
-          cargo test --locked -p okx-research-service --test ipc_process -- --nocapture | tee "$RUNNER_TEMP/research-worker-ipc.log"
+          # Match the Windows real-process gate: separate test installations
+          # do not compete for one runner's CPU. Each saturation witness
+          # retains its own concurrent workers and unchanged IPC deadline.
+          cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1 | tee "$RUNNER_TEMP/research-worker-ipc.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/research-worker-ipc.log"
           cargo test --locked -p okx-research-service --doc
           # Former Engine T06–T10 IPC/causality witnesses now live in the
@@ -1086,16 +1089,16 @@ jobs:
             foreach ($group in $report.stages | Where-Object { $_.stage -eq 'libtest' }) {
               "- $($group.package) / $($group.group): $($group.wall_ms) ms" >> $env:GITHUB_STEP_SUMMARY
             }
-            # Four reviewed fixtures each carry nine validated phase timings.
+            # Eight reviewed fixtures carry bounded, validated phase timings.
             # Print only bounded, finite labels and milliseconds, never raw
             # libtest output, request bodies, account identifiers or secrets.
             $clockReceipts = @($report.clock_sensitive_phase_timings)
             if ($clockReceipts.Count -gt 0) {
               'Clock-sensitive phase durations (diagnostic only):' >> $env:GITHUB_STEP_SUMMARY
-              foreach ($receipt in $clockReceipts | Select-Object -First 4) {
+              foreach ($receipt in $clockReceipts | Select-Object -First 8) {
                 $fixture = [string]$receipt.test
                 if ($fixture -cnotmatch '^[a-z0-9_]{1,64}$') { continue }
-                foreach ($phase in @($receipt.phases) | Select-Object -First 9) {
+                foreach ($phase in @($receipt.phases) | Select-Object -First 13) {
                   $label = [string]$phase.phase
                   $elapsed = $phase.wall_ms -as [long]
                   if ($label -cmatch '^[a-z0-9_]{1,48}$' -and
@@ -1594,10 +1597,21 @@ jobs:
           # Still execute BOTH original real-clock tests on this exact tree.
           # Their initial market and private-account sources must remain FRESH;
           # no production timeouts, assertions or recorded bytes are changed.
-          $output = & cargo test --locked -p okx-trading-engine --lib trade_service::terminal_release::tests::stale_ -- --test-threads 1 2>&1
+          $output = & cargo test --locked -p okx-trading-engine --lib trade_service::terminal_release::tests::stale_ -- --test-threads 1 --show-output 2>&1
           $code = $LASTEXITCODE
-          $output | Out-Host
-          if ($code -ne 0) { exit $code }
+          if ($code -ne 0) {
+            $output | Out-Host
+            exit $code
+          }
+          # Libtest normally hides successful witnesses' captured diagnostics.
+          # Print only fixed test results and bounded, numeric finance records;
+          # never forward arbitrary successful fixture stdout to CI.
+          $lines = @($output | ForEach-Object { "$_" })
+          $lines | Where-Object { $_ -cmatch '^test trade_service::terminal_release::tests::stale_(fill_coverage_blocks_release_before_worker|bill_coverage_blocks_settlement_after_inspect) \.\.\. ok$|^test result: ok\. 2 passed; 0 failed;.*$' } | Out-Host
+          $phasePattern = '^OKX_FINANCE_WRITE_PHASE_V1 operation=write\.(IngestCapturedFills|IngestCapturedBills|IngestCapturedHistory|ProjectAccountNav) begin_ms=[0-9]{1,20} permission_ms=[0-9]{1,20} apply_ms=[0-9]{1,20} commit_ms=[0-9]{1,20} success=(true|false)$'
+          $phases = @($lines | Where-Object { $_ -cmatch $phasePattern })
+          $phases | Select-Object -First 100 | Out-Host
+          Write-Host "NATIVE_TERMINAL_SOURCE_WRITE_PHASES observed=$($phases.Count) emitted=$([Math]::Min(100, $phases.Count)) threshold_ms=250"
           if (($output -join "`n") -notmatch 'test result: ok\. 2 passed; 0 failed;') {
             throw 'BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED'
           }

@@ -48,6 +48,7 @@ pub(super) fn require_command_permission(
             require_verified_live_finance_authority(tx, installation)
         }
         ProjectAccountNav { account, .. }
+        | ProjectCompleteCaptureNav { account, .. }
         | ProjectPendingFills { account, .. }
         | AttributePendingFunding { account, .. }
         | RecordFuturesEventPrice { account, .. }

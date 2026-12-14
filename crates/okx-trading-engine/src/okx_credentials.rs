@@ -1,7 +1,9 @@
 use crate::{AgentError, AgentResult};
 use okx_api::{Credentials, OkxEnvironment};
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+#[cfg(windows)]
+use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 #[cfg(windows)]
 fn secret_store_error(error: keyring::Error) -> AgentError {
     AgentError::SecretStore(error.to_string())

@@ -418,7 +418,7 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let (state, control) = self.authority(&r, supplied).await?;
+        let (state, control) = self.authority(&r, supplied, deadline()).await?;
         let campaign_limit_usd = state.state.campaign_loss_limit_usd.clone();
         let request_hash = digest(&(r.configuration.account_key.wire(), request))?;
         if let StrategyRequest::CapitalAssign {
@@ -824,7 +824,8 @@ impl TradeService {
         // bounded retry spacing for the campaign, while independent account
         // capture keeps advancing cursors every two seconds. No archive
         // history is downloaded from trade.execute or from a new daemon.
-        if let Some(authority) = self.governance.read().await.clone()
+        let observed = self.governance.read().await.snapshot().cloned();
+        if let Some(authority) = observed
             && authority.state.campaign_entry_limit_usd.is_some()
         {
             let due = self.recovery_schedule.lock().await.due(
@@ -838,8 +839,11 @@ impl TradeService {
                     // After authenticated account connection, the original
                     // retained policy may now have a complete SQL roster.
 
-                    self.risk.apply_required_governance(&authority).await?;
-                    self.install_captured_empty_campaign_opening(&authority, until)
+                    let applied = self.require_applied_governance(deadline()).await?;
+                    if applied.state != authority.state {
+                        return Err("POLICY_CHANGED".into());
+                    }
+                    self.install_captured_empty_campaign_opening(&applied, until)
                         .await
                 })
                 .await;
@@ -1033,7 +1037,7 @@ impl TradeService {
                 &bars,
             )?;
             let decision_digest = digest(&(last, &bars))?;
-            let (state, control) = self.authority(r, None).await?;
+            let (state, control) = self.authority(r, None, deadline()).await?;
             if !control.access_enabled() {
                 return Err("ACCOUNT_NEW_RISK_PAUSED".into());
             }

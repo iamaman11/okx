@@ -126,11 +126,7 @@ pub(in crate::risk::book) fn begin_unified_post_and_account_transaction(
         request.now_ms,
         Some(&request.reservation_key),
     )
-    .map_err(|error| match error {
-        crate::account_store::StoreError::Invalid(reason) => RiskStoreError::Invalid(reason),
-        crate::account_store::StoreError::Sql(error) => RiskStoreError::Sql(error),
-        crate::account_store::StoreError::Io(error) => RiskStoreError::Io(error),
-    })?;
+    .map_err(RiskStoreError::from)?;
     if !updated {
         return Err(RiskStoreError::AlreadyResolved);
     }

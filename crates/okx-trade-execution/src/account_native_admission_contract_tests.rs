@@ -26,7 +26,10 @@ fn census(at: i64) -> ReportedRiskCensus {
 }
 fn fixture() -> (Connection, NativeReserveRequest) {
     let mut source = store_with_account(&account());
-    let stored = intent_with_plan_hash_and_id(&mut source, &"e".repeat(64), "intent_0001");
+    let request_hash = format!("{:x}", sha2::Sha256::digest(b"body"));
+    let stored =
+        intent_with_request_identity(&mut source, &"e".repeat(64), "intent_0001", &request_hash);
+    assert_eq!(stored.request_hash, request_hash);
     let quote = e1_source_quote(&source, &stored);
     source.bind_entry_quote(&quote).unwrap();
     source
@@ -236,6 +239,120 @@ fn risk_book_contract_native_reserve_post_unknown_reopen_no_second_authorization
         UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::PostAuthorized { .. })
     ));
     tx.commit().unwrap();
+    // Exercise the same original SQL settlement in a rolled-back trial,
+    // without constructing a live send capability or changing the recovery witness.
+    {
+        let tx = db.transaction().unwrap();
+        let key = account();
+        let scope = ("installation", key.as_str());
+        assert!(matches!(
+            AccountStore::reject_unsent_sql(
+                &tx,
+                Some(scope),
+                "intent_0001",
+                "POST_PREFLIGHT_FAILED",
+                NOW + 3,
+                false,
+            ),
+            Err(StoreError::Invalid("POST_OUTCOME_REQUIRES_RECONCILIATION"))
+        ));
+        assert!(
+            AccountStore::unsent_release_receipt_sql(&tx, Some(scope.0), scope.1, "intent_0001")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AccountStore::reject_claimed_unsent_sql(
+                &tx,
+                scope,
+                "intent_0001",
+                "wrong-plan",
+                NOW + 3,
+            )
+            .is_err()
+        );
+        AccountStore::reject_claimed_unsent_sql(
+            &tx,
+            scope,
+            "intent_0001",
+            &request.plan_sha256,
+            NOW + 3,
+        )
+        .unwrap();
+        let sequence: i64 = tx
+            .query_row("SELECT book_sequence FROM risk_meta", [], |row| row.get(0))
+            .unwrap();
+        let proof =
+            AccountStore::unsent_release_receipt_sql(&tx, Some(scope.0), scope.1, "intent_0001")
+                .unwrap()
+                .unwrap();
+        let digest = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&proof).unwrap())
+        );
+        let release = crate::account_worker::UnifiedFinanceBoundUnsent {
+            campaign: CAMPAIGN.into(),
+            reservation_key: proof.reservation_key,
+            plan_sha256: proof.plan_hash,
+            expected_sequence: u64::try_from(sequence).unwrap(),
+            account_key: proof.account_key,
+            intent_id: proof.intent_id,
+            request_hash: proof.request_hash,
+            reason: proof.reason,
+            record_digest: digest,
+        };
+        let mut forged = release.clone();
+        forged.request_hash = "body".into();
+        let before = tx.total_changes();
+        assert!(matches!(
+            apply_original_unified_finance_transaction(
+                &tx,
+                scope.0,
+                UnifiedFinanceWrite::ReleaseBoundUnsent { request: forged },
+            ),
+            Err(StoreError::Invalid("UNIFIED_UNSENT_WIRE_SOURCE_CONFLICT"))
+        ));
+        assert_eq!(tx.total_changes(), before);
+        for _ in 0..2 {
+            assert!(matches!(
+                apply_original_unified_finance_transaction(
+                    &tx,
+                    scope.0,
+                    UnifiedFinanceWrite::ReleaseBoundUnsent {
+                        request: release.clone(),
+                    },
+                )
+                .unwrap(),
+                UnifiedFinanceWriteReceipt::BoundUnsentReleased(_)
+            ));
+        }
+        let (risk, loss, entry): (String, String, String) = tx
+            .query_row(
+                "SELECT global_reserved_usdt,loss_reserved_usd,entry_reserved_usd FROM risk_meta",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (amount(&risk), amount(&loss), amount(&entry)),
+            (amount("0"), amount("0"), amount("0"))
+        );
+        let states: (String, String, i64) = tx
+            .query_row(
+                "SELECT e.state,r.state,i.begin_post_at FROM risk_entries e
+                 JOIN risk_receipts r USING(installation_id,account_key,intent_id)
+                 JOIN intents i USING(installation_id,account_key,intent_id)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (states.0.as_str(), states.1.as_str()),
+            ("RELEASED", "RELEASED")
+        );
+        assert!(states.2 > 0);
+        tx.rollback().unwrap();
+    }
     // This is an offline committed SQL witness only. We do NOT construct
     // CommittedVenueSend; only the real gated owner can issue that capability.
     let file = db.path().unwrap().to_owned();

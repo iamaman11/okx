@@ -6,8 +6,69 @@ pub(crate) const OPEN_ORDER: &str = "native-filled-open-001";
 pub(super) const CLOSE_ORDER: &str = "native-filled-close-001";
 pub(crate) const STOP: &str = "900000002";
 
-/// Test-only phase observations for the four serialized financial lifecycle
-/// witnesses. A typed identity fixes both the receipt filename and the exact
+/// Direction of the existing recorded derivative lifecycle, not another executor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LifecycleSide {
+    Long,
+    Short,
+}
+
+impl LifecycleSide {
+    pub(super) fn position(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Short => "short",
+        }
+    }
+
+    pub(super) fn entry(self) -> &'static str {
+        match self {
+            Self::Long => "buy",
+            Self::Short => "sell",
+        }
+    }
+
+    pub(super) fn exit(self) -> &'static str {
+        match self {
+            Self::Long => "sell",
+            Self::Short => "buy",
+        }
+    }
+
+    pub(super) fn entry_type(self) -> &'static str {
+        match self {
+            Self::Long => "limit",
+            Self::Short => "post_only",
+        }
+    }
+
+    pub(super) fn stop(self) -> &'static str {
+        match self {
+            Self::Long => "900",
+            Self::Short => "1100",
+        }
+    }
+
+    pub(super) fn exit_price(self) -> &'static str {
+        match self {
+            Self::Long => "999",
+            Self::Short => "1001",
+        }
+    }
+
+    fn subtype(self, side: &str) -> &'static str {
+        match (self, side) {
+            (Self::Long, "buy") => "3",
+            (Self::Short, "sell") => "4",
+            (Self::Long, "sell") => "5",
+            (Self::Short, "buy") => "6",
+            _ => panic!("invalid recorded execution direction"),
+        }
+    }
+}
+
+/// Test-only phase observations for the selected clock-sensitive financial
+/// lifecycle witnesses. A typed identity fixes both the receipt filename and the exact
 /// libtest witness; no caller-controlled path or account data is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClockFixture {
@@ -15,14 +76,22 @@ pub(super) enum ClockFixture {
     StoppedClose,
     EmergencyClose,
     LateFeeRebate,
+    MultiSwapLong,
+    MultiSwapShort,
+    MultiDatedLong,
+    MultiDatedShort,
 }
 
 impl ClockFixture {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 8] = [
         Self::FilledCloseReopen,
         Self::StoppedClose,
         Self::EmergencyClose,
         Self::LateFeeRebate,
+        Self::MultiSwapLong,
+        Self::MultiSwapShort,
+        Self::MultiDatedLong,
+        Self::MultiDatedShort,
     ];
 
     const fn slug(self) -> &'static str {
@@ -31,6 +100,10 @@ impl ClockFixture {
             Self::StoppedClose => "stopped_close",
             Self::EmergencyClose => "emergency_close",
             Self::LateFeeRebate => "late_fee_rebate",
+            Self::MultiSwapLong => "multi_swap_long",
+            Self::MultiSwapShort => "multi_swap_short",
+            Self::MultiDatedLong => "multi_dated_long",
+            Self::MultiDatedShort => "multi_dated_short",
         }
     }
 
@@ -47,6 +120,18 @@ impl ClockFixture {
             }
             Self::LateFeeRebate => {
                 "accounts::native_trade_contracts::native_fee_correction::risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutable_revisions"
+            }
+            Self::MultiSwapLong => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders"
+            }
+            Self::MultiSwapShort => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_short_reduce_across_two_original_orders"
+            }
+            Self::MultiDatedLong => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_long_reduce_across_two_original_orders"
+            }
+            Self::MultiDatedShort => {
+                "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_dated_short_reduce_across_two_original_orders"
             }
         }
     }
@@ -253,7 +338,7 @@ pub(super) async fn opened_market_with_public_client(
         .trade
         .update_governance(&fixture.authority)
         .await
-        .unwrap();
+        .unwrap_or_else(|reason| panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}"));
     (stop, task, socket, public)
 }
 
@@ -445,6 +530,22 @@ pub(super) fn get(
     });
 }
 
+/// The positive dated lifecycle transcript reports an already completed venue
+/// fill and bill before the subsequent account observation. These are distinct
+/// source milliseconds even when the real Windows clock has not ticked between
+/// constructing the two raw responses. Do not shift production clocks or
+/// explicit negative/replay event timestamps.
+pub(super) fn recorded_fill_before_snapshot(instrument: &str) -> i64 {
+    let at = jiff::Timestamp::now().as_millisecond();
+    let contract = okx_trade_execution::finance::LinearUsdtContract::parse(instrument).unwrap();
+    if contract.fill_partition() == "FUTURES" {
+        at.checked_sub(1)
+            .expect("preceding recorded venue millisecond")
+    } else {
+        at
+    }
+}
+
 /// One independently timestamped balance and position snapshot. Repetition is
 /// explicit at the caller: each item names a real production assessment.
 pub(crate) fn snapshot(feed: &RecordedAccountHttp, equity: &str, quantity: &str) {
@@ -456,6 +557,16 @@ pub(super) fn snapshot_for_instrument(
     instrument: &str,
     equity: &str,
     quantity: &str,
+) {
+    snapshot_for_side(feed, instrument, equity, quantity, LifecycleSide::Long);
+}
+
+pub(super) fn snapshot_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    equity: &str,
+    quantity: &str,
+    direction: LifecycleSide,
 ) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
@@ -474,7 +585,7 @@ pub(super) fn snapshot_for_instrument(
         json!([])
     } else {
         json!([{
-        "instType":product,"instId":instrument,"posSide":"long","pos":quantity,
+        "instType":product,"instId":instrument,"posSide":direction.position(),"pos":quantity,
         "mgnMode":"cross","avgPx":"1000","markPx":"1000","uTime":at}])
     };
     get(
@@ -498,6 +609,15 @@ pub(super) fn history_for_instrument(
     instrument: &str,
     execution: Option<(&str, &str, &str, i64)>,
 ) {
+    history_for_side(feed, instrument, execution, LifecycleSide::Long);
+}
+
+pub(super) fn history_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+    direction: LifecycleSide,
+) {
     history_amount_sources(
         feed,
         execution,
@@ -506,6 +626,7 @@ pub(super) fn history_for_instrument(
         true,
         "__REQUEST_CL_ORD_ID__",
         instrument,
+        direction,
     );
 }
 
@@ -515,6 +636,27 @@ pub(super) fn history_amount(
     size: &str,
     fee: &str,
 ) {
+    history_amount_for_side(feed, execution, size, fee, LifecycleSide::Long);
+}
+
+pub(super) fn history_amount_for_side(
+    feed: &RecordedAccountHttp,
+    execution: Option<(&str, &str, &str, i64)>,
+    size: &str,
+    fee: &str,
+    direction: LifecycleSide,
+) {
+    history_amount_for_contract(feed, INSTRUMENT, execution, size, fee, direction);
+}
+
+pub(super) fn history_amount_for_contract(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    execution: Option<(&str, &str, &str, i64)>,
+    size: &str,
+    fee: &str,
+    direction: LifecycleSide,
+) {
     history_amount_sources(
         feed,
         execution,
@@ -522,7 +664,8 @@ pub(super) fn history_amount(
         fee,
         true,
         "__REQUEST_CL_ORD_ID__",
-        INSTRUMENT,
+        instrument,
+        direction,
     );
 }
 
@@ -541,6 +684,7 @@ pub(super) fn history_unbilled_amount(
         false,
         "__REQUEST_CL_ORD_ID__",
         INSTRUMENT,
+        LifecycleSide::Long,
     );
 }
 
@@ -553,9 +697,19 @@ pub(super) fn history_amount_for_client(
     fee: &str,
     client: &str,
 ) {
-    history_amount_sources(feed, Some(execution), size, fee, true, client, INSTRUMENT);
+    history_amount_sources(
+        feed,
+        Some(execution),
+        size,
+        fee,
+        true,
+        client,
+        INSTRUMENT,
+        LifecycleSide::Long,
+    );
 }
 
+#[allow(clippy::too_many_arguments)] // One exact external execution and its independently billed fee.
 fn history_amount_sources(
     feed: &RecordedAccountHttp,
     execution: Option<(&str, &str, &str, i64)>,
@@ -564,17 +718,18 @@ fn history_amount_sources(
     bill_available: bool,
     client: &str,
     instrument: &str,
+    direction: LifecycleSide,
 ) {
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
     let (fills, mut bills) = match execution {
         Some((order, event, side, at)) => {
-            let subtype = if side == "buy" { "3" } else { "5" };
+            let subtype = direction.subtype(side);
             (
                 json!([{"instType":product,"instId":instrument,
                 "tradeId":format!("{event}-trade"),"ordId":order,"clOrdId":client,
-                "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":"long",
+                "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":direction.position(),
                 "fillPx":"1000","fillSz":size,"fillPnl":"0","fee":fee,"feeCcy":"USDT",
                 "ts":at.to_string(),"fillTime":at.to_string()}]),
                 if bill_available {
@@ -629,7 +784,18 @@ pub(super) fn order_for_instrument(
     side: &str,
     at: i64,
 ) {
-    order_cumulative_for_instrument(feed, instrument, id, side, at, "filled", "0.1");
+    order_for_side(feed, instrument, id, side, at, LifecycleSide::Long);
+}
+
+pub(super) fn order_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    id: &str,
+    side: &str,
+    at: i64,
+    direction: LifecycleSide,
+) {
+    order_cumulative_for_instrument(feed, instrument, id, side, at, "filled", "0.1", direction);
 }
 
 pub(super) fn order_cumulative(
@@ -640,9 +806,19 @@ pub(super) fn order_cumulative(
     state: &str,
     cumulative_size: &str,
 ) {
-    order_cumulative_for_instrument(feed, INSTRUMENT, id, side, at, state, cumulative_size);
+    order_cumulative_for_instrument(
+        feed,
+        INSTRUMENT,
+        id,
+        side,
+        at,
+        state,
+        cumulative_size,
+        LifecycleSide::Long,
+    );
 }
 
+#[allow(clippy::too_many_arguments)] // Exact recorded venue order fields.
 fn order_cumulative_for_instrument(
     feed: &RecordedAccountHttp,
     instrument: &str,
@@ -651,6 +827,7 @@ fn order_cumulative_for_instrument(
     at: i64,
     state: &str,
     cumulative_size: &str,
+    direction: LifecycleSide,
 ) {
     get(
         feed,
@@ -659,8 +836,8 @@ fn order_cumulative_for_instrument(
         vec![("instId", instrument)],
         json!([{
         "instId":instrument,"ordId":id,"clOrdId":"__REQUEST_CL_ORD_ID__","side":side,
-        "posSide":"long","tdMode":"cross","ordType":if side == "buy" {"limit"} else {"ioc"},
-        "px":if side == "buy" {"1000"} else {"999"},"sz":"0.1","accFillSz":cumulative_size,
+        "posSide":direction.position(),"tdMode":"cross","ordType":if side == direction.entry() {direction.entry_type()} else {"ioc"},
+        "px":if side == direction.entry() {"1000"} else {direction.exit_price()},"sz":"0.1","accFillSz":cumulative_size,
         "avgPx":"1000","state":state,"cTime":at.to_string(),"uTime":at.to_string()}]),
     );
 }
@@ -674,6 +851,15 @@ pub(super) fn protection_for_instrument(
     instrument: &str,
     client: &str,
 ) {
+    protection_for_side(feed, instrument, client, LifecycleSide::Long);
+}
+
+pub(super) fn protection_for_side(
+    feed: &RecordedAccountHttp,
+    instrument: &str,
+    client: &str,
+    direction: LifecycleSide,
+) {
     get(
         feed,
         "fixture-executor-a",
@@ -681,19 +867,35 @@ pub(super) fn protection_for_instrument(
         vec![("algoClOrdId", client)],
         json!([{
         "instId":instrument,"algoId":STOP,"algoClOrdId":client,"state":"live","sz":"0.1",
-        "side":"sell","posSide":"long","tdMode":"cross","ordType":"conditional",
-        "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]),
+        "side":direction.exit(),"posSide":direction.position(),"tdMode":"cross","ordType":"conditional",
+        "slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"}]),
     );
 }
 
 pub(crate) async fn capture(fixture: &NativeFixture) {
-    crate::source_capture::capture_account_sources_measured(
+    capture_at(fixture, "ordinary").await;
+}
+
+pub(super) async fn capture_at(fixture: &NativeFixture, phase: &'static str) {
+    if let Err(error) = crate::source_capture::capture_account_sources_measured(
         &fixture._account.observer,
         &fixture._account.private_ws,
         &fixture._account.execution,
     )
     .await
-    .expect("original signed history ingestion, lot projection and account NAV");
+    {
+        let reason = crate::source_capture::failure_code(&error);
+        if let crate::AgentError::Store(okx_trade_execution::StoreError::FuturesBillCutoff(
+            evidence,
+        )) = &error
+        {
+            eprintln!(
+                "NATIVE_FINANCE_SOURCE_ORDER bill_at_ms={} snapshot_cutoff_ms={}",
+                evidence.bill_at_ms, evidence.snapshot_cutoff_ms
+            );
+        }
+        panic!("NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason={reason}");
+    }
     let (risk, stops) = fixture
         .owner
         .financial_readiness(
@@ -703,8 +905,14 @@ pub(crate) async fn capture(fixture: &NativeFixture) {
         )
         .await
         .unwrap();
-    assert!(risk.nav_complete, "original NAV completeness: {risk:?}");
-    assert_eq!(stops, 0, "no source or projection stop may be hidden");
+    assert!(
+        risk.nav_complete,
+        "NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason=CAPTURE_NAV_INCOMPLETE"
+    );
+    assert!(
+        stops == 0,
+        "NATIVE_FINANCE_CAPTURE_FAILED phase={phase} reason=CAPTURE_PROJECTION_STOP_PRESENT"
+    );
 }
 
 /// Publish one finite original instruments-channel frame through the existing
@@ -886,6 +1094,45 @@ pub(super) fn cleanup_for_instrument(
     stop_client: &str,
     instrument: &str,
 ) {
+    cleanup_for_side(feed, stop_client, instrument, LifecycleSide::Long);
+}
+
+pub(super) fn cleanup_for_side(
+    feed: &RecordedAccountHttp,
+    stop_client: &str,
+    instrument: &str,
+    direction: LifecycleSide,
+) {
+    cleanup_stop_for_side(feed, STOP, stop_client, "0.1", instrument, direction);
+}
+
+pub(super) fn cleanup_stop_for_side(
+    feed: &RecordedAccountHttp,
+    algo_id: &str,
+    stop_client: &str,
+    quantity: &str,
+    instrument: &str,
+    direction: LifecycleSide,
+) {
+    cleanup_stop_with_peers(
+        feed,
+        (algo_id, stop_client, quantity),
+        &[],
+        instrument,
+        direction,
+    );
+}
+
+// Model only the targeted cancel; all other live stops remain in the
+// independently signed inventory until their own cancellation occurs.
+pub(super) fn cleanup_stop_with_peers(
+    feed: &RecordedAccountHttp,
+    stop: (&str, &str, &str),
+    peers: &[(&str, &str, &str)],
+    instrument: &str,
+    direction: LifecycleSide,
+) {
+    let (algo_id, _, _) = stop;
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
@@ -913,20 +1160,33 @@ pub(super) fn cleanup_for_instrument(
                 required_query: query.clone(),
                 raw_response: envelope(data),
             };
-            before.push(page(if kind == product && order_type == "conditional" {json!([{
-                "instType":product,"instId":instrument,"algoId":STOP,"algoClOrdId":stop_client,
-                "ordType":"conditional","state":"live","side":"sell","posSide":"long","tdMode":"cross",
-                "sz":"0.1","slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}])} else {json!([])}));
-            after.push(page(json!([])));
+            let row = |(id, client, quantity): (&str, &str, &str)| {
+                json!({
+                    "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
+                    "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                    "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
+                })
+            };
+            let remaining: Vec<_> = if kind == product && order_type == "conditional" {
+                peers.iter().copied().map(row).collect()
+            } else {
+                vec![]
+            };
+            let mut original = remaining.clone();
+            if kind == product && order_type == "conditional" {
+                original.push(row(stop));
+            }
+            before.push(page(json!(original)));
+            after.push(page(json!(remaining)));
         }
     }
-    feed.expect_causal_algo_inventory(STOP, before, after);
+    feed.expect_causal_algo_inventory(algo_id, before, after);
     feed.expect_current_public_clock();
     feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/cancel-algos".into(),
-        expected_body: json!([{"instId":instrument,"algoId":STOP}]),
-        raw_response: envelope(json!([{"algoId":STOP,"sCode":"0"}])),
+        expected_body: json!([{"instId":instrument,"algoId":algo_id}]),
+        raw_response: envelope(json!([{"algoId":algo_id,"sCode":"0"}])),
     });
 }
 
@@ -949,8 +1209,8 @@ mod clock_phase_tests {
                     .starts_with("accounts::native_trade_contracts::")
             );
         }
-        assert_eq!(slugs.len(), 4);
-        assert_eq!(witnesses.len(), 4);
+        assert_eq!(slugs.len(), ClockFixture::ALL.len());
+        assert_eq!(witnesses.len(), ClockFixture::ALL.len());
     }
 
     #[test]

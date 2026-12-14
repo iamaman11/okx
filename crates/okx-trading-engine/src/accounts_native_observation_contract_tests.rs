@@ -109,12 +109,48 @@ async fn native_order_observation_requires_exact_plan_and_replays_terminal_once(
         .unwrap()
         .unwrap();
     assert_eq!(before.state, okx_trade_execution::IntentState::Unknown);
+    let mut partial = row.clone();
+    partial["state"] = json!("partially_filled");
+    partial["accFillSz"] = json!("0.06");
+    fixture
+        .feed
+        .expect_get(source("0", json!([partial.clone()])));
+    let (observed_partial, _) = fixture
+        .trade
+        .observe_intent_order(&account, before)
+        .await
+        .unwrap();
+    assert_eq!(
+        observed_partial.state,
+        okx_trade_execution::IntentState::PartiallyFilled
+    );
+    partial["accFillSz"] = json!("0.04");
+    fixture.feed.expect_get(source("0", json!([partial])));
+    assert_eq!(
+        fixture
+            .trade
+            .observe_intent_order(&account, observed_partial.clone())
+            .await
+            .unwrap_err(),
+        "ORDER_READBACK_FILL_REGRESSION"
+    );
+    let unchanged = fixture
+        .owner
+        .lookup_intent(
+            fixture.config.account_key.wire(),
+            okx_trade_execution::TradeIntentLookup::IntentId(entry.clone()),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.revision, observed_partial.revision);
     for _ in 0..2 {
         fixture.feed.expect_get(source("0", json!([row.clone()])));
     }
     let (filled, _) = fixture
         .trade
-        .observe_intent_order(&account, before)
+        .observe_intent_order(&account, unchanged)
         .await
         .unwrap();
     assert_eq!(filled.state, okx_trade_execution::IntentState::Filled);

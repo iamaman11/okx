@@ -175,6 +175,7 @@ async fn expired_committed_claim_never_invokes_sender_or_creates_an_unknown_outc
         &intent,
         claim,
         Instant::now() - Duration::from_millis(1),
+        || async { panic!("expired claim must not invoke the guard") },
         || async {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok::<_, String>(())
@@ -184,6 +185,17 @@ async fn expired_committed_claim_never_invokes_sender_or_creates_an_unknown_outc
     assert_eq!(result, Err("COMMAND_EXPIRED".into()));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_unsent(&f, &intent).await;
+    let snapshot = f
+        .owner
+        .inspect_intent_operation(
+            deadline(),
+            f.config.account_key.wire(),
+            intent.intent_id.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+    assert!(snapshot.unsent.is_some());
     assert_eq!(
         f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
         budget
@@ -212,9 +224,9 @@ async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_
         until,
         || async {
             tokio::time::sleep_until(until.into()).await;
-            if Instant::now() >= until {
-                return Err("COMMAND_EXPIRED_BEFORE_SEND".into());
-            }
+            Ok(())
+        },
+        || async {
             posts.fetch_add(1, Ordering::SeqCst);
             Ok::<_, String>(())
         },
@@ -223,6 +235,118 @@ async fn deadline_expires_after_commit_before_gateway_send_preserves_durable_no_
     assert_eq!(result, Err("COMMAND_EXPIRED_BEFORE_SEND".into()));
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     assert_unsent(&f, &intent).await;
+    let snapshot = f
+        .owner
+        .inspect_intent_operation(
+            deadline(),
+            f.config.account_key.wire(),
+            intent.intent_id.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+    assert!(snapshot.unsent.is_some());
+    assert_eq!(
+        f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
+        budget
+    );
+    assert_eq!(*f.feed.requests.lock().unwrap(), requests);
+    assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
+
+    // A failed observation/rate admission after the original commit is
+    // known unsent while the capability is still exclusively held.
+    let (intent, claim) = claim_reduction(&f, "nativepreflightrefused").await;
+    let account = f.config.account_key.wire();
+    let before = f
+        .owner
+        .inspect_intent_operation(deadline(), account.clone(), intent.intent_id.clone())
+        .await
+        .unwrap();
+    assert!(before.begin_post_at_ms.is_some());
+    assert_eq!(before.receipt_state.as_deref(), Some("POSTED"));
+    assert!(before.unsent.is_none());
+    // Neither a timeout nor a readback without the original capability can
+    // manufacture this proof or release the posted reservation.
+    assert!(matches!(
+        f.owner
+            .reject_and_release_unsent(
+                deadline(),
+                account.clone(),
+                intent.intent_id.clone(),
+                intent.plan_hash.clone(),
+                "POST_PREFLIGHT_FAILED".into(),
+            )
+            .await,
+        Err(okx_trade_execution::StoreError::Invalid(
+            "POST_OUTCOME_REQUIRES_RECONCILIATION"
+        ))
+    ));
+    reject_preflight(
+        &f.owner,
+        f.owner.installation_id(),
+        &f.config.account_key.wire(),
+        &intent,
+        claim,
+    )
+    .await
+    .unwrap();
+    assert_unsent(&f, &intent).await;
+    let after = f
+        .owner
+        .inspect_intent_operation(deadline(), account.clone(), intent.intent_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(after.begin_post_at_ms, before.begin_post_at_ms);
+    assert_eq!(after.receipt_state.as_deref(), Some("RELEASED"));
+    let proof = after.unsent.expect("original committed no-send proof");
+    assert_eq!(proof.reason, "POST_PREFLIGHT_FAILED");
+    assert_eq!(proof.plan_hash, intent.plan_hash);
+    assert!(
+        f.owner
+            .release_unsent_status(
+                deadline(),
+                account,
+                intent.intent_id.clone(),
+                intent.plan_hash.clone(),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
+        budget
+    );
+    assert_eq!(*f.feed.requests.lock().unwrap(), requests);
+    assert!(f.feed.outbound_posts.lock().unwrap().is_empty());
+
+    // Even an identical error string from the transport phase cannot
+    // authorize a release. The original durable claim was consumed.
+    let (intent, claim) = claim_reduction(&f, "nativetransportunknown").await;
+    let result = post_committed_native(
+        &f.owner,
+        f.owner.installation_id(),
+        &f.config.account_key.wire(),
+        &intent,
+        claim,
+        deadline(),
+        || async { Ok(()) },
+        || async { Err::<(), String>("COMMAND_EXPIRED_BEFORE_SEND".into()) },
+    )
+    .await
+    .unwrap();
+    assert!(result.is_none());
+    let snapshot = f
+        .owner
+        .inspect_intent_operation(
+            deadline(),
+            f.config.account_key.wire(),
+            intent.intent_id.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.intent.unwrap().state, IntentState::Unknown);
+    assert_eq!(snapshot.receipt_state.as_deref(), Some("UNKNOWN"));
+    assert!(snapshot.unsent.is_none());
     assert_eq!(
         f.owner.campaign_summary(f.campaign.clone()).await.unwrap(),
         budget

@@ -83,7 +83,11 @@ async fn ur02_authority_failure_keeps_known_identity_and_reason() {
     for foreign in [false, true] {
         let mut authority = f.authority.clone();
         authority.state.installation_id = "another-installation".into();
-        let governance = RwLock::new(if foreign { Some(authority) } else { None });
+        let governance = RwLock::new(if foreign {
+            GovernanceState::Applied(authority)
+        } else {
+            GovernanceState::Unavailable
+        });
         let jobs = f.owner.sql_timing().observed_jobs;
         let error = release_unsent(
             Environment::Real,
@@ -124,7 +128,7 @@ async fn ur02_authority_failure_keeps_known_identity_and_reason() {
 async fn ur09_demo_release_is_inapplicable_before_authority_or_sql() {
     let (f, intent) = prepared().await;
     let capture = f._account.recorded_capture_gate.write().await;
-    let governance = RwLock::new(None);
+    let governance = RwLock::new(GovernanceState::Unavailable);
     let before = f.owner.campaign_summary(f.campaign.clone()).await.unwrap();
     let requests = f.feed.requests.lock().unwrap().clone();
     let jobs = f.owner.sql_timing().observed_jobs;
