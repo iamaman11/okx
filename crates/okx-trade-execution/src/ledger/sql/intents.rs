@@ -2207,6 +2207,7 @@ impl AccountStore {
     /// Original state transition + venue readback + terminal receipt, using
     /// the same typed source decoder and ONE caller-owned SQL COMMIT.
     /// Scope every SQL row on installation-v6; no venue call occurs here.
+    /// Returns false for an exact terminal replay, without another write.
     pub(crate) fn record_outcome_sql_transaction(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
@@ -2215,7 +2216,7 @@ impl AccountStore {
         exchange_order_id: Option<&str>,
         evidence: &str,
         now: i64,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<bool> {
         // Validate the full immutable product plan before applying the
         // shared state transition. Outcome identity is product-independent.
         let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
@@ -2331,10 +2332,25 @@ impl AccountStore {
                         && v.request_hash == request_hash
                         && v.result_ref == evidence
                 }) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 return Err(StoreError::Invalid("SPOT_SALE_REJECTION_RECEIPT_CONFLICT"));
             }
+        }
+        if original_state.terminal() {
+            // A terminal outcome already owns its durable identity and
+            // evidence. Exact replay cannot move revision, time or risk state.
+            let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+            if original_exchange_id.as_deref() != exchange_order_id
+                || !terminal.is_some_and(|receipt| {
+                    receipt.kind == "TERMINAL"
+                        && receipt.request_hash == request_hash
+                        && receipt.result_ref == evidence
+                })
+            {
+                return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
+            }
+            return Ok(false);
         }
         let changed = match scope {
             Some((installation, account)) => tx.execute(
@@ -2433,7 +2449,7 @@ impl AccountStore {
                 now,
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn recover_posting(&mut self, now: i64) -> StoreResult<usize> {

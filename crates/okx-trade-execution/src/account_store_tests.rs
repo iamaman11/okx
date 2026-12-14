@@ -1781,6 +1781,26 @@ fn contract_terminal_order_readback_is_immutable_after_release() {
         Err(StoreError::Invalid("ORDER_READBACK_IDENTITY_CONFLICT"))
     ));
     assert_eq!(snapshot(&s), before);
+    s.record_outcome(
+        "intent",
+        IntentState::Cancelled,
+        Some("venue-order"),
+        "authenticated-order-readback",
+        11,
+    )
+    .unwrap();
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_outcome(
+            "intent",
+            IntentState::Cancelled,
+            Some("venue-order"),
+            "conflicting-terminal-evidence",
+            12,
+        ),
+        Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
 }
 
 #[test]

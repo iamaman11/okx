@@ -542,7 +542,7 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
         );
         assert_finance(&fixture, Decimal::new(5, 4), 1).await;
     } else {
-        let add = add.expect("public Add makes its own source-backed admission decision");
+        let add = add.unwrap_or_else(|err| panic!("NATIVE_FINANCE_ENTRY_FAILED reason={err}"));
         // Diagnose the actual safe early-rejection reason *before* checking
         // leftover one-shot transcript pages or the expected Create POST.
         assert_eq!(
