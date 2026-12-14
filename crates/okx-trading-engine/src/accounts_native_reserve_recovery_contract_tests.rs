@@ -348,14 +348,18 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     drop(source_timer);
     drop(reconnected);
     registry.shutdown().await;
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
-        .unwrap();
+    super::fixture::await_owner_termination(
+        closed,
+        phase,
+        Duration::from_secs(3),
+        "reserve_recovery_reopen",
+    )
+    .await;
     assert!(!root.join("accounts").exists());
     assert!(!root.join("risk").exists());
     assert_eq!(

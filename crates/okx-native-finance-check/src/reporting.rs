@@ -39,6 +39,9 @@ pub(super) fn record_failures(
             "cause_code":cause,
             "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"});
         if let Some(section) = witness_section(text, test) {
+            if let Some(phase) = teardown_owner_phase(section) {
+                row["teardown_owner_phase"] = json!(phase);
+            }
             let queue = queue_evidence(section);
             if !queue.is_empty() {
                 row["sql_queue_events"] = json!(queue);
@@ -319,6 +322,33 @@ fn immediate_panic_site(
         site = Some(next);
     }
     site
+}
+
+// Only phases emitted by the original SQL owner are admissible.
+fn known_teardown_owner_phase(phase: &str) -> Option<&'static str> {
+    [
+        "ReceivingJobs",
+        "ClosingSqlite",
+        "ReleasingWriterLease",
+        "ReleasingAuthorityLease",
+        "Terminated",
+    ]
+    .into_iter()
+    .find(|known| *known == phase)
+}
+
+fn teardown_owner_phase(section: &str) -> Option<&'static str> {
+    let mut phases = section
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) ")
+        })
+        .map(|marker| {
+            let (_, phase) = marker.rsplit_once(" owner_phase=")?;
+            known_teardown_owner_phase(phase)
+        });
+    let phase = phases.next()??;
+    phases.all(|other| other == Some(phase)).then_some(phase)
 }
 
 // Closed repository-relative allowlist. Never emit arbitrary panic paths,
@@ -738,6 +768,12 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
             let mut diagnostic = format!(
                 "NATIVE_FINANCE_WITNESS_FAILED package={package} test={test} cause={cause}"
             );
+            if let Some(phase) = failed["teardown_owner_phase"]
+                .as_str()
+                .and_then(known_teardown_owner_phase)
+            {
+                let _ = write!(diagnostic, " owner_phase={phase}");
+            }
             let site = &failed["panic_site"];
             if let (Some(file), Some(line), Some(column)) = (
                 site["file"].as_str().and_then(known_panic_file),
@@ -1274,6 +1310,19 @@ mod tests {
             ]
         );
         assert!(diagnostic_lines(&json!({"failed_witnesses":{"not":"an array"}})).is_empty());
+    }
+
+    #[test]
+    fn teardown_phase_requires_exact_bounded_owner_evidence() {
+        let prefix = "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) stage=fixture elapsed_ms=3000 owner_phase=";
+        let first = format!("{prefix}ClosingSqlite");
+        assert_eq!(teardown_owner_phase(&first), Some("ClosingSqlite"));
+        let conflicting = format!("{first}\n{prefix}ReceivingJobs");
+        assert_eq!(teardown_owner_phase(&conflicting), None);
+        let foreign = format!("{prefix}ClosingSqlite secret=VALUE");
+        assert_eq!(teardown_owner_phase(&foreign), None);
+        let mixed = format!("{first}\n{foreign}");
+        assert_eq!(teardown_owner_phase(&mixed), None);
     }
 
     #[test]

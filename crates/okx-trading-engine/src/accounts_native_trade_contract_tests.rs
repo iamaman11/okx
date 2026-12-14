@@ -1262,17 +1262,42 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             .as_str()
             .unwrap()
             .to_owned();
-        let snapshot = fixture
-            .owner
-            .inspect_intent_operation(
+        // The contract-only diagnostic snapshot cannot decode a cash sale.
+        // Verify the product-neutral SQL proof and its exact terminal kind:
+        // REJECTED_UNSENT requires the original BEGIN_POST to be absent.
+        let store = &fixture._account.execution.store;
+        let proof = store
+            .unsent_release_receipt(Instant::now() + Duration::from_secs(3), sale_id.clone())
+            .await
+            .unwrap()
+            .expect("cash sale must retain the original no-send receipt");
+        assert_eq!(proof.reservation_key, format!("local:{sale_id}"));
+        assert_eq!(proof.intent_id, sale_id);
+        let terminal_key = format!("terminal:{sale_id}");
+        let operation = crate::execution_store::OperationId::new(terminal_key).unwrap();
+        let terminal = store
+            .operation(Instant::now() + Duration::from_secs(3), operation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(terminal.kind, "REJECTED_UNSENT");
+        assert_eq!(terminal.request_hash, proof.request_hash);
+        assert_eq!(terminal.result_ref, proof.reason);
+        assert!(
+            proof.reason.contains("unsafe mutation clock evidence"),
+            "the recorded clock must cause the original no-send"
+        );
+        let release_key = format!("central-release:{}", proof.reservation_key);
+        let release = store
+            .operation(
                 Instant::now() + Duration::from_secs(3),
-                fixture.config.account_key.wire(),
-                sale_id.clone(),
+                crate::execution_store::OperationId::new(release_key).unwrap(),
             )
             .await
-            .unwrap();
-        assert!(snapshot.begin_post_at_ms.is_none());
-        assert_eq!(snapshot.receipt_state.as_deref(), Some("RELEASED"));
+            .unwrap()
+            .expect("original local release acknowledgment");
+        assert_eq!(release.kind, "CENTRAL_RELEASE");
+        assert!(release.result_ref.starts_with("local-unsent-sql:"));
         let posts = fixture.feed.outbound_posts.lock().unwrap().len();
         assert_eq!(posts, 3 + entry_cancel_posts);
         assert_eq!(fixture.feed.unconsumed_reads(), 0);
