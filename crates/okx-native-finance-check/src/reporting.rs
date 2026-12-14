@@ -511,9 +511,7 @@ fn immediate_panic_site(
     stderr: &str,
     test: &str,
 ) -> Option<(&'static str, u64, u64, &'static str)> {
-    if !test.starts_with(
-        "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_",
-    ) {
+    if !test.starts_with("accounts::native_trade_contracts::") {
         return None;
     }
     let mut site = None;
@@ -643,6 +641,8 @@ fn known_opening_reason(reason: &str) -> Option<&'static str> {
         "ENTRY_OPENING_SOURCE_INVALID",
         "ENTRY_OPENING_IDENTITY_UNVERIFIED",
         "ENTRY_OPENING_LIVE_CENSUS_INCOMPLETE",
+        "NATIVE_RUNTIME_FINANCE_ROUTE_MISMATCH",
+        "ENTRY_OPENING_COHORT_INVALID",
         "ENTRY_OPENING_FINANCE_PROVENANCE_UNSEALED",
         "ENTRY_OPENING_CENTRAL_SUMMARY_UNAVAILABLE",
         "ENTRY_OPENING_CENTRAL_BUDGET_MISSING",
@@ -1271,6 +1271,49 @@ mod tests {
         );
         assert!(immediate_panic_site(&format!("{event} secret=SECRET_ACCOUNT"), test).is_none());
         assert!(immediate_panic_site(&event.replace(path, "C:/private/secret.rs"), test).is_none());
+    }
+
+    #[test]
+    fn immediate_panic_covers_owner_pair_without_granting_success() {
+        let test = "accounts::native_trade_contracts::native_multiaccount::risk_book_contract_native_two_accounts_share_budget_and_isolate_public_capital_receipts";
+        let other = "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_long_reduce_resizes_stop_once_after_signed_readback";
+        let path = "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs";
+        let expected = BTreeSet::from([test.to_owned(), other.to_owned()]);
+        let stdout = format!("test {test} ... FAILED\n");
+        let event = format!(
+            "OKX_NATIVE_WITNESS_PANIC_V1 test={test} file={path} line=198 column=5 reason=ACCOUNT_SOURCE_DEADLINE_EXCEEDED"
+        );
+        let other_event = event.replace(test, other);
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            stdout.as_bytes(),
+            &expected,
+        );
+        record_group_failure_evidence(
+            &mut report,
+            "okx-trading-engine",
+            "clock_owner_pair",
+            stdout.as_bytes(),
+            format!("{event}\n{other_event}\n").as_bytes(),
+            &expected,
+        );
+        let rows = report["failed_witnesses"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["panic_site"],
+            json!({"file":path,"line":198,"column":5})
+        );
+        assert_eq!(
+            rows[0]["immediate_panic_actual_operand"],
+            "ACCOUNT_SOURCE_DEADLINE_EXCEEDED"
+        );
+        assert_eq!(
+            report["failed_group_evidence"]["witnesses_without_terminal_line"],
+            json!([other])
+        );
+        assert_eq!(report["overall"], "FAIL");
     }
 
     #[test]

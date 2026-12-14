@@ -134,11 +134,17 @@ impl UnifiedFinanceHandle {
         from: i64,
         through: i64,
     ) -> StoreResult<(rust_decimal::Decimal, String)> {
-        self.seal_captured_campaign_cohort_baseline(deadline, vec![account], campaign, from, through)
-            .await?
-            .pop()
-            .map(|(_, spent, digest)| (spent, digest))
-            .ok_or(StoreError::Invalid("CAMPAIGN_OPENING_PROOF_MISSING"))
+        self.seal_captured_campaign_cohort_baseline(
+            deadline,
+            vec![account],
+            campaign,
+            from,
+            through,
+        )
+        .await?
+        .pop()
+        .map(|(_, spent, digest)| (spent, digest))
+        .ok_or(StoreError::Invalid("CAMPAIGN_OPENING_PROOF_MISSING"))
     }
 
     async fn write_campaign_cohort<T: Send + 'static>(
