@@ -8,7 +8,17 @@ use rust_decimal::Decimal;
 async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_network_or_resend() {
     let mut fixture = fixture().await;
     let (stop, task, _socket, _public) = super::filled_fixture::opened_market(&mut fixture).await;
+    // Explicit capture owns the financial input; the live market stream is
+    // independent of inventory reads and keeps its original freshness gate.
+    let account = fixture._account.clone();
+    let capture = tokio::time::timeout(
+        Duration::from_secs(10),
+        account.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
     super::filled_fixture::refresh_flat_entry_evidence(&fixture).await;
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &now);
@@ -34,12 +44,20 @@ async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_n
     let first = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
-        .await
-        .expect("diagnostic Execute uses current original source/campaign evidence");
+        .await;
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let first = first.expect("diagnostic Execute uses current original source/campaign evidence");
     assert_eq!(first["status"], "unknown", "{first}");
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
-    let account = fixture._account.clone();
-    let capture = account.recorded_capture_gate.write().await;
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     let key = fixture.config.account_key.wire();
     let id = first["intent_id"].as_str().unwrap();
     let reference = format!("intent:{id}");

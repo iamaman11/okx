@@ -2109,6 +2109,9 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
     .await
     .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
     filled_fixture::refresh_flat_entry_evidence(&fixture).await;
+    // Market freshness must not depend on the duration of a durable COMMIT.
+    // Keep the original two complete signed inventories as separate evidence.
+    let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     // Each observation belongs to a concrete production assessment. The
@@ -2154,13 +2157,17 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
     let first = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
-        .await
-        .unwrap_or_else(|reason| {
-            panic!(
-                "Native public Execute boundary: elapsed_ms={} reason={reason}",
-                execute_started.elapsed().as_millis(),
-            )
-        });
+        .await;
+    let execute_elapsed_ms = execute_started.elapsed().as_millis();
+    fixture
+        .market_boundary
+        .stop_independent_market(quote_stop, quote_task)
+        .await;
+    let first = first.unwrap_or_else(|reason| {
+        panic!(
+            "Native public Execute boundary: elapsed_ms={execute_elapsed_ms} reason={reason}"
+        )
+    });
     fixture
         .expect_trade_reason(&first, "EXCHANGE_POST_OUTCOME_UNKNOWN")
         .await;
@@ -2193,7 +2200,13 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
         "{first}"
     );
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        fixture
+            .market_boundary
+            .independent_inventory_scans
+            .load(Ordering::SeqCst),
+        2
+    );
     assert!(fixture.feed.lost_create_ack_was_consumed());
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     let reference = first["intent_id"].as_str().unwrap().to_owned();
