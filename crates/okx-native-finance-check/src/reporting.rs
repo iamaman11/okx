@@ -330,6 +330,7 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_reserve_recovery_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_source_diagnostic_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_trade_fixture.rs",
+        "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs",
         "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
@@ -1316,6 +1317,10 @@ mod tests {
             panic_site(&output, test),
             Some((second_instrument, 543, 10))
         );
+        let cash_lifecycle =
+            "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs";
+        let output = format!("{heading}thread '{test}' panicked at {cash_lifecycle}:543:10:\n");
+        assert_eq!(panic_site(&output, test), Some((cash_lifecycle, 543, 10)));
         let foreign = format!("{heading}thread 'another::witness' panicked at {file}:543:10:\n");
         assert!(panic_site(&foreign, test).is_none());
         let conflicting = format!(

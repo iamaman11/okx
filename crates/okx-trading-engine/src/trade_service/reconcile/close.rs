@@ -103,7 +103,8 @@ impl TradeService {
             .with_client_order_id(&prepared.client_order_id)
             .map_err(err)?;
         let requested = prepared.plan.input.requested_base_debit;
-        let result = async {
+        let mut held_confirmed = false;
+        let authorization = async {
             let (current, sources, _, tick) = self
                 .observe_cash_sale(r, original, requested, until)
                 .await?;
@@ -116,6 +117,7 @@ impl TradeService {
                 .reserve_cash_spot_sale(until, account.to_owned(), id.clone(), current, sources)
                 .await
                 .map_err(err)?;
+            held_confirmed = true;
             let (current, sources, limit, tick) = self
                 .observe_cash_sale(r, original, requested, until)
                 .await?;
@@ -147,23 +149,66 @@ impl TradeService {
                 .await
                 .map_err(err)?
                 .ok_or("SPOT_SALE_CLAIM_UNPROVEN")?;
-            if r.private_ws.status().await.connection_generation != generation
-                || !r.source_identity_ready().await
-            {
-                super::super::submission::reject_preflight(
-                    owner,
-                    owner.installation_id(),
-                    account,
-                    &prepared,
-                    claim,
-                )
-                .await?;
-                return Err("SPOT_SALE_POST_SOURCE_CHANGED".into());
-            }
-            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
-                .await
+            Ok::<_, String>((claim, timing))
         }
         .await;
+        let (claim, timing) = match authorization {
+            Ok(authorized) => authorized,
+            Err(reason) => {
+                // A proven HELD reservation is rejected and released by the
+                // original owner in one transaction. If BEGIN_POST committed
+                // but its reply was lost, that transaction refuses the
+                // rejection; Status must reconcile the possible send.
+                let rejected = if held_confirmed {
+                    owner
+                        .reject_and_release_unsent(
+                            deadline(),
+                            account.to_owned(),
+                            id.clone(),
+                            prepared.plan_hash.clone(),
+                            reason,
+                        )
+                        .await
+                        .map_err(err)
+                } else {
+                    r.execution
+                        .store
+                        .reject_unsent(deadline(), id.clone(), reason)
+                        .await
+                        .map(|_| ())
+                        .map_err(err)
+                };
+                if let Err(failure) = rejected {
+                    tracing::warn!(
+                        owner = "trade.spot.close",
+                        reason_code = %crate::diagnostics::safe_code(
+                            &failure,
+                            "SPOT_SALE_UNSENT_RECONCILIATION_PENDING"
+                        ),
+                    );
+                }
+                drop(capacity);
+                return self.status_intent(r, &id, None).await;
+            }
+        };
+        // After the claim only its consuming preflight or transport owner
+        // may classify no-send. Never run the pre-claim rejection again.
+        let result = if r.private_ws.status().await.connection_generation != generation
+            || !r.source_identity_ready().await
+        {
+            super::super::submission::reject_preflight(
+                owner,
+                owner.installation_id(),
+                account,
+                &prepared,
+                claim,
+            )
+            .await
+            .and(Err("SPOT_SALE_POST_SOURCE_CHANGED".into()))
+        } else {
+            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
+                .await
+        };
         match result {
             Ok(response) => {
                 drop(capacity);
@@ -171,12 +216,13 @@ impl TradeService {
                     .await
             }
             Err(reason) => {
-                // The original owner proves no-send or retains a possibly posted intent.
-                let _ = r
-                    .execution
-                    .store
-                    .reject_unsent(deadline(), id.clone(), reason)
-                    .await;
+                tracing::warn!(
+                    owner = "trade.spot.close",
+                    reason_code = %crate::diagnostics::safe_code(
+                        &reason,
+                        "SPOT_SALE_POST_RECONCILIATION_PENDING"
+                    ),
+                );
                 drop(capacity);
                 self.status_intent(r, &id, None).await
             }
