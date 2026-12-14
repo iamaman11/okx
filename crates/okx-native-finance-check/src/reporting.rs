@@ -297,16 +297,43 @@ fn write_phase_v2(line: &str) -> Option<Value> {
         return None;
     }
     let observed = stamp.parse::<u64>().ok()?;
-    if fields.next().is_some() || code > 65535 || (code != 0 && failure.is_none()) {
+    if code > 65535 || (code != 0 && failure.is_none()) {
         return None;
     }
-    Some(json!({
+    let frontier = |field: &str, prefix: &str| {
+        let value = field.strip_prefix(prefix)?;
+        if value == "none" {
+            return Some(Value::Null);
+        }
+        let (log, done) = value.split_once(':')?;
+        let log = number(log, "")?;
+        let done = number(done, "")?;
+        (done <= log).then(|| json!({"log_frames":log,"checkpointed_frames":done}))
+    };
+    let wal = if let Some(first) = fields.next() {
+        let before = frontier(first, "wal_before=")?;
+        let after = frontier(fields.next()?, "wal_after=")?;
+        let probe_us = number(fields.next()?, "wal_probe_us=")?;
+        if fields.next().is_some()
+            || ((commit.is_none() || failure == Some("commit")) && !after.is_null())
+        {
+            return None;
+        }
+        Some(json!({"before":before,"after":after,"probe_us":probe_us}))
+    } else {
+        None
+    };
+    let mut event = json!({
         "operation":operation, "queue_us":queue, "begin_us":begin, "permission_us":permission,
         "apply_us":apply, "commit_us":commit, "commit_ms":commit.map(|v| v/1000),
         "failed_at":failure, "sqlite_code":(code!=0).then_some(code),
         "pid":pid, "observed_unix_us":(observed!=0).then_some(observed),
         "success":commit.map(|_|failure!=Some("commit"))
-    }))
+    });
+    if let Some(wal) = wal {
+        event["wal"] = wal;
+    }
+    Some(event)
 }
 
 fn write_phase_event(line: &str) -> Option<Value> {
@@ -1399,7 +1426,24 @@ mod tests {
             .replace("failed_at=commit", "failed_at=permission")
             .replace("787", "0");
         assert!(write_phase_event(&refused).unwrap()["commit_us"].is_null());
+        let with_wal = format!("{line} wal_before=17:4 wal_after=none wal_probe_us=9");
+        let event = write_phase_event(&with_wal).unwrap();
+        assert_eq!(event["wal"]["before"]["log_frames"], 17);
+        assert_eq!(event["wal"]["before"]["checkpointed_frames"], 4);
+        assert!(event["wal"]["after"].is_null());
+        assert_eq!(event["wal"]["probe_us"], 9);
+        let successful = with_wal
+            .replace("failed_at=commit", "failed_at=none")
+            .replace("sqlite_code=787", "sqlite_code=0")
+            .replace("wal_after=none", "wal_after=18:18");
+        assert_eq!(
+            write_phase_event(&successful).unwrap()["wal"]["after"]["checkpointed_frames"],
+            18
+        );
         for malformed in [
+            with_wal.replace("17:4", "4:17"),
+            with_wal.replace("wal_after=none", "wal_after=18:18"),
+            with_wal.replace("wal_probe_us=9", "wal_probe_us=SECRET"),
             line.replace("314159", "none"),
             line.replace("314159", "-1"),
             line.replace("BeginPost", "SECRET"),

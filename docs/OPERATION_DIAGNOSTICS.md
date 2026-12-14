@@ -259,6 +259,16 @@ than 1,000 observations make p99.9 equal to the maximum. Sorting runs on
 the diagnostic reader after releasing the history lock. These installation
 statistics cannot identify a particular intent or be summed across phases.
 
+Slow V2 events may also report `wal_before` and `wal_after` as logical
+WAL log/checkpointed frame counts (`none` for busy/unavailable; no after
+sample for an absent or failed COMMIT). SQLite NOOP observes but does not
+perform a checkpoint. The before probe precedes the timed transaction;
+the after probe is collected only for slow/error events. `wal_probe_us`
+reports their combined measured cost, outside the write-phase timings.
+A frontier change can establish observed checkpoint progress, not the time
+spent in checkpoint or physical disk flushes; frame counts can reset when
+the WAL is reused. Do not treat unavailable data as zero or infer OS cause.
+
 For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
 `OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
 application and COMMIT separately. `apply_us` includes local receipt work and

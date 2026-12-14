@@ -22,6 +22,22 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+// SQLite's NOOP checkpoint reports the logical WAL frontier without
+// copying frames or running a checkpoint. Unknown/busy is diagnostic only.
+fn wal_frontier(db: &Connection) -> Option<(u64, u64)> {
+    let (busy, log, checkpointed): (i64, i64, i64) = db
+        .query_row("PRAGMA main.wal_checkpoint(NOOP)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .ok()?;
+    (busy == 0 && log >= 0 && checkpointed >= 0 && checkpointed <= log)
+        .then_some((log as u64, checkpointed as u64))
+}
+
+fn frontier_text(frontier: Option<(u64, u64)>) -> String {
+    frontier.map_or_else(|| "none".into(), |(log, done)| format!("{log}:{done}"))
+}
+
 impl WritePhases {
     pub(in crate::account_worker::unified) fn begin<'db>(
         &mut self,
@@ -120,6 +136,9 @@ impl UnifiedFinanceHandle {
         operation: impl FnOnce(&mut Connection, &mut WritePhases) -> StoreResult<T> + Send + 'static,
     ) -> StoreResult<T> {
         self.submit_named_before(Some(deadline), name, move |db, timings, wait| {
+            let probe_started = Instant::now();
+            let wal_before = wal_frontier(db);
+            let before_probe_us = micros(probe_started.elapsed());
             let started = Instant::now();
             let mut phases = WritePhases::default();
             let result = operation(db, &mut phases);
@@ -133,14 +152,69 @@ impl UnifiedFinanceHandle {
                 // All durations and admission checks use monotonic clocks.
                 let observed = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH).map(micros).unwrap_or_default();
+                let probe_started = Instant::now();
+                let wal_after = if sample.commit_us.is_some() && sample.failed_at != Some("commit") {
+                    wal_frontier(db)
+                } else {
+                    None
+                };
+                let probe_us = before_probe_us.saturating_add(micros(probe_started.elapsed()));
                 eprintln!(
-                    "OKX_FINANCE_WRITE_PHASE_V2 operation={name} queue_us={} begin_us={} permission_us={} apply_us={} commit_us={} failed_at={} sqlite_code={} pid={} observed_unix_us={observed}",
+                    "OKX_FINANCE_WRITE_PHASE_V2 operation={name} queue_us={} begin_us={} permission_us={} apply_us={} commit_us={} failed_at={} sqlite_code={} pid={} observed_unix_us={observed} wal_before={} wal_after={} wal_probe_us={probe_us}",
                     sample.queue_us, sample.begin_us, sample.permission_us, sample.apply_us,
                     sample.commit_us.map_or_else(|| "none".into(), |v| v.to_string()),
-                    sample.failed_at.unwrap_or("none"), sample.sqlite_code.unwrap_or(0), std::process::id()
+                    sample.failed_at.unwrap_or("none"), sample.sqlite_code.unwrap_or(0), std::process::id(),
+                    frontier_text(wal_before), frontier_text(wal_after)
                 );
             }
             result
         }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn noop_wal_frontier_does_not_checkpoint_or_change_durability() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "okx-wal-frontier-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let db = Connection::open(root.join("finance.sqlite")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE sample(value INTEGER);
+             INSERT INTO sample VALUES(1);",
+        )
+        .unwrap();
+        let before = wal_frontier(&db).unwrap();
+        assert!(before.0 > before.1);
+        assert_eq!(wal_frontier(&db), Some(before));
+        db.execute("UPDATE sample SET value=1", []).unwrap();
+        assert_eq!(wal_frontier(&db), Some(before));
+        db.execute("UPDATE sample SET value=2", []).unwrap();
+        let updated = wal_frontier(&db).unwrap();
+        assert!(updated.0 > before.0);
+        assert_eq!(updated.1, before.1);
+        let _: (i64, i64, i64) = db
+            .query_row("PRAGMA main.wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(wal_frontier(&db), Some((updated.0, updated.0)));
+        let full: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(full, 2);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
