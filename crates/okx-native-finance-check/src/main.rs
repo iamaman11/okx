@@ -41,6 +41,11 @@ const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 // Measure four-way concurrency on the corrected implementation. Neither
 // production freshness, the roster nor the 240s acceptance ceiling changes.
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
+// Independent fixture databases are not the application's internal concurrency.
+// Run the repeatedly contended protection/cohort/recovery families with two
+// simultaneous installations; retain all intra-witness caller/source races.
+// One measured envelope and one immutable witness roster still apply.
+const CLOCK_OWNER_PAIR_TEST_THREADS: u64 = 2;
 // A liveness watchdog is not the measured acceptance budget in budgets.rs.
 // Only the clock-sensitive child gets the longer observation window.
 const LIBTEST_GUARD_SECS: u64 = 180;
@@ -125,6 +130,25 @@ struct LibtestGroup {
     threads: u64,
     names: BTreeSet<String>,
 }
+impl LibtestGroup {
+    fn is_clock_sensitive(&self) -> bool {
+        matches!(self.label, "clock_sensitive" | "clock_owner_pair")
+    }
+}
+
+fn contended_owner_family(name: &str) -> bool {
+    matches!(
+        name.split("::").nth(2),
+        Some(
+            "native_partial_protection"
+                | "native_public_cohort"
+                | "native_public_fairness"
+                | "native_reserve_recovery"
+                | "native_multiaccount"
+                | "native_multiaccount_reserve"
+        )
+    )
+}
 fn libtest_groups(package: &str, names: &BTreeSet<String>) -> Result<Vec<LibtestGroup>> {
     if package == manifest::BOUNDED_WORKLOAD.package {
         let workload = manifest::BOUNDED_WORKLOAD.test;
@@ -166,6 +190,12 @@ fn libtest_groups(package: &str, names: &BTreeSet<String>) -> Result<Vec<Libtest
         .map(|name| (*name).to_owned())
         .collect();
     let parallel = names.difference(&clock_sensitive).cloned().collect();
+    let (owner_pair, clock_sensitive): (BTreeSet<_>, BTreeSet<_>) = clock_sensitive
+        .into_iter()
+        .partition(|name| contended_owner_family(name));
+    if owner_pair.is_empty() || clock_sensitive.is_empty() {
+        return Err("CLOCK_SENSITIVE_PARTITION_EMPTY");
+    }
     Ok(vec![
         LibtestGroup {
             label: "parallel",
@@ -176,6 +206,11 @@ fn libtest_groups(package: &str, names: &BTreeSet<String>) -> Result<Vec<Libtest
             label: "clock_sensitive",
             threads: CLOCK_SENSITIVE_TEST_THREADS,
             names: clock_sensitive,
+        },
+        LibtestGroup {
+            label: "clock_owner_pair",
+            threads: CLOCK_OWNER_PAIR_TEST_THREADS,
+            names: owner_pair,
         },
     ])
 }
@@ -366,6 +401,7 @@ async fn execute(
             if names.is_empty() {
                 continue;
             }
+            let mut clock_started: Option<Instant> = None;
             for group in libtest_groups(package, &names)? {
                 if group.names.is_empty() {
                     return Err("EMPTY_LIBTEST_GROUP");
@@ -386,9 +422,8 @@ async fn execute(
                         &thread_count,
                     ])
                     .args(&group.names);
-                if group.label == "clock_sensitive" {
-                    // Capture successful slow SQL phases without changing
-                    // the witness schedule, deadlines or original proof.
+                if group.is_clock_sensitive() {
+                    // Capture successful slow SQL phases for each exact group.
                     cmd.arg("--show-output");
                 }
                 cmd.env(
@@ -397,16 +432,27 @@ async fn execute(
                 );
                 cmd.env("OKX_NATIVE_ACCEPTANCE_WORKLOAD_DIR", measurements.path());
                 let stage_started = Instant::now();
-                let guard_secs = if group.label == "clock_sensitive" {
+                let guard_secs = if group.is_clock_sensitive() {
                     CLOCK_SENSITIVE_GUARD_SECS
                 } else {
                     LIBTEST_GUARD_SECS
                 };
-                let out = command(cmd, Duration::from_secs(guard_secs)).await;
+                // Both clock groups share the previous single watchdog.
+                let guard = if group.is_clock_sensitive() {
+                    Duration::from_secs(guard_secs)
+                        .saturating_sub(clock_started.get_or_insert_with(Instant::now).elapsed())
+                } else {
+                    Duration::from_secs(guard_secs)
+                };
+                if guard.is_zero() {
+                    return Err("CLOCK_SENSITIVE_SHARED_WATCHDOG_EXPIRED");
+                }
+                let out = command(cmd, guard).await;
                 report["stages"].as_array_mut().unwrap().push(json!({
                     "stage":"libtest", "package":package, "group":group.label,
                     "test_threads":group.threads,"witness_count":group.names.len(),
                     "watchdog_seconds":guard_secs,
+                    "remaining_watchdog_ms":guard.as_millis(),
                     "wall_ms":stage_started.elapsed().as_millis(),
                     "success":out.as_ref().is_ok_and(|o|o.success),
                     "direct_process_resources":out.as_ref().ok().map(|o|&o.resources)
@@ -434,7 +480,7 @@ async fn execute(
                         &output.stderr,
                         &group.names,
                     );
-                    if group.label == "clock_sensitive" {
+                    if group.is_clock_sensitive() {
                         report["failed_group_evidence"]["completed_phase_receipts"] =
                             json!(phase_timing::observe_failed_group(
                                 measurements.path(),
@@ -449,11 +495,16 @@ async fn execute(
                 if !out.success {
                     return Err(out.failure.unwrap_or("LIBTEST_PROCESS_FAILED"));
                 }
-                let verified = if group.label == "clock_sensitive" {
+                let verified = if group.is_clock_sensitive() {
                     verify_captured_success_output(&out.stdout, &group.names).map(
                         |(verified, captured)| {
-                            report["clock_sensitive_sql_observations"] =
-                                reporting::successful_sql_observations(captured, &verified);
+                            reporting::record_clock_sql_observations(
+                                report,
+                                group.label,
+                                group.threads,
+                                captured,
+                                &verified,
+                            );
                             verified
                         },
                     )
@@ -469,9 +520,9 @@ async fn execute(
                         Some(&out),
                     );
                 })?;
-                if group.label == "clock_sensitive" {
-                    // Collect fixed-name diagnostic receipts from the isolated
-                    // clock-sensitive group only after the complete libtest proof;
+                if group.label == "clock_owner_pair" {
+                    // Both clock groups have now passed their exact libtest
+                    // proof. Collect all eight original diagnostic receipts;
                     // they never replace functional or resource witnesses.
                     let phases = phase_timing::collect(
                         measurements.path(),
@@ -581,8 +632,8 @@ async fn main() {
     let run_id: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let mut report = json!({"schema":"okx.native-finance-acceptance/v1", "run_id":run_id,"mode":mode,
         "head":null,"tree":null,"git_clean":false,"build_ms":null,"runtime_setup_to_teardown_ms":null,
-        "observed_witnesses":[],"repository_guards":[],"stages":[],"clock_sensitive_phase_timings":[],"contracts":[],"overall":"FAIL","timeout_guards_seconds":{"build":1800,"per_libtest_group":LIBTEST_GUARD_SECS,"clock_sensitive_group":CLOCK_SENSITIVE_GUARD_SECS},"test_threads":FINANCIAL_WITNESS_TEST_THREADS,"clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,
-        "test_schedule":format!("repository_then_execution_{FINANCIAL_WITNESS_TEST_THREADS}_then_owner_workload_1_then_engine_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}")});
+        "observed_witnesses":[],"repository_guards":[],"stages":[],"clock_sensitive_phase_timings":[],"contracts":[],"overall":"FAIL","timeout_guards_seconds":{"build":1800,"per_libtest_group":LIBTEST_GUARD_SECS,"clock_sensitive_group":CLOCK_SENSITIVE_GUARD_SECS},"test_threads":FINANCIAL_WITNESS_TEST_THREADS,"clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,"clock_owner_pair_test_threads":CLOCK_OWNER_PAIR_TEST_THREADS,
+        "test_schedule":format!("repository_then_execution_{FINANCIAL_WITNESS_TEST_THREADS}_then_owner_workload_1_then_engine_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}_then_clock_owner_pair_{CLOCK_OWNER_PAIR_TEST_THREADS}")});
     let result: Result<Witnesses> = async {
         collector_sources_match(repo)?;
         report["collector_source_binding"] = json!("VERIFIED");
@@ -599,7 +650,8 @@ async fn main() {
             "processor_identifier":std::env::var("PROCESSOR_IDENTIFIER").ok(),
             "toolchain":String::from_utf8_lossy(&compiler.stdout).trim(),
             "profile":"Cargo test debug","test_threads":FINANCIAL_WITNESS_TEST_THREADS,
-            "clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS});
+            "clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,
+            "clock_owner_pair_test_threads":CLOCK_OWNER_PAIR_TEST_THREADS});
         let wanted = selected()?;
         if mode == "full" && incomplete() {
             report["overall"] = json!("BLOCKED");
@@ -744,6 +796,7 @@ mod timing_tests {
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
         assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
+        assert_eq!(CLOCK_OWNER_PAIR_TEST_THREADS, 2);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())
@@ -751,21 +804,23 @@ mod timing_tests {
         assert_eq!(names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
         names.insert("another-financial-witness".into());
         let groups = libtest_groups("okx-trading-engine", &names).unwrap();
-        assert_eq!(groups.len(), 2);
+        assert_eq!(groups.len(), 3);
         assert_eq!((groups[0].label, groups[0].threads), ("parallel", 4));
         assert_eq!(
             (groups[1].label, groups[1].threads),
             ("clock_sensitive", CLOCK_SENSITIVE_TEST_THREADS)
         );
-        assert!(groups[0].names.is_disjoint(&groups[1].names));
         assert_eq!(
-            groups[0]
-                .names
-                .union(&groups[1].names)
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            names
+            (groups[2].label, groups[2].threads),
+            ("clock_owner_pair", CLOCK_OWNER_PAIR_TEST_THREADS)
         );
+        let mut partition = BTreeSet::new();
+        for group in &groups {
+            for name in &group.names {
+                assert!(partition.insert(name.clone()), "duplicate: {name}");
+            }
+        }
+        assert_eq!(partition, names);
         // Every individual missing protected clock witness fails closed;
         // neither a partial group nor a duplicate can be accepted as full.
         for omitted in CLOCK_SENSITIVE_AGENT_WITNESSES {
@@ -783,22 +838,26 @@ mod timing_tests {
             .map(|(_, name)| name)
             .collect();
         let actual = libtest_groups("okx-trading-engine", &agent_names).unwrap();
+        let mut partition = BTreeSet::new();
+        for group in &actual {
+            for name in &group.names {
+                assert!(partition.insert(name.clone()), "duplicate: {name}");
+            }
+        }
+        assert_eq!(partition, agent_names);
         assert_eq!(
-            actual[0].names.len() + actual[1].names.len(),
-            agent_names.len()
+            actual[1].names.len() + actual[2].names.len(),
+            CLOCK_SENSITIVE_AGENT_WITNESSES.len()
         );
-        assert!(actual[0].names.is_disjoint(&actual[1].names));
-        assert_eq!(
-            actual[0]
-                .names
-                .union(&actual[1].names)
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            agent_names
-        );
-        assert_eq!(actual[1].names.len(), CLOCK_SENSITIVE_AGENT_WITNESSES.len());
         for name in CLOCK_SENSITIVE_AGENT_WITNESSES {
-            assert!(actual[1].names.contains(name));
+            assert_eq!(
+                actual[2].names.contains(name),
+                contended_owner_family(name)
+            );
+            assert_ne!(
+                actual[1].names.contains(name),
+                actual[2].names.contains(name)
+            );
             assert!(!actual[0].names.contains(name));
         }
         // The Add fixture uses a real signed exchange-clock GET and an exact
@@ -808,7 +867,7 @@ mod timing_tests {
         assert!(actual[1].names.contains(public_add));
         let public_b = "accounts::native_trade_contracts::native_public_cohort::risk_book_contract_native_public_b_uses_remaining_budget_after_a_settlement";
         assert!(!actual[0].names.contains(public_b));
-        assert!(actual[1].names.contains(public_b));
+        assert!(actual[2].names.contains(public_b));
         let post_held = "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only";
         assert!(!actual[0].names.contains(post_held));
         assert!(actual[1].names.contains(post_held));

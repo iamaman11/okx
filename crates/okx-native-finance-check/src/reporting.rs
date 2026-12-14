@@ -311,6 +311,40 @@ pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<St
     })
 }
 
+/// Keep the same aggregate evidence shape and separately identify each
+/// verified execution group; all event rows belong to disjoint witnesses.
+pub(super) fn record_clock_sql_observations(
+    report: &mut Value,
+    group: &str,
+    threads: u64,
+    captured: &str,
+    verified: &BTreeSet<String>,
+) {
+    let mut observation = successful_sql_observations(captured, verified);
+    let aggregate = &mut report["clock_sensitive_sql_observations"];
+    if aggregate.is_null() {
+        *aggregate = json!({
+            "quality":observation["quality"],
+            "slow_event_threshold_ms":observation["slow_event_threshold_ms"],
+            "verified_witness_count":0,
+            "witnesses_with_recognized_events":[],
+            "groups":[]
+        });
+    }
+    let count = aggregate["verified_witness_count"].as_u64().unwrap();
+    aggregate["verified_witness_count"] = json!(count + verified.len() as u64);
+    aggregate["groups"].as_array_mut().unwrap().push(json!({
+        "group":group,"test_threads":threads,"verified_witness_count":verified.len()
+    }));
+    let rows = observation["witnesses_with_recognized_events"]
+        .as_array_mut()
+        .unwrap();
+    aggregate["witnesses_with_recognized_events"]
+        .as_array_mut()
+        .unwrap()
+        .append(rows);
+}
+
 /// A killed libtest group may never print the failed witness's captured
 /// section. Preserve the observed group-wide stderr events separately;
 /// never attribute them to a particular witness or grant partial PASS.
@@ -1182,6 +1216,33 @@ mod tests {
         assert_eq!(rows[0]["sql_write_phases"].as_array().unwrap().len(), 16);
         assert!(!report.to_string().contains("SECRET_ACCOUNT"));
         assert!(!report.to_string().contains("foreign::test"));
+    }
+
+    #[test]
+    fn clock_groups_accumulate_without_losing_first_group_observations() {
+        let captured = "---- native::a stdout ----\nOKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=0 permission_ms=0 apply_ms=1 commit_ms=2300 success=true\n";
+        let mut report = json!({});
+        record_clock_sql_observations(
+            &mut report,
+            "clock_sensitive",
+            4,
+            captured,
+            &BTreeSet::from(["native::a".into()]),
+        );
+        record_clock_sql_observations(
+            &mut report,
+            "clock_owner_pair",
+            2,
+            "",
+            &BTreeSet::from(["native::b".into()]),
+        );
+        let aggregate = &report["clock_sensitive_sql_observations"];
+        assert_eq!(aggregate["verified_witness_count"], 2);
+        assert_eq!(aggregate["groups"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            aggregate["witnesses_with_recognized_events"][0]["max_commit_ms"],
+            2300
+        );
     }
 
     #[test]

@@ -91,9 +91,9 @@ pub(super) fn validate_workload(v: &Value, run_id: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
-    // One group per package, separate owner-load and Engine clock groups,
+    // One group per package, separate owner-load and two Engine clock groups,
     // three guards and transport. All count toward the same wall envelope.
-    let required_stages = super::PACKAGES.len() + 2 + 3 + 1;
+    let required_stages = super::PACKAGES.len() + 3 + 3 + 1;
     let stages = report["stages"]
         .as_array()
         .ok_or("RESOURCE_STAGES_MISSING")?;
@@ -116,6 +116,11 @@ pub(super) fn verify(report: &mut Value, observed: &Witnesses) -> Result<bool> {
                     Some("clock_sensitive"),
                     Some(super::CLOCK_SENSITIVE_TEST_THREADS),
                 ) => "lib:okx-trading-engine:clock_sensitive".into(),
+                (
+                    Some("okx-trading-engine"),
+                    Some("clock_owner_pair"),
+                    Some(super::CLOCK_OWNER_PAIR_TEST_THREADS),
+                ) => "lib:okx-trading-engine:clock_owner_pair".into(),
                 (Some("okx-trade-execution"), Some("parallel"), Some(4)) => {
                     "lib:okx-trade-execution:parallel".into()
                 }
@@ -268,6 +273,8 @@ mod tests {
             "group":"owner_workload","test_threads":1}));
         stages.push(json!({"stage":"libtest","package":"okx-trading-engine",
             "group":"clock_sensitive","test_threads":super::super::CLOCK_SENSITIVE_TEST_THREADS}));
+        stages.push(json!({"stage":"libtest","package":"okx-trading-engine",
+            "group":"clock_owner_pair","test_threads":super::super::CLOCK_OWNER_PAIR_TEST_THREADS}));
         stages.push(json!({"stage":"retained_transport"}));
         for command in [
             json!(["scripts/check_architecture.py"]),
@@ -308,6 +315,21 @@ mod tests {
                 Err("RESOURCE_STAGE_IDENTITY_INVALID")
             ));
         }
+        let pair_index = measured_report()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|stage| stage["group"] == "clock_owner_pair")
+            .unwrap();
+        let mut wrong_pair = measured_report();
+        wrong_pair["stages"][pair_index]["test_threads"] = json!(4);
+        assert!(verify(&mut wrong_pair, &Witnesses::new()).is_err());
+        let mut missing_pair = measured_report();
+        missing_pair["stages"]
+            .as_array_mut()
+            .unwrap()
+            .remove(pair_index);
+        assert!(verify(&mut missing_pair, &Witnesses::new()).is_err());
         let workload_index = measured_report()["stages"]
             .as_array()
             .unwrap()
