@@ -12,6 +12,20 @@ fn commit_progress(result: &StoreResult<impl Sized>) -> bool {
             ))
         )
 }
+fn validate_cohort(accounts: &[String]) -> StoreResult<()> {
+    if accounts.is_empty()
+        || accounts.len() > 32
+        || accounts
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != accounts.len()
+    {
+        return Err(StoreError::Invalid("ENTRY_OPENING_COHORT_INVALID"));
+    }
+    Ok(())
+}
+
 impl UnifiedFinanceHandle {
     /// Check every requested cohort member on one original read-only
     /// SQLite snapshot. No readiness receipt or trading grant is created.
@@ -23,16 +37,7 @@ impl UnifiedFinanceHandle {
         from: i64,
         through: i64,
     ) -> StoreResult<()> {
-        if accounts.is_empty()
-            || accounts.len() > 32
-            || accounts
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != accounts.len()
-        {
-            return Err(StoreError::Invalid("ENTRY_OPENING_COHORT_INVALID"));
-        }
+        validate_cohort(&accounts)?;
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
@@ -58,6 +63,24 @@ impl UnifiedFinanceHandle {
         from: i64,
         through: i64,
     ) -> StoreResult<()> {
+        self.refresh_campaign_cohort_readiness(deadline, vec![account], campaign, from, through)
+            .await
+    }
+
+    /// The maintenance cohort has one installation writer and one cutoff.
+    /// Keep each original account validation and bounded-progress receipt,
+    /// but pay for at most one durable COMMIT instead of one per account.
+    /// A refusal stops at that account, preserving prior successful progress.
+    /// A storage error aborts the transaction; no unconfirmed progress is READY.
+    pub async fn refresh_campaign_cohort_readiness(
+        &self,
+        deadline: Instant,
+        accounts: Vec<String>,
+        campaign: String,
+        from: i64,
+        through: i64,
+    ) -> StoreResult<()> {
+        validate_cohort(&accounts)?;
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let started = Instant::now();
@@ -67,23 +90,46 @@ impl UnifiedFinanceHandle {
             require_preparation_authority(&tx, &installation)?;
             let permission_ms = permission_started.elapsed().as_millis();
             let apply_started = Instant::now();
-            let result = AccountStore::refresh_campaign_entry_readiness_sql(
-                &tx,
-                Some((&installation, &account)),
-                &campaign,
-                from,
-                through,
-            );
-            // Original bounded maintenance persists progress even when a
-            // complete receipt needs another turn. This is never READY.
+            let mut result = Ok(());
+            let mut progress = false;
+            for (index, account) in accounts.into_iter().enumerate() {
+                if index > 0 && Instant::now() >= deadline {
+                    result = Err(StoreError::Invalid("COMMAND_EXPIRED"));
+                    break;
+                }
+                tx.execute_batch("SAVEPOINT okx_campaign_readiness")?;
+                let refreshed = AccountStore::refresh_campaign_entry_readiness_sql(
+                    &tx,
+                    Some((&installation, &account)),
+                    &campaign,
+                    from,
+                    through,
+                );
+                if commit_progress(&refreshed) {
+                    tx.execute_batch("RELEASE SAVEPOINT okx_campaign_readiness")?;
+                    progress = true;
+                } else {
+                    if matches!(&refreshed, Err(StoreError::Sql(_) | StoreError::Io(_))) {
+                        return refreshed;
+                    }
+                    tx.execute_batch(
+                        "ROLLBACK TO SAVEPOINT okx_campaign_readiness;
+                         RELEASE SAVEPOINT okx_campaign_readiness",
+                    )?;
+                }
+                if refreshed.is_err() {
+                    result = refreshed;
+                    break;
+                }
+            }
             let apply_ms = apply_started.elapsed().as_millis();
-            if commit_progress(&result) {
+            if progress {
                 let commit_started = Instant::now();
                 let committed = tx.commit();
                 let commit_ms = commit_started.elapsed().as_millis();
                 if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
                     eprintln!(
-                        "OKX_FINANCE_WRITE_PHASE_V1 operation=refresh_campaign_entry_readiness begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
+                        "OKX_FINANCE_WRITE_PHASE_V1 operation=refresh_campaign_cohort_readiness begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
                         committed.is_ok()
                     );
                 }
@@ -95,6 +141,7 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
     pub async fn seal_captured_campaign_baseline(
         &self,
         deadline: Instant,

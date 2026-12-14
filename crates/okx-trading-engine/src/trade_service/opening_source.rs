@@ -233,6 +233,7 @@ impl TradeService {
         {
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
         }
+        let mut refresh_accounts = Vec::new();
         for (account, resource) in captured_cohort {
             if Instant::now() >= until {
                 return Err("COMMAND_EXPIRED".into());
@@ -240,16 +241,12 @@ impl TradeService {
             if !resource.source_identity_ready().await {
                 return Err("ENTRY_OPENING_IDENTITY_UNVERIFIED".into());
             }
-            let campaign = origin.campaign_id.clone();
             if refresh {
-                resource
-                    .execution
-                    .store
-                    .refresh_campaign_entry_readiness(until, campaign, from, through)
-                    .await
-                    .map_err(err)?;
+                self.verify_runtime_finance_route(&resource)?;
+                refresh_accounts.push(account.account_key.clone());
                 continue;
             }
+            let campaign = origin.campaign_id.clone();
             let (spent, source_digest) = resource
                 .execution
                 .store
@@ -270,7 +267,18 @@ impl TradeService {
             });
         }
         if refresh {
-            return Ok(());
+            return self
+                .risk
+                .finance_owner()
+                .refresh_campaign_cohort_readiness(
+                    until,
+                    refresh_accounts,
+                    origin.campaign_id,
+                    from,
+                    through,
+                )
+                .await
+                .map_err(err);
         }
         rows.sort_by(|a, b| a.account_key.cmp(&b.account_key));
         let consumed = rows.iter().try_fold(Decimal::ZERO, |sum, account| {

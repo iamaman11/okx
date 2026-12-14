@@ -107,6 +107,7 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         "write.ReconcileFuturesDelivery",
         "write.IngestCapturedBills",
         "write.IngestCapturedFills",
+        "write.IngestCapturedHistory",
         "write.IngestSourcePageUsd",
         "write.IngestSourcePage",
         "write.RecordSourceBills",
@@ -153,6 +154,9 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         }
         ("campaign_readiness", "refresh_campaign_entry_readiness") => {
             Some("refresh_campaign_entry_readiness")
+        }
+        ("campaign_readiness", "refresh_campaign_cohort_readiness") => {
+            Some("refresh_campaign_cohort_readiness")
         }
         ("campaign_readiness", "seal_captured_campaign_baseline") => {
             Some("seal_captured_campaign_baseline")
@@ -236,6 +240,7 @@ fn write_phase_event(line: &str) -> Option<Value> {
         .split(' ');
     let operation = match fields.next()? {
         "refresh_campaign_entry_readiness" => "refresh_campaign_entry_readiness",
+        "refresh_campaign_cohort_readiness" => "refresh_campaign_cohort_readiness",
         "seal_captured_campaign_baseline" => "seal_captured_campaign_baseline",
         name if name.starts_with("write.") => queue_operation(name)?,
         _ => return None,
@@ -635,6 +640,7 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
         "UNIFIED_FINANCE_QUEUE_DEADLINE",
         "UNIFIED_FINANCE_QUEUE_FULL",
         "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
+        "CAMPAIGN_READINESS_STALE",
         "COMMAND_EXPIRED",
         "EXCHANGE_POST_OUTCOME_UNKNOWN",
     ];
@@ -1120,7 +1126,9 @@ mod tests {
         let test = "native::write_phase_failure";
         let mut output = format!("test {test} ... FAILED\n---- {test} stdout ----\n");
         let nav = "OKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=1 permission_ms=2 apply_ms=4 commit_ms=2176 success=true";
-        let readiness = "OKX_FINANCE_WRITE_PHASE_V1 operation=refresh_campaign_entry_readiness begin_ms=0 permission_ms=0 apply_ms=3 commit_ms=1520 success=false";
+        let readiness = "OKX_FINANCE_WRITE_PHASE_V1 operation=refresh_campaign_cohort_readiness begin_ms=0 permission_ms=0 apply_ms=3 commit_ms=1520 success=false";
+        let history = "OKX_FINANCE_WRITE_PHASE_V1 operation=write.IngestCapturedHistory begin_ms=0 permission_ms=0 apply_ms=2 commit_ms=2488 success=true";
+        assert_eq!(write_phase_event(history).unwrap()["commit_ms"], 2488);
         for _ in 0..20 {
             output.push_str(nav);
             output.push('\n');
@@ -1149,7 +1157,7 @@ mod tests {
         assert_eq!(rows.len(), 16);
         assert_eq!(rows[14]["operation"], "write.ProjectAccountNav");
         assert_eq!(rows[14]["commit_ms"], 2176);
-        assert_eq!(rows[15]["operation"], "refresh_campaign_entry_readiness");
+        assert_eq!(rows[15]["operation"], "refresh_campaign_cohort_readiness");
         assert_eq!(rows[15]["apply_ms"], 3);
         assert_eq!(rows[15]["success"], false);
         assert!(!report.to_string().contains("SECRET_ACCOUNT"));

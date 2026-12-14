@@ -466,23 +466,17 @@ async fn refresh_held_cohort_readiness(
         }
     }
     assert!(through > campaign_started_at);
-    tokio::try_join!(
-        fixture.owner.refresh_campaign_entry_readiness(
+    fixture
+        .owner
+        .refresh_campaign_cohort_readiness(
             deadline(),
-            key_a.clone(),
+            vec![key_a.clone(), key_b.clone()],
             fixture.campaign.clone(),
             campaign_started_at,
             through,
-        ),
-        fixture.owner.refresh_campaign_entry_readiness(
-            deadline(),
-            key_b.clone(),
-            fixture.campaign.clone(),
-            campaign_started_at,
-            through,
-        ),
-    )
-    .expect("original owner refreshes both captured cohort readiness records");
+        )
+        .await
+        .expect("original owner refreshes both captured cohort readiness records");
     let (risk_a, risk_b) = tokio::try_join!(
         fixture.owner.financial_readiness(key_a, None, deadline()),
         fixture.owner.financial_readiness(key_b, None, deadline()),

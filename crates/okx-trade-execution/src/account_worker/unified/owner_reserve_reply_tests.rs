@@ -530,6 +530,86 @@ pub(super) async fn cleanup(root: PathBuf, owner: UnifiedFinanceHandle) {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
+async fn cohort_readiness_preserves_completed_account_on_later_scope_refusal() {
+    let (root, owner) = fresh().await;
+    let from = owner
+        .campaign_summary(campaign())
+        .await
+        .unwrap()
+        .campaign_started_at_ms
+        .unwrap() as i64;
+    let initial = now().max(from + 1);
+    let advanced = initial + 1;
+    ingest_empty_history(&owner, initial).await;
+    owner
+        .seal_captured_campaign_baseline(deadline(), account(), campaign(), from, initial)
+        .await
+        .unwrap();
+    ingest_empty_history(&owner, advanced).await;
+    let duplicate = owner
+        .refresh_campaign_cohort_readiness(
+            deadline(),
+            vec![account(), account()],
+            campaign(),
+            from,
+            advanced,
+        )
+        .await;
+    assert!(matches!(
+        duplicate,
+        Err(StoreError::Invalid("ENTRY_OPENING_COHORT_INVALID"))
+    ));
+    // The existing verifier's three-second coverage allowance distinguishes
+    // the old watermark from the newly captured one without a raw SQL write.
+    let target = advanced + 3_000;
+    assert!(matches!(
+        owner
+            .verify_campaign_cohort_readiness(
+                deadline(),
+                vec![account()],
+                campaign(),
+                from,
+                target,
+            )
+            .await,
+        Err(StoreError::CampaignReadiness(_))
+    ));
+    let foreign = format!("okx:real:{}", "b".repeat(64));
+    let before = owner.sql_timing().observed_jobs;
+    let refused = owner
+        .refresh_campaign_cohort_readiness(
+            deadline(),
+            vec![account(), foreign.clone()],
+            campaign(),
+            from,
+            advanced,
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Invalid("UNIFIED_SOURCE_ACCOUNT_NOT_FOUND"))
+    ));
+    assert_eq!(owner.sql_timing().observed_jobs, before + 1);
+    owner
+        .verify_campaign_cohort_readiness(deadline(), vec![account()], campaign(), from, target)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .verify_campaign_cohort_readiness(
+                deadline(),
+                vec![foreign],
+                campaign(),
+                from,
+                target,
+            )
+            .await
+            .is_err()
+    );
+    cleanup(root, owner).await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corruption() {
     let (root, owner, request) = setup_inner(true, true, None).await;
     let before = serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap();
