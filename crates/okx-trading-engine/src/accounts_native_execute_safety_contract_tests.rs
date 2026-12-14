@@ -1,19 +1,48 @@
 //! Public Native Execute: exact ACK classification and concurrent no-send.
 //! Reuses the original fresh owner, parser, source capture and public caller.
 use super::filled_fixture::{
-    keep_captured_readiness_current, opened_market, opened_market_with_public_client,
-    stop_captured_readiness,
+    opened_market, opened_market_with_public_client, refresh_flat_campaign,
 };
 use super::*;
 
+// A single Execute tests an ACK, deadline or price decision. Start with one
+// completed real maintenance turn instead of racing that decision against
+// a second one-second fixture timer. Ordinary source capture resumes before
+// Execute. Multi-account contention retains its own concurrent maintenance.
+async fn single_execute_market(
+    fixture: &mut NativeFixture,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    Arc<RecordedWsConnector>,
+    okx_market_runtime::PublicWsHandle,
+) {
+    let reference = okx_api::OkxPublicClient::with_http_transport(
+        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
+        okx_api::RateBudget::new(),
+        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
+    )
+    .unwrap();
+    let market = opened_market_with_public_client(fixture, Some(reference)).await;
+    let setup = tokio::time::timeout(
+        Duration::from_secs(3),
+        fixture._account.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("single Execute setup capture lease");
+    refresh_flat_campaign(fixture, "single_execute_flat").await;
+    drop(setup);
+    market
+}
+
 fn record_entry_sources(fixture: &NativeFixture) {
-    let now = jiff::Timestamp::now().as_millisecond().to_string();
+    let now = "__CONTRACT_FEE_TS_AT_DELIVERY__";
     // The plan, pre-reserve quote and post-HELD quote each own their reads.
-    record_fee(&fixture.feed, &now);
+    record_fee(&fixture.feed, now);
     record_leverage(&fixture.feed);
     record_leverage(&fixture.feed);
-    record_fee(&fixture.feed, &now);
-    record_fee(&fixture.feed, &now);
+    record_fee(&fixture.feed, now);
+    record_fee(&fixture.feed, now);
     record_leverage(&fixture.feed);
 }
 
@@ -60,16 +89,8 @@ async fn original_intent(fixture: &NativeFixture) -> okx_trade_execution::Stored
 #[tokio::test]
 async fn risk_book_contract_native_contract_post_claim_clock_refusal_releases() {
     let mut fixture = fixture().await;
-    let reference = okx_api::OkxPublicClient::with_http_transport(
-        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
-        okx_api::RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
-    )
-    .unwrap();
-    let (stop, task, _socket, _public) =
-        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (stop, task, _socket, _public) = single_execute_market(&mut fixture).await;
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     fixture
         .feed
         .expect_public_clock(envelope(json!([{"ts":"1607428137715"}])));
@@ -78,7 +99,6 @@ async fn risk_book_contract_native_contract_post_claim_clock_refusal_releases() 
         .trade
         .trade(&fixture.config.alias, &request(), Some(&fixture.authority))
         .await;
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
@@ -123,16 +143,8 @@ async fn risk_book_contract_native_execute_all_failed_envelope_preserves_bound_r
 
 async fn bound_rejection(envelope_code: &str) {
     let mut fixture = fixture().await;
-    let reference = okx_api::OkxPublicClient::with_http_transport(
-        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
-        okx_api::RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
-    )
-    .unwrap();
-    let (stop, task, _socket, _public) =
-        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (stop, task, _socket, _public) = single_execute_market(&mut fixture).await;
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     expect_create(
         &fixture,
         envelope_code,
@@ -143,12 +155,19 @@ async fn bound_rejection(envelope_code: &str) {
         .trade
         .trade(&fixture.config.alias, &request(), Some(&fixture.authority))
         .await;
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
         .await;
-    let reply = result.expect("an exact venue rejection is a known outcome");
+    let reply =
+        result.unwrap_or_else(|reason| panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}"));
+    if reply["data"]["exchange_code"] != "51008" {
+        let reason = reply["data"]["primary_reason"]
+            .as_str()
+            .or_else(|| reply["reason_code"].as_str())
+            .unwrap_or("REJECTION_REASON_UNAVAILABLE");
+        panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
+    }
     assert_eq!(
         fixture
             .market_boundary
@@ -186,24 +205,10 @@ async fn bound_rejection(envelope_code: &str) {
 #[tokio::test]
 async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     let mut fixture = fixture().await;
-    let reference = okx_api::OkxPublicClient::with_http_transport(
-        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
-        okx_api::RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
-    )
-    .unwrap();
-    let (stop, task, socket, public) =
-        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (stop, task, socket, public) = single_execute_market(&mut fixture).await;
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
-    let at = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
-    record_fee(&fixture.feed, &at);
-    record_leverage(&fixture.feed);
-    record_leverage(&fixture.feed);
-    record_fee(&fixture.feed, &at);
-    record_fee(&fixture.feed, &at);
-    record_leverage(&fixture.feed);
+    record_entry_sources(&fixture);
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
@@ -230,7 +235,6 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
         .trade
         .trade(&fixture.config.alias, &short, Some(&fixture.authority))
         .await;
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
@@ -428,14 +432,8 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     history(&fixture.feed, None);
     *fixture.market_boundary.market.lock().unwrap() = Some((socket, public));
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let at = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
-    record_fee(&fixture.feed, &at);
-    record_leverage(&fixture.feed);
-    record_leverage(&fixture.feed);
-    record_fee(&fixture.feed, &at);
-    record_fee(&fixture.feed, &at);
-    record_leverage(&fixture.feed);
+    record_entry_sources(&fixture);
     // Plan, quote, reserve census with FX, independent post-HELD read.
     for _ in 0..4 {
         snapshot(&fixture.feed, "100", "0");
@@ -541,16 +539,8 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
 #[tokio::test]
 async fn risk_book_contract_native_short_without_price_upper_is_durably_unsent() {
     let mut fixture = fixture().await;
-    let reference = okx_api::OkxPublicClient::with_http_transport(
-        okx_api::OkxEnvironment::new(okx_api::Region::Global, false),
-        okx_api::RateBudget::new(),
-        Arc::new(super::native_add::AddReferenceHttp::with_refreshes(4)),
-    )
-    .unwrap();
-    let (stop, task, _socket, _public) =
-        opened_market_with_public_client(&mut fixture, Some(reference)).await;
+    let (stop, task, _socket, _public) = single_execute_market(&mut fixture).await;
     let (quote_stop, quote_task) = fixture.market_boundary.start_independent_market().await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     // Only the planning and pre-reserve sources are expected. No HELD,
     // venue clock, or POST is necessary for the unsupported price proof.
@@ -572,7 +562,6 @@ async fn risk_book_contract_native_short_without_price_upper_is_durably_unsent()
         .trade
         .trade(&fixture.config.alias, &short, Some(&fixture.authority))
         .await;
-    stop_captured_readiness(readiness_stop, readiness_task).await;
     fixture
         .market_boundary
         .stop_independent_market(quote_stop, quote_task)
