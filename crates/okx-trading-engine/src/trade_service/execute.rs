@@ -770,15 +770,8 @@ impl TradeService {
                     census,
                 },
             );
-            let key = self.risk_reservation_key(r, &prepared);
-            let intent_id = prepared.intent_id.clone();
-            let reserve_key = key.clone();
-            r.execution
-                .store
-                .mark_reserve_attempt(until, intent_id, reserve_key)
-                .await
-                .map_err(err)?;
-
+            // The original owner binds the attempt marker and its decision
+            // in one transaction. No extra durable write before RESERVE.
             let packet = ProducedReserve::from_production(
                 reserve,
                 native_process_incarnation()?.to_owned(),
@@ -1010,11 +1003,7 @@ impl TradeService {
             current,
             sources,
         };
-        r.execution
-            .store
-            .mark_reserve_attempt(until, prepared.intent_id.clone(), key.clone())
-            .await
-            .map_err(err)?;
+        // The cash reserve owner binds the original attempt in its COMMIT.
         let campaign = state.state.campaign_id.clone();
         let (receipt, sequence) = match owner
             .reserve_cash_spot_reported(until, campaign.clone(), reserve, census)

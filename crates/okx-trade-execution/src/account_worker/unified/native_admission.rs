@@ -180,6 +180,37 @@ pub(crate) fn bind_census(
         cumulative_loss_usd: parse(&reported.cumulative_loss_usd)?,
     })
 }
+// The attempt receipt belongs to the same sole SQL owner as the reserve.
+// A committed HELD or DENIED decision retains the original marker; a failed
+// transaction cannot leave an ambiguous attempt without a decision.
+fn bind_reported_reserve_attempt(
+    tx: &rusqlite::Transaction<'_>,
+    installation: &str,
+    receipt: &CentralReceipt,
+    request_hash: &str,
+    now: i64,
+) -> StoreResult<()> {
+    let scope = Some((installation, receipt.account_key.as_str()));
+    let operation = format!("risk-reserve:{}", receipt.intent_id);
+    if let Some(prior) = AccountStore::operation_sql(tx, scope, &operation)? {
+        if prior.kind != "RISK_RESERVE_ATTEMPT"
+            || prior.request_hash != request_hash
+            || prior.result_ref != receipt.reservation_key
+        {
+            return Err(StoreError::Invalid("RESERVE_ATTEMPT_IDEMPOTENCY_CONFLICT"));
+        }
+        // An exact replay must preserve the first committed marker time.
+        return Ok(());
+    }
+    AccountStore::mark_reserve_attempt_sql(
+        tx,
+        scope,
+        &receipt.intent_id,
+        &receipt.reservation_key,
+        now,
+    )
+}
+
 pub(crate) fn reserve_reported_sql(
     tx: &rusqlite::Transaction<'_>,
     installation: &str,
@@ -241,6 +272,13 @@ pub(crate) fn reserve_reported_sql(
         now_ms: now,
     };
     let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
+    bind_reported_reserve_attempt(
+        tx,
+        installation,
+        &receipt,
+        &source.intent.request_hash,
+        now,
+    )?;
     match super::apply_original_unified_finance_transaction(
         tx,
         installation,
@@ -398,6 +436,7 @@ fn reserve_cash_spot_reported_sql(
     };
     let census = bind_census(tx, installation, campaign, &reported, now)?;
     let receipt = super::native_reservation_receipt_sql(tx, installation, campaign, &input)?;
+    bind_reported_reserve_attempt(tx, installation, &receipt, &intent.request_hash, now)?;
     match super::apply_original_unified_finance_transaction(
         tx,
         installation,

@@ -605,7 +605,7 @@ async fn cohort_readiness_preserves_completed_account_on_later_scope_refusal() {
 
 #[tokio::test]
 async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corruption() {
-    let (root, owner, request) = setup_inner(true, true, None).await;
+    let (root, owner, request) = setup_inner(false, true, None).await;
     let before = serde_json::to_value(owner.campaign_summary(campaign()).await.unwrap()).unwrap();
     assert!(matches!(
         owner
@@ -642,6 +642,13 @@ async fn risk_book_contract_first_denial_survives_replay_reopen_and_rejects_corr
         panic!("order loss above policy must be denied")
     };
     assert_eq!(reason, "ORDER_OR_STRATEGY_RISK_LIMIT");
+    let marker = owner
+        .operation(deadline(), account(), format!("risk-reserve:{INTENT}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.kind, "RISK_RESERVE_ATTEMPT");
+    assert_eq!(marker.result_ref, reservation());
     let inspect = owner
         .inspect_intent_operation(deadline(), account(), INTENT.into())
         .await
@@ -772,7 +779,31 @@ async fn assert_no_second_send(
 
 #[tokio::test]
 async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback_once_send() {
-    let (root, owner, request) = setup().await;
+    let (root, owner, request) = setup_before_reserve_attempt().await;
+    let operation = format!("risk-reserve:{INTENT}");
+    assert!(
+        owner
+            .operation(deadline(), account(), operation.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A refused census must leave neither an attempt nor a reserve.
+    let mut invalid = reserve_census(&request);
+    invalid.source_digest.clear();
+    assert!(
+        owner
+            .reserve_reported(deadline(), campaign(), request.clone(), invalid)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .operation(deadline(), account(), operation.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
     let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let original = request.clone();
@@ -811,6 +842,13 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
     let (receipt, sequence, held_at) = committed_rx.await.unwrap();
     drop(caller);
     release_tx.send(()).unwrap();
+    let marker = owner
+        .operation(deadline(), account(), operation.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.kind, "RISK_RESERVE_ATTEMPT");
+    assert_eq!(marker.result_ref, reservation());
     let (golden, repeated_sequence) = held(
         owner
             .reserve_reported(
@@ -827,6 +865,15 @@ async fn risk_book_contract_fresh_owner_reserve_commit_lost_reply_exact_readback
         serde_json::to_value(&golden).unwrap()
     );
     assert_eq!(sequence, repeated_sequence);
+    let replayed_marker = owner
+        .operation(deadline(), account(), operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replayed_marker.kind, marker.kind);
+    assert_eq!(replayed_marker.request_hash, marker.request_hash);
+    assert_eq!(replayed_marker.result_ref, marker.result_ref);
+    assert_eq!(replayed_marker.committed_at, marker.committed_at);
     assert_durable(&owner, &golden, false).await;
 
     // Original scoped receipt replay rejects foreign account, revision and

@@ -485,17 +485,6 @@ impl ExecutionStore {
             .bind_entry_evidence(deadline, account.wire.clone(), quote, admission)
             .await
     }
-    pub async fn mark_reserve_attempt(
-        &self,
-        deadline: Instant,
-        intent: String,
-        key: String,
-    ) -> StoreResult<()> {
-        let Self { owner, account } = self;
-        owner
-            .mark_reserve_attempt(deadline, account.wire.clone(), intent, key)
-            .await
-    }
     /// The original account-scoped order observation is committed by the sole
     /// finance owner. Callers never select an SQL backend.
     pub async fn record_order_readback(
