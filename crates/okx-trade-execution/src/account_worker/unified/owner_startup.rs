@@ -116,11 +116,15 @@ fn verify_file_format(path: &Path) -> StoreResult<()> {
     Ok(())
 }
 
-pub(super) fn open(
-    root: &Path,
-    installation: &str,
-    mode: Startup,
-) -> StoreResult<(Connection, FinanceWriterLease, AuthorityModeLease)> {
+// Rust drops struct fields in declaration order. Keep the connection under
+// both leases even on a failed checkpoint, early return or worker unwind.
+pub(super) struct OwnerResources {
+    pub db: Connection,
+    pub writer: FinanceWriterLease,
+    pub authority: AuthorityModeLease,
+}
+
+pub(super) fn open(root: &Path, installation: &str, mode: Startup) -> StoreResult<OwnerResources> {
     for ancestor in root.ancestors() {
         plain(ancestor, true)?;
     }
@@ -233,5 +237,9 @@ pub(super) fn open(
         // TRUNCATE checkpoint after the queue is drained.
         db.pragma_update(None, "journal_size_limit", -1_i64)?;
     }
-    Ok((db, writer, mode_lease))
+    Ok(OwnerResources {
+        db,
+        writer,
+        authority: mode_lease,
+    })
 }

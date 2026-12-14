@@ -132,9 +132,17 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
     if let Some(phases) = phases.as_mut() {
         phases.mark("market_open");
     }
-    // The opening/reference setup may outlast the five-second NAV bound.
-    // Re-capture the finite original flat account before the first Execute.
-    capture_at(&fixture, "add_flat").await;
+    // Bootstrap maintenance has stopped. A new NAV alone cannot advance the
+    // campaign's six-stream coverage. Let any active capture finish before
+    // the named flat capture and restore ordinary concurrency for Execute.
+    let setup = tokio::time::timeout(
+        Duration::from_secs(3),
+        fixture._account.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("named Add setup capture lease");
+    refresh_flat_campaign(&fixture, "add_flat").await;
+    drop(setup);
     // Capture can age the initial raw quote before the planner starts.
     // Deliver one finite external observation, then require both original
     // inventory-triggered observations during Open.
@@ -371,7 +379,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
         direction,
     ); // pre-reserve census
     if !external_increment {
-        snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // reserve conversion
         snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // post-HELD selected read
         record_contract_fee(&fixture.feed, instrument, now); // post-HELD reassessment
         record_contract_leverage(&fixture.feed, instrument); // post-HELD reassessment
@@ -686,10 +693,19 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
             2,
             "only the original and Add Creates; Status cannot send an emergency order"
         );
+        // A reduction still needs fresh books after both durable commits.
+        // Continue the same parsed sequence independently of SQLite and
+        // private HTTP through all reductions, including the final Close.
+        let quotes = if multi || !dated || direction == LifecycleSide::Long {
+            *fixture.market_boundary.market.lock().unwrap() =
+                Some((socket.clone(), public.clone()));
+            Some(fixture.market_boundary.start_independent_market().await)
+        } else {
+            None
+        };
         if multi {
             let phases = phases.as_mut().expect("multi-origin phase identity");
             phases.mark("add_settled");
-            close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_across_origins(
                 &fixture,
                 instrument,
@@ -709,7 +725,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
                 after
             );
             phases.mark("multi_reduce");
-            close_market_for_instrument(&socket, &public, 7, instrument).await;
             finish_remaining_origins(
                 &fixture,
                 instrument,
@@ -721,7 +736,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
             )
             .await;
         } else if !dated {
-            close_market_for_instrument(&socket, &public, 6, instrument).await;
             reduce_added_position(
                 &fixture,
                 direction,
@@ -731,7 +745,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
                 &add_stop_client,
             )
             .await;
-            close_market_for_instrument(&socket, &public, 7, instrument).await;
             retire_reduced_origin(
                 &fixture,
                 direction,
@@ -754,7 +767,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
         } else if direction == LifecycleSide::Long {
             // The dated Add witness also exercises a single full Reduce
             // of both untouched lots, without an intermediate partial fill.
-            close_market_for_instrument(&socket, &public, 6, instrument).await;
             finish_remaining_origins(
                 &fixture,
                 instrument,
@@ -765,6 +777,13 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
                 FinalReduction::Direct,
             )
             .await;
+        }
+        if let Some((stop, task)) = quotes {
+            fixture
+                .market_boundary
+                .stop_independent_market(stop, task)
+                .await;
+            *fixture.market_boundary.market.lock().unwrap() = None;
         }
     }
     assert_consumed(&fixture);

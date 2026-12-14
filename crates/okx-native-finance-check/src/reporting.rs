@@ -110,6 +110,7 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         "write.CommitStrategyNav",
         "write.ProjectAccountNav",
         "write.ProjectCompleteCaptureNav",
+        "write.ProjectEmptyCaptureNav",
         "write.ProjectPendingFills",
         "write.AttributePendingFunding",
         "write.RecordFuturesEventPrice",

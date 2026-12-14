@@ -14,7 +14,55 @@ enum SettlementKind {
     Late,
 }
 
+/// One consistent view for deciding which history still needs to be fetched.
+/// Binding settlement still validates evidence inside the write transaction.
+pub struct EntrySettlementSources {
+    pub receipt: Option<crate::CentralReceipt>,
+    pub fill_cursor: Option<crate::SourceCursor>,
+    pub bill_cursor: Option<crate::SourceCursor>,
+}
+
 impl UnifiedFinanceHandle {
+    pub async fn entry_settlement_sources(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        partition: String,
+    ) -> StoreResult<EntrySettlementSources> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let receipt = AccountStore::reservation_receipt_sql(
+                &tx,
+                Some((&installation, &account)),
+                &intent,
+                crate::CentralReceiptView::Retained,
+            )?;
+            let fill_cursor = AccountStore::scoped_source_cursor_sql(
+                &tx,
+                &installation,
+                &account,
+                "fills",
+                &partition,
+            )?;
+            let bill_cursor = AccountStore::scoped_source_cursor_sql(
+                &tx,
+                &installation,
+                &account,
+                "bills",
+                "account",
+            )?;
+            tx.commit()?;
+            Ok(EntrySettlementSources {
+                receipt,
+                fill_cursor,
+                bill_cursor,
+            })
+        })
+        .await
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Keep SQL scope, original proof and CAS fields explicit at this bounded boundary."

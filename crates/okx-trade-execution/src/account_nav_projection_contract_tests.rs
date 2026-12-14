@@ -201,6 +201,30 @@ fn risk_book_contract_account_nav_uses_scoped_flows_and_durable_coverage() {
         Err(StoreError::Invalid("SOURCE_CURSOR_REGRESSION"))
     ));
     assert_eq!(tx.total_changes(), changes_before + 2);
+    // Empty history polls still enforce the source and ownership boundaries.
+    let ingest_cursor = |account: &str, cursor| {
+        AccountStore::ingest_unified_source_page_sql(
+            &tx,
+            "installation",
+            account,
+            &IngestPage {
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(matches!(
+        ingest_cursor("nav-A", cursor.clone()),
+        Err(StoreError::Invalid("SOURCE_CURSOR_REGRESSION"))
+    ));
+    cursor.watermark += 1;
+    assert!(ingest_cursor("missing", cursor.clone()).is_err());
+    cursor.source = "finance_provenance".into();
+    assert!(matches!(
+        ingest_cursor("nav-A", cursor),
+        Err(StoreError::Invalid("FINANCE_PROVENANCE_CURSOR_INTERNAL"))
+    ));
+    assert_eq!(tx.total_changes(), changes_before + 2);
     let mut other = snapshot();
     other.complete = false;
     other.equity_usd = Decimal::from(141);

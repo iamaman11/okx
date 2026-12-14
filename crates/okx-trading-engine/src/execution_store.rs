@@ -252,6 +252,17 @@ impl ExecutionStore {
             .intent_fee_bill_evidence(deadline, account.wire.clone(), id, through)
             .await
     }
+    pub async fn entry_settlement_sources(
+        &self,
+        deadline: Instant,
+        intent: String,
+        partition: String,
+    ) -> StoreResult<okx_trade_execution::account_worker::EntrySettlementSources> {
+        let Self { owner, account } = self;
+        owner
+            .entry_settlement_sources(deadline, account.wire.clone(), intent, partition)
+            .await
+    }
     pub async fn central_receipt(
         &self,
         deadline: Instant,

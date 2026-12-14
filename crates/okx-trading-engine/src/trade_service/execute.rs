@@ -756,23 +756,18 @@ impl TradeService {
                     return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
                 }
             };
-            let census =
-                match measure_admission("reserve_census", until, self.census_until(&state, until))
-                    .await
-                {
-                    Ok(census) => census,
-                    Err(reason) => {
-                        return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
-                    }
-                };
-            let snapshot = measure_admission(
-                "conversion_snapshot",
+            let (census, conversion) = match measure_admission(
+                "reserve_census",
                 until,
-                r.observer.snapshot_until(until),
+                self.reserve_census_until(&state, until, &account_key),
             )
             .await
-            .map_err(err)?;
-            let conversion = Self::usd_conversion(&snapshot)?;
+            {
+                Ok(result) => result,
+                Err(reason) => {
+                    return Self::reject_pre_reserve_no_send(r, &prepared, &reason).await;
+                }
+            };
             let usdt = (plan.planned_loss_usd / dec(&conversion.usd_per_usdt)?)
                 .round_dp_with_strategy(9, RoundingStrategy::ToPositiveInfinity);
             let usd = (usdt * dec(&conversion.usd_per_usdt)?)

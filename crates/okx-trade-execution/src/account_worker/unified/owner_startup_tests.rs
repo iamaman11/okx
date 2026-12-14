@@ -134,6 +134,47 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
 }
 
 #[tokio::test]
+async fn busy_shutdown_keeps_failure_phase_and_allows_verified_reopen() {
+    let root = fresh_root();
+    let owner = UnifiedFinanceHandle::initialize_new(root.clone(), request())
+        .await
+        .unwrap();
+    let reader = rusqlite::Connection::open_with_flags(
+        root.join("finance/finance.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM sqlite_master;")
+        .unwrap();
+    let mut signal = owner.termination_signal();
+    let phase = owner.shutdown_phase();
+    drop(owner);
+    // Wait for the worker to drop its sender. A failed drain must never
+    // manufacture a clean termination, even after the connection is gone.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), signal.changed())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(!*signal.borrow());
+    assert_eq!(
+        *phase.borrow(),
+        crate::account_worker::FinanceShutdownPhase::CheckpointingWal
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    let reopened = UnifiedFinanceHandle::open_native(root.clone(), request().installation_id)
+        .await
+        .unwrap();
+    let receipt = reopened.installation_receipt(deadline()).await.unwrap();
+    assert_eq!(receipt.installation_id, request().installation_id);
+    close(reopened).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn native_final_checkpoint_refuses_an_active_sqlite_reader() {
     let root = fresh_root();
     let owner = UnifiedFinanceHandle::initialize_new(root.clone(), request())

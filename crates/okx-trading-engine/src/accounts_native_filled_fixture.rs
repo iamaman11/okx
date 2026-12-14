@@ -964,12 +964,11 @@ pub(super) async fn publish_original_instrument_reference(
     .expect("finite original instruments frame must be parsed");
 }
 
-/// Refresh the original flat account evidence before its first independent
-/// Execute. Every observation passes through the production owners; no
-/// readiness, reference timestamp or book sequence is fabricated.
-pub(crate) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
+/// Capture and advance the original campaign to the completed SQL frontier.
+/// The caller controls timer capture and instrument-specific market delivery.
+pub(super) async fn refresh_flat_campaign(fixture: &NativeFixture, phase: &'static str) {
     let capture_started = Instant::now();
-    capture(fixture).await;
+    capture_at(fixture, phase).await;
     let capture_elapsed_ms = capture_started.elapsed().as_millis();
     let refresh_started = Instant::now();
     fixture
@@ -985,6 +984,13 @@ pub(crate) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
                 refresh_started.elapsed().as_millis()
             )
         });
+}
+
+/// Refresh the original flat account evidence before its first independent
+/// Execute. Every observation passes through the production owners; no
+/// readiness, reference timestamp or book sequence is fabricated.
+pub(crate) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
+    refresh_flat_campaign(fixture, "ordinary").await;
     let (socket, public) = fixture
         .market_boundary
         .market

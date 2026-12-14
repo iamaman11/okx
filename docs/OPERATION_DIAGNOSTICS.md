@@ -267,6 +267,22 @@ A committed refusal or verified prefix can have `failed_at=apply`. A failed
 COMMIT retains the numeric extended SQLite code when available. Timings
 measure elapsed time in each call, including descheduling.
 
+A complete history turn with five empty fill pages and one empty bill
+page at the same generation and cutoff can commit its cursors and NAV in
+one `write.ProjectEmptyCaptureNav` job. Its SQL duration belongs to
+`complete_capture_nav`. In this case `history_and_ingest` only measures
+the venue reads and preparation. A history success event on its own does
+not certify durable coverage. Inspect the stored cursors and NAV. Economic
+rows, partial pages and incomplete reads retain independent history commits
+before projection so recovery can find any pending fills.
+
+At 250 ms or longer, `OKX_NATIVE_SQL_OPEN_V1` reports the owner open call
+and `OKX_NATIVE_SQL_CLOSE_V1` reports the shutdown after draining the queue.
+Close totals include the explicit WAL checkpoint, close configuration,
+SQLite close and release of the writer and authority leases. Lease durations
+use microseconds. A failed checkpoint leaves the shutdown phase at
+`CheckpointingWal` and the termination signal unconfirmed.
+
 For a slow Windows sample, correlate `pid` and `observed_unix_us` (time of
 logging, zero if unavailable) with a local Windows Performance Recorder trace
 of File I/O, Disk I/O and thread scheduling. Inspect the writer's WAL flush,
@@ -282,12 +298,21 @@ completed local waits, cumulative wait microseconds and late wakeups across
 the shared rate backend. Concurrent waits overlap.
 
 For contract Execute, debug events under `execution.admission` identify
-planning, preparation, quote binding, census, conversion snapshot, reserve,
+planning, preparation, quote binding, reserve census, reserve,
 post-HELD observations, BEGIN_POST, sequence inspection, local claims and
 venue submission in the trade span. Each completed call reports elapsed
 and remaining microseconds, expiry and whether it returned an error. Read
 the durable outcome to distinguish a denial or unknown result from success.
 A cancelled future can lack a completion event.
+
+The reserve census uses the selected account's authenticated snapshot for
+USD/USDT conversion. The post-HELD check reads the account independently.
+For `POST_ENTRY_QUOTE_EXPIRED`, the `post_held_source_check` warning reports
+the original quote age and age limit in wall-clock milliseconds. It also
+reports monotonic microseconds since HELD, the time remaining on the command,
+and individual durations for the SQL read, instrument rules, account snapshot
+and fee read. These intervals are part of the total since HELD. A command
+can have time remaining even when its quote is already too old.
 
 The pending-algo inventory checks the earliest possible admission of its
 last required GET against the original deadline. An impossible batch returns

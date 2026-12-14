@@ -374,6 +374,17 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .unwrap();
     assert_eq!(state.cursors.swap.unwrap().watermark, 200);
     assert_eq!(state.cursors.margin.unwrap().watermark, 201);
+    for (account, watermark) in [('a', 201), ('b', 200)] {
+        let before = owner.sql_timing().observed_jobs;
+        let sources = owner
+            .entry_settlement_sources(deadline(), key(account), "missing".into(), "MARGIN".into())
+            .await
+            .unwrap();
+        assert_eq!(owner.sql_timing().observed_jobs, before + 1);
+        assert!(sources.receipt.is_none());
+        assert_eq!(sources.fill_cursor.unwrap().watermark, watermark);
+        assert_eq!(sources.bill_cursor.unwrap().watermark, 200);
+    }
     assert_eq!(facts(&owner).await, expected);
     for (label, fee) in [('b', Decimal::new(-2, 1)), ('a', Decimal::new(-1, 1))] {
         owner
@@ -569,7 +580,119 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .await
         .unwrap();
     assert_eq!(facts(&reopened).await, expected);
+    verify_empty_history_nav(&reopened).await;
+    assert_eq!(facts(&reopened).await, expected);
     close(reopened).await;
+}
+
+async fn verify_empty_history_nav(owner: &UnifiedFinanceHandle) {
+    use crate::account_worker::CapturedHistoryBatch;
+    let batch = |through| {
+        let point = |source, partition| SourceCursor {
+            cursor: String::new(),
+            watermark: through,
+            ..cursor(source, partition)
+        };
+        CapturedHistoryBatch {
+            fills: ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"]
+                .into_iter()
+                .map(|partition| {
+                    (
+                        CapturedFillPage {
+                            partition: partition.into(),
+                            cursor: point("fills", partition),
+                            rows: vec![],
+                        },
+                        conversion(),
+                    )
+                })
+                .collect(),
+            bills: Some((
+                CapturedBillPage {
+                    cursor: point("bills", "account"),
+                    rows: vec![],
+                },
+                conversion(),
+            )),
+        }
+    };
+    let mut nav = crate::AccountNavSnapshot {
+        as_of: 300,
+        generation: 1,
+        source_version: "1:empty".into(),
+        source_ref: "empty".into(),
+        equity_usd: Decimal::from(100),
+        balances: vec![("USDT".into(), Decimal::from(100))],
+        complete: true,
+    };
+    let before = owner.sql_timing();
+    let mut economic = batch(300);
+    economic.fills[2].0.rows = fills(Decimal::new(-1, 1)).rows;
+    let mut pending = batch(300);
+    pending.bills.as_mut().unwrap().0.cursor.cursor = "pending".into();
+    let mut stale = batch(300);
+    stale.fills[0].0.cursor.generation = 2;
+    for invalid in [economic, pending, stale, batch(299)] {
+        assert!(matches!(
+            owner
+                .project_empty_capture_nav(
+                    source_write_deadline(),
+                    key('a'),
+                    invalid,
+                    nav.clone(),
+                    conversion()
+                )
+                .await,
+            Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"))
+        ));
+    }
+    assert_eq!(owner.sql_timing().observed_jobs, before.observed_jobs);
+    owner
+        .project_empty_capture_nav(
+            source_write_deadline(),
+            key('a'),
+            batch(300),
+            nav.clone(),
+            conversion(),
+        )
+        .await
+        .unwrap();
+    let after = owner.sql_timing();
+    assert_eq!(after.observed_jobs, before.observed_jobs + 1);
+    assert_eq!(after.writes.commits, before.writes.commits + 1);
+    nav.as_of = 301;
+    nav.source_ref.clear();
+    assert!(matches!(
+        owner
+            .project_empty_capture_nav(
+                source_write_deadline(),
+                key('a'),
+                batch(301),
+                nav,
+                conversion()
+            )
+            .await,
+        Err(StoreError::Invalid("ACCOUNT_NAV_SOURCE_INVALID"))
+    ));
+    let state = owner
+        .source_capture_state(key('a'), deadline())
+        .await
+        .unwrap();
+    assert_eq!(state.cursors.completed_through_ms(), Some(301));
+    let mark = owner
+        .source_cursor(
+            deadline(),
+            key('a'),
+            "account_snapshot".into(),
+            "account".into(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mark.watermark, 300,
+        "a rejected NAV cannot advance its own cursor"
+    );
 }
 
 // Source receipt and economic history must be committed as one unit. The

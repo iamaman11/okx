@@ -18,6 +18,34 @@ struct SqlTimingCounters {
     expired_in_queue: AtomicU64,
 }
 
+/// Authenticated pages from a single account capture turn.
+pub struct CapturedHistoryBatch {
+    pub fills: Vec<(crate::CapturedFillPage, crate::UsdConversionEvidence)>,
+    pub bills: Option<(crate::CapturedBillPage, crate::UsdConversionEvidence)>,
+}
+
+impl CapturedHistoryBatch {
+    /// Only six completed cursor updates with no economic rows can share
+    /// the NAV commit. The original binders still validate every page.
+    pub fn can_join_nav(&self, as_of: i64, generation: i64) -> bool {
+        let current = |cursor: &crate::SourceCursor| {
+            cursor.watermark == as_of
+                && cursor.generation == generation
+                && cursor.cursor.is_empty()
+                && cursor.coverage_gaps.is_empty()
+        };
+        self.fills.len() == 5
+            && self
+                .fills
+                .iter()
+                .all(|(page, _)| page.rows.is_empty() && current(&page.cursor))
+            && self
+                .bills
+                .as_ref()
+                .is_some_and(|(page, _)| page.rows.is_empty() && current(&page.cursor))
+    }
+}
+
 /// Observational shutdown phase of the sole installation writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceShutdownPhase {
@@ -114,16 +142,16 @@ mod unified;
 pub use crate::risk::{NativeOpeningAccount, NativeOpeningSource};
 pub use unified::{
     AdmissionContext, AdmissionIntentId, AdmissionReservationKey, AdmissionRunId,
-    CensusObservedAtMs, CensusReadFloorMs, NativeAccountDiagnosticSnapshot, NativeBudgetDenial,
-    NativeCampaignAccountPolicy, NativeCampaignPolicy, NativeCampaignPolicyReceipt,
-    NativeCampaignStrategyPolicy, NativeCashReserveRequest, NativeEntrySourceFailure,
-    NativeEntrySourceKind, NativeIntentDiagnosticSnapshot, NativePostDecision, NativePostRequest,
-    NativeRecoveryProof, NativeReserveDecision, NativeReserveRequest, NativeRiskStopDiagnostic,
-    ReportedOpeningCensus, ReportedOpeningReceipt, ReportedRiskCensus, StrategyCloseOrigin,
-    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
-    StrategyMutationCommand, StrategyOpenOrigin, UnifiedFinanceAccountPolicyReadback,
-    UnifiedFinanceAccountReadback, UnifiedFinanceBoundSettlement,
-    UnifiedFinanceBoundSettlementReceipt, UnifiedFinanceBoundUnsent,
+    CensusObservedAtMs, CensusReadFloorMs, EntrySettlementSources, NativeAccountDiagnosticSnapshot,
+    NativeBudgetDenial, NativeCampaignAccountPolicy, NativeCampaignPolicy,
+    NativeCampaignPolicyReceipt, NativeCampaignStrategyPolicy, NativeCashReserveRequest,
+    NativeEntrySourceFailure, NativeEntrySourceKind, NativeIntentDiagnosticSnapshot,
+    NativePostDecision, NativePostRequest, NativeRecoveryProof, NativeReserveDecision,
+    NativeReserveRequest, NativeRiskStopDiagnostic, ReportedOpeningCensus, ReportedOpeningReceipt,
+    ReportedRiskCensus, StrategyCloseOrigin, StrategyDecisionClaimCommand,
+    StrategyDecisionCompletion, StrategyDecisionCompletionCommand, StrategyMutationCommand,
+    StrategyOpenOrigin, UnifiedFinanceAccountPolicyReadback, UnifiedFinanceAccountReadback,
+    UnifiedFinanceBoundSettlement, UnifiedFinanceBoundSettlementReceipt, UnifiedFinanceBoundUnsent,
     UnifiedFinanceBoundUnsentReceipt, UnifiedFinanceCampaignSummary, UnifiedFinanceHandle,
     UnifiedFinanceInventory, UnifiedFinancePolicy, UnifiedFinancePolicyAccount,
     UnifiedFinanceReservationReadback,

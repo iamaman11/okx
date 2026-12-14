@@ -62,6 +62,7 @@ pub use operation_diagnostics::{
     NativeEntrySourceKind, NativeIntentDiagnosticSnapshot, NativeRiskStopDiagnostic,
 };
 mod entry_settlement;
+pub use entry_settlement::EntrySettlementSources;
 mod posting_recovery;
 mod storage_recovery;
 mod strategy_operations;

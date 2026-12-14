@@ -65,6 +65,22 @@ fn risk_book_contract_protection_receipts_use_original_rules_and_namespace() {
     let tx = db.transaction().unwrap();
     let receipt = protection();
     AccountStore::verify_protection_sql(&tx, Some(("installation", A)), &receipt).unwrap();
+    let before = tx.total_changes();
+    let scope = Some(("installation", A));
+    AccountStore::verify_protection_sql(&tx, scope, &receipt).unwrap();
+    assert_eq!(tx.total_changes(), before);
+    let mut refreshed = receipt.clone();
+    refreshed.verified_at += 1;
+    AccountStore::verify_protection_sql(&tx, scope, &refreshed).unwrap();
+    assert_eq!(tx.total_changes(), before + 1);
+    refreshed.source_digest.push('2');
+    AccountStore::verify_protection_sql(&tx, scope, &refreshed).unwrap();
+    assert_eq!(tx.total_changes(), before + 2);
+    let persisted = AccountStore::protection_sql(&tx, scope, "intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.verified_at, refreshed.verified_at);
+    assert_eq!(persisted.source_digest, refreshed.source_digest);
     assert!(
         AccountStore::protection_sql(&tx, Some(("installation", B)), "intent")
             .unwrap()

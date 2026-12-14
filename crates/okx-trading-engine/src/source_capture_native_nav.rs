@@ -27,28 +27,61 @@ async fn measured<T>(
     result
 }
 
+pub(super) struct Projection {
+    pub input: AccountNavSnapshot,
+    pub empty_history: Option<(Instant, Box<CapturedHistoryBatch>)>,
+}
+
 pub(super) async fn reconcile(
     execution: &ExecutionRuntime,
     private_ws: &PrivateWsHandle,
     until: Instant,
-    input: AccountNavSnapshot,
+    projection: Projection,
     valuation_positions: StoreResult<Vec<ValuationPosition>>,
     fx: UsdConversionEvidence,
     trace: &Option<(Arc<crate::finance_trace::FinanceTrace>, u64)>,
 ) -> StoreResult<()> {
     let (owner, account) = execution.store.scope();
+    let Projection {
+        input,
+        empty_history,
+    } = projection;
     let complete = input.complete;
     let now = input.as_of;
     let generation = input.generation;
     let source = input.source_ref.clone();
     if complete {
-        match measured(
-            trace,
-            "complete_capture_nav",
-            owner.project_complete_capture_nav(until, account.into(), input.clone(), fx.clone()),
-        )
-        .await
+        let joined = empty_history.is_some();
+        let project = async {
+            if let Some((deadline, history)) = empty_history {
+                owner
+                    .project_empty_capture_nav(
+                        deadline,
+                        account.into(),
+                        *history,
+                        input.clone(),
+                        fx.clone(),
+                    )
+                    .await
+            } else {
+                owner
+                    .project_complete_capture_nav(until, account.into(), input.clone(), fx.clone())
+                    .await
+            }
+        };
+        let result = measured(trace, "complete_capture_nav", project).await;
+        // A combined turn has no prior history commit. Fence its generation
+        // again before reporting success or requesting lifecycle evidence.
+        if joined
+            && matches!(
+                &result,
+                Ok(()) | Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))
+            )
+            && private_ws.status().await.connection_generation != generation as u64
         {
+            return Err(StoreError::Invalid("SOURCE_GENERATION_CHANGED"));
+        }
+        match result {
             Ok(()) => {}
             Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED")) => {
                 let positions = valuation_positions
@@ -614,7 +647,10 @@ mod futures_capture_tests {
             &runtime,
             &fixture._account.private_ws,
             until,
-            nav.clone(),
+            Projection {
+                input: nav.clone(),
+                empty_history: None,
+            },
             Ok(Vec::new()),
             fx.clone(),
             &None,

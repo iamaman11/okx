@@ -7,7 +7,7 @@ use super::{
     UnifiedFinanceWrite, UnifiedFinanceWriteReceipt,
 };
 use super::{apply_original_unified_finance_transaction, require_verified_live_finance_authority};
-use crate::{AccountStore, StoreError, StoreResult};
+use crate::{AccountStore, StoreError, StoreResult, account_worker::CapturedHistoryBatch};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -110,18 +110,23 @@ impl UnifiedFinanceHandle {
                     &startup_mode,
                     super::owner_startup::Startup::StoppedImport { .. }
                 );
+                let startup_started = Instant::now();
                 let startup =
                     super::owner_startup::open(&runtime_root, &startup_installation, startup_mode);
-                let (mut db, lease, mode_lease) = match startup {
+                let mut resources = match startup {
                     Ok(resources) => resources,
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
                         return;
                     }
                 };
+                let startup_time = startup_started.elapsed();
+                if startup_time >= Duration::from_millis(250) {
+                    eprintln!("OKX_NATIVE_SQL_OPEN_V1 status=COMPLETED total_ms={}", startup_time.as_millis());
+                }
                 let _ = ready_tx.send(Ok(()));
                 while let Some(job) = receiver.blocking_recv() {
-                    job(&mut db);
+                    job(&mut resources.db);
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
@@ -134,7 +139,7 @@ impl UnifiedFinanceHandle {
                     // successful truncate before claiming a clean shutdown.
                     phase_tx.send_replace(FinanceShutdownPhase::CheckpointingWal);
                     let started = Instant::now();
-                    let checkpoint = checkpoint_native_wal(&db);
+                    let checkpoint = checkpoint_native_wal(&resources.db);
                     checkpoint_time = started.elapsed();
                     if let Err(error) = checkpoint {
                         eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=checkpoint elapsed_ms={} error={error}", checkpoint_time.as_millis());
@@ -145,7 +150,7 @@ impl UnifiedFinanceHandle {
                     phase_tx.send_replace(FinanceShutdownPhase::ConfiguringSqliteClose);
                     let started = Instant::now();
                     use rusqlite::config::DbConfig;
-                    match db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+                    match resources.db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
                         Ok(true) => {}
                         Ok(false) => {
                             eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error=FINANCE_CLOSE_CONFIG_UNVERIFIED");
@@ -160,25 +165,32 @@ impl UnifiedFinanceHandle {
                 }
                 phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
                 let started = Instant::now();
-                if let Err((connection, error)) = db.close() {
+                if let Err((connection, error)) = resources.db.close() {
                     eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close error={error}");
                     drop(connection);
                     return;
                 }
+                let close_time = started.elapsed();
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
+                let started = Instant::now();
+                drop(resources.writer);
+                let writer_time = started.elapsed();
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
+                let started = Instant::now();
+                drop(resources.authority);
+                let authority_time = started.elapsed();
                 let elapsed = close_started.elapsed();
                 if elapsed >= Duration::from_millis(250) {
                     eprintln!(
-                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={}",
+                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={} writer_lease_us={} authority_lease_us={}",
                         configure_time.as_millis(),
-                        started.elapsed().as_millis(),
+                        close_time.as_millis(),
                         elapsed.as_millis(),
-                        checkpoint_time.as_millis()
+                        checkpoint_time.as_millis(),
+                        writer_time.as_micros(),
+                        authority_time.as_micros()
                     );
                 }
-                phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
-                drop(lease);
-                phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
-                drop(mode_lease);
                 phase_tx.send_replace(FinanceShutdownPhase::Terminated);
                 let _ = terminated_tx.send(true);
             })?;
@@ -562,6 +574,46 @@ impl UnifiedFinanceHandle {
         fills: Vec<(crate::CapturedFillPage, crate::UsdConversionEvidence)>,
         bills: Option<(crate::CapturedBillPage, crate::UsdConversionEvidence)>,
     ) -> StoreResult<()> {
+        self.commit_capture(
+            deadline,
+            account,
+            CapturedHistoryBatch { fills, bills },
+            None,
+        )
+        .await
+    }
+
+    /// The history admission deadline still bounds the combined operation.
+    /// No fill or bill may lose its independent pre-projection recovery point.
+    pub async fn project_empty_capture_nav(
+        &self,
+        deadline: Instant,
+        account: String,
+        history: CapturedHistoryBatch,
+        snapshot: crate::AccountNavSnapshot,
+        conversion: crate::UsdConversionEvidence,
+    ) -> StoreResult<()> {
+        if !snapshot.complete || !history.can_join_nav(snapshot.as_of, snapshot.generation) {
+            return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
+        }
+        let nav = UnifiedFinanceWrite::ProjectCompleteCaptureNav {
+            account: account.clone(),
+            snapshot,
+            conversion,
+            deadline,
+        };
+        self.commit_capture(deadline, account, history, Some(nav))
+            .await
+    }
+
+    async fn commit_capture(
+        &self,
+        deadline: Instant,
+        account: String,
+        history: CapturedHistoryBatch,
+        nav: Option<UnifiedFinanceWrite>,
+    ) -> StoreResult<()> {
+        let CapturedHistoryBatch { fills, bills } = history;
         let mut partitions = std::collections::BTreeSet::new();
         if fills.len() > 5
             || (fills.is_empty() && bills.is_none())
@@ -575,7 +627,11 @@ impl UnifiedFinanceHandle {
             return Err(StoreError::Invalid("SOURCE_CAPTURE_BATCH_INVALID"));
         }
         let installation = self.installation.clone();
-        let operation_name = "write.IngestCapturedHistory";
+        let operation_name = if nav.is_some() {
+            "write.ProjectEmptyCaptureNav"
+        } else {
+            "write.IngestCapturedHistory"
+        };
         self.submit_write_before(deadline, operation_name, move |db, phases| {
             let tx = phases.begin(db)?;
             let commands = fills
@@ -622,6 +678,34 @@ impl UnifiedFinanceHandle {
                 };
                 if first_refusal.is_none() {
                     first_refusal = Some(refusal);
+                }
+            }
+            // A page refusal prevents projection. Persist valid sibling
+            // cursors, including when a later domain check rejects NAV.
+            if first_refusal.is_none()
+                && let Some(nav) = nav
+            {
+                if Instant::now() >= deadline {
+                    first_refusal = Some(StoreError::Invalid("ACCOUNT_SOURCE_DEADLINE_EXCEEDED"));
+                } else {
+                    phases.authorize(|| {
+                        super::source_permission::require_command_permission(
+                            &tx,
+                            &installation,
+                            &nav,
+                        )
+                    })?;
+                    match apply_original_unified_finance_transaction(&tx, &installation, nav)? {
+                        UnifiedFinanceWriteReceipt::SourcePageIngested => {}
+                        UnifiedFinanceWriteReceipt::SourcePageRejected { reason } => {
+                            first_refusal = Some(StoreError::Invalid(reason));
+                        }
+                        _ => {
+                            return Err(StoreError::Invalid(
+                                "UNIFIED_ACCOUNT_NAV_RECEIPT_UNEXPECTED",
+                            ));
+                        }
+                    }
                 }
             }
             phases.commit(tx)?;
