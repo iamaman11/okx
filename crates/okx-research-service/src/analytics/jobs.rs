@@ -313,7 +313,10 @@ impl Jobs {
         // form one atomic publication under the already verified root lease.
         // Do not autocommit every CREATE/DELETE/UPDATE separately.
         let started = std::time::Instant::now();
-        tracing::info!(stage = "catalog_schema_recovery", "research startup phase started");
+        tracing::info!(
+            stage = "catalog_schema_recovery",
+            "research startup phase started"
+        );
         let migration = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;

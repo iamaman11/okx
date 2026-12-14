@@ -5,6 +5,7 @@ impl NativeFinanceRisk {
     pub(crate) async fn install_produced_opening(
         &self,
         packet: crate::trade_service::ProducedOpening,
+        until: std::time::Instant,
     ) -> Result<RiskResult, &'static str> {
         let (command, census) = packet.into_parts();
         if !command.valid() || !census.valid() || command.installation_id != self.installation {
@@ -67,7 +68,7 @@ impl NativeFinanceRisk {
         };
         let committed = self
             .owner
-            .install_reported_opening(native, reported)
+            .install_reported_opening(until, native, reported)
             .await
             .map_err(|e| match e {
                 okx_trade_execution::StoreError::Invalid(reason) => reason,

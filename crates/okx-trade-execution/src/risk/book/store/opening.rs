@@ -89,6 +89,10 @@ fn verify_opening_source_age(as_of_ms: u64, now_ms: i64) -> Result<()> {
         return Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_FUTURE"));
     }
     if now_ms - source > 5_000 {
+        eprintln!(
+            "OKX_NATIVE_OPENING_AGE_REFUSAL_V1 source_as_of_ms={source} owner_now_ms={now_ms} age_ms={} limit_ms=5000",
+            now_ms - source
+        );
         return Err(RiskStoreError::Invalid("UNIFIED_OPENING_SOURCE_STALE"));
     }
     Ok(())

@@ -181,17 +181,29 @@ async fn setup_inner(
         )
     );
     let reported = census(through);
+    let opening_census = ReportedOpeningCensus {
+        source_digest: reported.source_digest,
+        generated_at_ms: reported.generated_at_ms.raw_millis(),
+        read_floor_ms: reported.read_floor_ms.raw_millis(),
+        occupied: reported.occupied,
+        cumulative_loss_usd: reported.cumulative_loss_usd,
+    };
+    // An expired original command is refused before enqueue, even with a
+    // valid opening packet. Do not silently mint a fresh SQL deadline.
+    let timing = owner.sql_timing();
+    assert!(matches!(
+        owner
+            .install_reported_opening(Instant::now(), opening.clone(), opening_census.clone())
+            .await,
+        Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"))
+    ));
+    assert_eq!(owner.sql_timing().observed_jobs, timing.observed_jobs);
+    assert_eq!(
+        owner.sql_timing().expired_before_enqueue,
+        timing.expired_before_enqueue + 1
+    );
     owner
-        .install_reported_opening(
-            opening,
-            ReportedOpeningCensus {
-                source_digest: reported.source_digest,
-                generated_at_ms: reported.generated_at_ms.raw_millis(),
-                read_floor_ms: reported.read_floor_ms.raw_millis(),
-                occupied: reported.occupied,
-                cumulative_loss_usd: reported.cumulative_loss_usd,
-            },
-        )
+        .install_reported_opening(deadline(), opening, opening_census)
         .await
         .unwrap();
     owner.verify_live_authority(deadline()).await.unwrap();

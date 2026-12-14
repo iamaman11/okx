@@ -134,7 +134,7 @@ pub(crate) fn bind_census(
     {
         return Err(StoreError::Invalid("NATIVE_ADMISSION_COHORT_MISMATCH"));
     }
-    for account in &accounts {
+    for (account_index, account) in accounts.iter().enumerate() {
         let scope = Some((installation, account.as_str()));
         let policy = AccountStore::account_policy_sql(tx, scope)?;
         if policy.campaign_id != campaign || policy.revision != policy_revision {
@@ -144,6 +144,13 @@ pub(crate) fn bind_census(
         }
         let financial = AccountStore::financial_risk_sql(tx, scope, now, None)?;
         if !financial.nav_complete || financial.source_as_of < read_floor_ms {
+            // Numeric, scoped operands of the original safety decision.
+            // No account identifier, money, or raw source data is logged.
+            eprintln!(
+                "OKX_NATIVE_ADMISSION_NAV_REFUSAL_V1 account_index={account_index} nav_complete={} nav_as_of_ms={} census_floor_ms={read_floor_ms} census_generated_ms={generated_at_ms} owner_now_ms={now}",
+                financial.nav_complete,
+                financial.source_as_of
+            );
             return Err(StoreError::Invalid(
                 "NATIVE_ADMISSION_FINANCIAL_SOURCE_INCOMPLETE",
             ));

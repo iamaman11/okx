@@ -349,7 +349,7 @@ impl UnifiedFinanceHandle {
             .await
     }
 
-    async fn apply_financial_write_before(
+    pub(super) async fn apply_financial_write_before(
         &self,
         deadline: Instant,
         command: UnifiedFinanceWrite,

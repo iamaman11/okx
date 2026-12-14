@@ -959,7 +959,10 @@ fn failed_startup_recovery_does_not_publish_partial_catalog_changes() {
     drop(db);
 
     let reopened = Jobs::open(file).unwrap();
-    assert_eq!(reopened.get("startup-job").unwrap().state, State::Interrupted);
+    assert_eq!(
+        reopened.get("startup-job").unwrap().state,
+        State::Interrupted
+    );
     let pending: i64 = reopened
         .db
         .lock()

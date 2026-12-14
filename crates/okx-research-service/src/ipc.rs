@@ -280,7 +280,10 @@ where
         }))
     });
     let started = std::time::Instant::now();
-    tracing::info!(stage = "producer_digest", "research IPC startup phase started");
+    tracing::info!(
+        stage = "producer_digest",
+        "research IPC startup phase started"
+    );
     let producer = tokio::task::spawn_blocking(move || {
         crate::producer::Producer::current_with_source(compiled_source)
     })

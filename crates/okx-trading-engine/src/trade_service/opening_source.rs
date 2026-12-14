@@ -315,7 +315,7 @@ impl TradeService {
         // live pending orders, unprotected positions or UNKNOWN obligations.
         // The same authenticated whole-cohort census used for RESERVE must
         // pass before an opening can be installed.
-        let packet = self.produce_opening(state, source.clone()).await?;
+        let packet = self.produce_opening(state, source.clone(), until).await?;
         // The census may consume the remaining source-age budget. Do not
         // enqueue an already stale opening; the SQL owner independently
         // applies the same age fence at its actual execution time.
@@ -325,11 +325,17 @@ impl TradeService {
         if !crate::config::evidence_fresh(through, now(), crate::config::ACCOUNT_MAX_AGE_MS) {
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
         }
-        let result = self
-            .risk
-            .install_produced_opening(packet)
-            .await
-            .map_err(str::to_owned)?;
+        let result = match self.risk.install_produced_opening(packet, until).await {
+            Ok(result) => result,
+            // The original owner refuses this exact stale source before any
+            // opening write. The next maintenance turn must obtain new facts,
+            // just as when the producer's own age check refuses the source.
+            // Never replay an uncertain COMMIT or refresh the old timestamp.
+            Err("UNIFIED_OPENING_SOURCE_STALE") => {
+                return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
+            }
+            Err(reason) => return Err(reason.to_owned()),
+        };
         if result.status != RiskDecisionStatus::Observed
             || result
                 .budget
@@ -348,8 +354,9 @@ impl TradeService {
         &self,
         state: &CentralGovernanceSnapshot,
         source: CampaignOpeningSource,
+        until: Instant,
     ) -> Result<ProducedOpening, String> {
-        let census = self.census(state).await?;
+        let census = self.census_until(state, until).await?;
         let command = self.risk_command(
             state,
             format!("install_opening_{}", now()),
