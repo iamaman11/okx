@@ -570,13 +570,13 @@ impl TradeService {
             verify_real_short_order_terms(r.configuration.account_key.environment, &i, o)?;
             let id = i.intent_id.clone();
             let order_id = o.order_id.clone();
-            if !i.state.terminal() {
-                r.execution
-                    .store
-                    .record_order_readback(deadline(), id, order_id, state, filled)
-                    .await
-                    .map_err(err)?;
-            }
+            // The original SQL owner also verifies terminal replay quantity.
+            // Exact replay is read-only and cannot reopen the reservation.
+            r.execution
+                .store
+                .record_order_readback(deadline(), id, order_id, state, filled)
+                .await
+                .map_err(err)?;
             i = self.find_intent(r, &i.intent_id).await?;
         }
         Ok((i, order))
@@ -1510,6 +1510,7 @@ impl TradeService {
                     "SHORT_ENTRY_ORDER_TERMS_MISMATCH"
                         | "ORDER_READBACK_STATE_QUANTITY_MISMATCH"
                         | "ORDER_READBACK_TERMINAL_STATE_CONFLICT"
+                        | "ORDER_READBACK_TERMINAL_CONFLICT"
                 ) =>
             {
                 // A contradictory order cannot prove a terminal transition,

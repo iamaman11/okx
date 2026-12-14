@@ -102,26 +102,36 @@ impl AccountStore {
     ) -> StoreResult<bool> {
         let product = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
             .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
-        let (client_order_id, quantity, cash) = match product {
-            TradeIntentReadback::Contract(i) => (i.client_order_id, i.plan.quantity, None),
+        let (client_order_id, quantity, original_state, exchange_order_id, cash) = match product {
+            TradeIntentReadback::Contract(i) => (
+                i.client_order_id,
+                i.plan.quantity,
+                i.state,
+                i.exchange_order_id,
+                false,
+            ),
             TradeIntentReadback::CashSpot(i) => (
                 i.client_order_id,
                 i.plan.purchase.estimate().gross_base,
-                Some((i.state, i.exchange_order_id)),
+                i.state,
+                i.exchange_order_id,
+                true,
             ),
             TradeIntentReadback::CashSpotSale(i) => (
                 i.client_order_id,
                 i.plan.quote.order_base,
-                Some((i.state, i.exchange_order_id)),
+                i.state,
+                i.exchange_order_id,
+                true,
             ),
         };
         if cumulative_fill < Decimal::ZERO || cumulative_fill > quantity || order_id.is_empty() {
             return Err(StoreError::Invalid("ORDER_READBACK_INVALID"));
         }
-        if cash.is_some() && scope.is_none() {
+        if cash && scope.is_none() {
             return Err(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"));
         }
-        let (regression, fill_identity_conflict) = if cash.is_some() {
+        let (regression, fill_identity_conflict) = if cash {
             (
                 "SPOT_ORDER_READBACK_FILL_REGRESSION",
                 "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT",
@@ -150,13 +160,17 @@ impl AccountStore {
                 )
                 .optional()?,
         };
-        if let Some((original_state, exchange_order_id)) = cash {
-            if exchange_order_id
-                .as_deref()
-                .is_some_and(|id| id != order_id)
-            {
-                return Err(StoreError::Invalid("SPOT_ORDER_READBACK_IDENTITY_CONFLICT"));
-            }
+        if exchange_order_id
+            .as_deref()
+            .is_some_and(|id| id != order_id)
+        {
+            return Err(StoreError::Invalid(if cash {
+                "SPOT_ORDER_READBACK_IDENTITY_CONFLICT"
+            } else {
+                "ORDER_READBACK_IDENTITY_CONFLICT"
+            }));
+        }
+        if cash {
             let valid = match state {
                 IntentState::Acknowledged => cumulative_fill == Decimal::ZERO,
                 IntentState::PartiallyFilled => {
@@ -169,23 +183,28 @@ impl AccountStore {
             if !valid {
                 return Err(StoreError::Invalid("SPOT_ORDER_READBACK_FILL_INVALID"));
             }
-            if original_state.terminal() {
-                // A terminal replay is evidence verification, never another
-                // lifecycle transition or an opportunity to rewrite fills.
-                let Some((owner, client, filled, saved_state)) = prior else {
-                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
-                };
-                if original_state != state
-                    || exchange_order_id.as_deref() != Some(order_id)
-                    || owner != id
-                    || client != client_order_id
-                    || decimal(filled)? != cumulative_fill
-                    || saved_state != state.as_str()
-                {
-                    return Err(StoreError::Invalid("SPOT_ORDER_READBACK_TERMINAL_CONFLICT"));
-                }
-                return Ok(false);
+        }
+        if original_state.terminal() {
+            // Terminal readback is verification only for every product.
+            // Neither quantity nor the original settlement may be rewritten.
+            let conflict = if cash {
+                "SPOT_ORDER_READBACK_TERMINAL_CONFLICT"
+            } else {
+                "ORDER_READBACK_TERMINAL_CONFLICT"
+            };
+            let Some((owner, client, filled, saved_state)) = prior else {
+                return Err(StoreError::Invalid(conflict));
+            };
+            if original_state != state
+                || exchange_order_id.as_deref() != Some(order_id)
+                || owner != id
+                || client != client_order_id
+                || decimal(filled)? != cumulative_fill
+                || saved_state != state.as_str()
+            {
+                return Err(StoreError::Invalid(conflict));
             }
+            return Ok(false);
         }
         // Every ordinary order shares the same monotonic cumulative-fill
         // rule. Neither a stale signed GET nor the same nonterminal state

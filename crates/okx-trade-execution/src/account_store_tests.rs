@@ -1716,6 +1716,74 @@ fn e1_campaign_native_receipts_are_applied_once_with_atomic_frontier() {
 }
 
 #[test]
+fn contract_terminal_order_readback_is_immutable_after_release() {
+    let mut s = store();
+    intent(&mut s);
+    acknowledged_entry_intent(&mut s);
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::Cancelled,
+        Decimal::ZERO,
+        7,
+    )
+    .unwrap();
+    s.acknowledge_central_release("central-key", "signed-release")
+        .unwrap();
+    let snapshot = |s: &AccountStore| {
+        s.connection
+            .query_row(
+                "SELECT i.revision,i.updated_at,o.filled_qty,r.state
+                 FROM intents i JOIN orders o USING(intent_id)
+                 JOIN risk_receipts r USING(intent_id) WHERE i.intent_id='intent'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let before = snapshot(&s);
+    assert_eq!(before.3, "RELEASED");
+    s.record_order_readback(
+        "intent",
+        "venue-order",
+        IntentState::Cancelled,
+        Decimal::ZERO,
+        8,
+    )
+    .unwrap();
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_order_readback(
+            "intent",
+            "venue-order",
+            IntentState::Cancelled,
+            Decimal::new(5, 1),
+            9,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_TERMINAL_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
+    assert!(matches!(
+        s.record_order_readback(
+            "intent",
+            "other-order",
+            IntentState::Cancelled,
+            Decimal::ZERO,
+            10,
+        ),
+        Err(StoreError::Invalid("ORDER_READBACK_IDENTITY_CONFLICT"))
+    ));
+    assert_eq!(snapshot(&s), before);
+}
+
+#[test]
 fn e1_zero_fill_terminal_requires_full_money_coverage_and_replays_after_restart() {
     let mut s = store();
     let intent = intent(&mut s);
