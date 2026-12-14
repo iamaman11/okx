@@ -87,6 +87,21 @@ fn census_request(
     })
 }
 
+#[derive(Clone, Copy)]
+enum CensusFx<'a> {
+    Reserve(&'a str),
+    PostHeld {
+        account: &'a str,
+        reserved_rate: &'a str,
+    },
+}
+
+struct CensusResult {
+    census: NativeRiskCensus,
+    post_reads: Vec<PostAccountReadProof>,
+    conversion: Option<UsdConversion>,
+}
+
 impl TradeService {
     pub(super) async fn census(
         &self,
@@ -94,7 +109,7 @@ impl TradeService {
     ) -> Result<NativeRiskCensus, String> {
         Self::census_with_reads(&self.accounts, state, None, None, None, None, None)
             .await
-            .map(|v| v.0)
+            .map(|v| v.census)
     }
 
     /// PRE-RESERVE read-only cohort census, bounded by the SAME Execute
@@ -105,13 +120,38 @@ impl TradeService {
         state: &CentralGovernanceSnapshot,
         until: Instant,
     ) -> Result<NativeRiskCensus, String> {
+        self.bounded_census(state, until, None)
+            .await
+            .map(|result| result.census)
+    }
+
+    pub(super) async fn reserve_census_until(
+        &self,
+        state: &CentralGovernanceSnapshot,
+        until: Instant,
+        account: &str,
+    ) -> Result<(NativeRiskCensus, UsdConversion), String> {
+        let result = self
+            .bounded_census(state, until, Some(CensusFx::Reserve(account)))
+            .await?;
+        let conversion = result
+            .conversion
+            .ok_or("USD_CONVERSION_SOURCE_UNAVAILABLE")?;
+        Ok((result.census, conversion))
+    }
+
+    async fn bounded_census(
+        &self,
+        state: &CentralGovernanceSnapshot,
+        until: Instant,
+        fx: Option<CensusFx<'_>>,
+    ) -> Result<CensusResult, String> {
         tokio::time::timeout_at(
             until.into(),
-            Self::census_with_reads(&self.accounts, state, None, None, Some(until), None, None),
+            Self::census_with_reads(&self.accounts, state, None, fx, Some(until), None, None),
         )
         .await
         .map_err(|_| "ENTRY_CENSUS_SOURCE_DEADLINE".to_owned())?
-        .map(|v| v.0)
     }
 
     /// Only the protection reconciliation of an existing managed position
@@ -129,7 +169,7 @@ impl TradeService {
         )
         .await
         .map_err(|_| ManagedProtectionCensusError::Denied("MANAGED_CENSUS_SOURCE_DEADLINE".into()))?
-        .map(|v| v.0);
+        .map(|v| v.census);
         result.map_err(classify_managed_protection_census_error)
     }
 
@@ -151,7 +191,7 @@ impl TradeService {
             Some(scope),
         )
         .await
-        .map(|v| v.0)
+        .map(|v| v.census)
     }
 
     pub(super) async fn census_after_held(
@@ -163,11 +203,18 @@ impl TradeService {
         selected_fx: (&str, &str),
         selected: Option<&PostHeldSelected>,
     ) -> Result<(NativeRiskCensus, CausalPostProof), String> {
-        let (census, account_reads) = Self::census_with_reads(
+        let CensusResult {
+            census,
+            post_reads: account_reads,
+            ..
+        } = Self::census_with_reads(
             &self.accounts,
             state,
             Some(held_received),
-            Some(selected_fx),
+            Some(CensusFx::PostHeld {
+                account: selected_fx.0,
+                reserved_rate: selected_fx.1,
+            }),
             Some(until),
             selected,
             None,
@@ -189,11 +236,11 @@ impl TradeService {
         accounts: &AccountRuntimeRegistry,
         state: &CentralGovernanceSnapshot,
         held_received: Option<Instant>,
-        fx_rate_check: Option<(&str, &str)>,
+        fx: Option<CensusFx<'_>>,
         until: Option<Instant>,
         selected: Option<&PostHeldSelected>,
         terminal_release: Option<TerminalReleaseCensusScope<'_>>,
-    ) -> Result<(NativeRiskCensus, Vec<PostAccountReadProof>), String> {
+    ) -> Result<CensusResult, String> {
         if !accounts.failures().await.is_empty() {
             return Err("ACCOUNT_COHORT_UNAVAILABLE".into());
         }
@@ -357,18 +404,21 @@ impl TradeService {
                     terminal = terminal_release.is_some(),
                     "census sources acquired"
                 );
-                // The selected account's fresh USD/USDT conversion must
-                // still cover the identical reserved USD exposure. A rate
-                // change cannot silently reuse a smaller prior risk grant.
-                if let Some((selected, original_rate)) = fx_rate_check
-                    && c.account_key == selected
-                {
-                    let fresh_rate = Self::usd_conversion(&snapshot)?.usd_per_usdt;
-                    verify_post_held_fx(original_rate, &fresh_rate)?;
-                }
                 if !algo_complete || snapshot.account_uid_fingerprint != c.uid_fingerprint {
                     return Err("COHORT_EVIDENCE_INCOMPLETE".into());
                 }
+                // Use only the selected account's authenticated snapshot from
+                // this census. HELD requires an independent read and rate check.
+                let conversion = match fx {
+                    Some(CensusFx::Reserve(account)) if c.account_key == account => {
+                        Some(Self::usd_conversion(&snapshot)?)
+                    }
+                    Some(CensusFx::PostHeld { account, reserved_rate }) if c.account_key == account => {
+                        verify_post_held_fx(reserved_rate, &Self::usd_conversion(&snapshot)?.usd_per_usdt)?;
+                        None
+                    }
+                    _ => None,
+                };
                 // This is the earliest REST response across every pending
                 // derivative-algo scope. Complete coverage is insufficient
                 // if the underlying source timestamp is absent or stale.
@@ -742,13 +792,19 @@ impl TradeService {
                         })
                     })
                     .transpose()?;
-                Ok::<_, String>((c.account_key, occupancy, data, read, source_floor))
+                Ok::<_, String>((c.account_key, occupancy, data, read, source_floor, conversion))
             })
             .buffer_unordered(8)
             .try_collect::<Vec<_>>()
             .await?;
         let mut source_floor = started_at;
-        for (key, row, proof, read, account_floor) in pages {
+        let mut conversion = None;
+        for (key, row, proof, read, account_floor, account_fx) in pages {
+            if let Some(rate) = account_fx
+                && conversion.replace(rate).is_some()
+            {
+                return Err("COHORT_ACCOUNT_DUPLICATE".into());
+            }
             source_floor = source_floor.min(account_floor);
             evidence.push((key.clone(), proof));
             keys.push(key);
@@ -772,8 +828,8 @@ impl TradeService {
             return Err("COHORT_EVIDENCE_STALE".into());
         }
         let content = canonical_census_content(evidence, &keys)?;
-        Ok((
-            NativeRiskCensus {
+        Ok(CensusResult {
+            census: NativeRiskCensus {
                 account_keys: keys,
                 occupied,
                 generated_at_ms: generated as u64,
@@ -786,7 +842,8 @@ impl TradeService {
                 native_ledger_evidence_complete: true,
             },
             post_reads,
-        ))
+            conversion,
+        })
     }
 }
 /// The pending derivative-algo census covers multiple private REST scopes.

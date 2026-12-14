@@ -371,7 +371,6 @@ async fn public_add(case: AddCase, direction: LifecycleSide, dated: bool, multi:
         direction,
     ); // pre-reserve census
     if !external_increment {
-        snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // reserve conversion
         snapshot_for_side(&fixture.feed, instrument, "99.9995", "0.1", direction); // post-HELD selected read
         record_contract_fee(&fixture.feed, instrument, now); // post-HELD reassessment
         record_contract_leverage(&fixture.feed, instrument); // post-HELD reassessment

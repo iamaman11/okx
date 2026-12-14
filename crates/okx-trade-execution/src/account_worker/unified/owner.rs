@@ -110,18 +110,23 @@ impl UnifiedFinanceHandle {
                     &startup_mode,
                     super::owner_startup::Startup::StoppedImport { .. }
                 );
+                let startup_started = Instant::now();
                 let startup =
                     super::owner_startup::open(&runtime_root, &startup_installation, startup_mode);
-                let (mut db, lease, mode_lease) = match startup {
+                let mut resources = match startup {
                     Ok(resources) => resources,
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
                         return;
                     }
                 };
+                let startup_time = startup_started.elapsed();
+                if startup_time >= Duration::from_millis(250) {
+                    eprintln!("OKX_NATIVE_SQL_OPEN_V1 status=COMPLETED total_ms={}", startup_time.as_millis());
+                }
                 let _ = ready_tx.send(Ok(()));
                 while let Some(job) = receiver.blocking_recv() {
-                    job(&mut db);
+                    job(&mut resources.db);
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
@@ -134,7 +139,7 @@ impl UnifiedFinanceHandle {
                     // successful truncate before claiming a clean shutdown.
                     phase_tx.send_replace(FinanceShutdownPhase::CheckpointingWal);
                     let started = Instant::now();
-                    let checkpoint = checkpoint_native_wal(&db);
+                    let checkpoint = checkpoint_native_wal(&resources.db);
                     checkpoint_time = started.elapsed();
                     if let Err(error) = checkpoint {
                         eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=checkpoint elapsed_ms={} error={error}", checkpoint_time.as_millis());
@@ -145,7 +150,7 @@ impl UnifiedFinanceHandle {
                     phase_tx.send_replace(FinanceShutdownPhase::ConfiguringSqliteClose);
                     let started = Instant::now();
                     use rusqlite::config::DbConfig;
-                    match db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+                    match resources.db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
                         Ok(true) => {}
                         Ok(false) => {
                             eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error=FINANCE_CLOSE_CONFIG_UNVERIFIED");
@@ -160,25 +165,32 @@ impl UnifiedFinanceHandle {
                 }
                 phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
                 let started = Instant::now();
-                if let Err((connection, error)) = db.close() {
+                if let Err((connection, error)) = resources.db.close() {
                     eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close error={error}");
                     drop(connection);
                     return;
                 }
+                let close_time = started.elapsed();
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
+                let started = Instant::now();
+                drop(resources.writer);
+                let writer_time = started.elapsed();
+                phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
+                let started = Instant::now();
+                drop(resources.authority);
+                let authority_time = started.elapsed();
                 let elapsed = close_started.elapsed();
                 if elapsed >= Duration::from_millis(250) {
                     eprintln!(
-                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={}",
+                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={} writer_lease_us={} authority_lease_us={}",
                         configure_time.as_millis(),
-                        started.elapsed().as_millis(),
+                        close_time.as_millis(),
                         elapsed.as_millis(),
-                        checkpoint_time.as_millis()
+                        checkpoint_time.as_millis(),
+                        writer_time.as_micros(),
+                        authority_time.as_micros()
                     );
                 }
-                phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);
-                drop(lease);
-                phase_tx.send_replace(FinanceShutdownPhase::ReleasingAuthorityLease);
-                drop(mode_lease);
                 phase_tx.send_replace(FinanceShutdownPhase::Terminated);
                 let _ = terminated_tx.send(true);
             })?;

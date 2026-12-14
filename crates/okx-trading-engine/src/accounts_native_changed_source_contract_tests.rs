@@ -324,12 +324,11 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
         .publish_market_observation(deadline())
         .await;
     // Registering a captured balance made that route a finite transcript.
-    // These five new signed observations have named production consumers,
-    // exactly as in public Add: plan, quote, census, conversion, post-HELD.
+    // These four new signed observations have named production consumers,
+    // exactly as in public Add: plan, quote, census with conversion, post-HELD.
     super::filled_fixture::snapshot(&fixture.feed, "100", "0"); // plan
     super::filled_fixture::snapshot(&fixture.feed, "100", "0"); // quote
     super::filled_fixture::snapshot(&fixture.feed, "100", "0"); // pre-reserve census
-    super::filled_fixture::snapshot(&fixture.feed, "100", "0"); // conversion
     super::filled_fixture::snapshot(&fixture.feed, "100", "0"); // post-HELD
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fixture
@@ -364,6 +363,7 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
         *idempotency_key = "native_new_fee_replan_001".into();
         *expires_in_ms = 10_000;
     }
+    let reads_before = fixture.feed.requests.lock().unwrap().len();
     let sent = fixture
         .trade
         .trade(&fixture.config.alias, &fresh, Some(&fixture.authority))
@@ -372,6 +372,14 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
     assert_eq!(
         sent["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
         "{sent}"
+    );
+    let balance_reads = fixture.feed.requests.lock().unwrap()[reads_before..]
+        .iter()
+        .filter(|request| request.contains(":/api/v5/account/balance?"))
+        .count();
+    assert_eq!(
+        balance_reads, 4,
+        "plan, quote, reserve census and post-HELD"
     );
     let next_id = sent["intent_id"].as_str().unwrap().to_owned();
     assert_ne!(next_id, held.intent_id);

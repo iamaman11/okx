@@ -8011,6 +8011,9 @@ fn partial_fill_protection_tracks_size() {
         source_digest: "authenticated".into(),
     };
     s.verify_protection(&p).unwrap();
+    let before = s.connection.total_changes();
+    s.verify_protection(&p).unwrap();
+    assert_eq!(s.connection.total_changes(), before);
     assert_eq!(
         s.protection("intent").unwrap().unwrap().quantity,
         Decimal::new(4, 1)

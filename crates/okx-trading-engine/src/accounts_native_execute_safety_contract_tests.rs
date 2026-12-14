@@ -436,7 +436,8 @@ async fn risk_book_contract_native_fixed_maker_short_reserves_and_sends_once() {
     record_fee(&fixture.feed, &at);
     record_fee(&fixture.feed, &at);
     record_leverage(&fixture.feed);
-    for _ in 0..5 {
+    // Plan, quote, reserve census with FX, independent post-HELD read.
+    for _ in 0..4 {
         snapshot(&fixture.feed, "100", "0");
     }
     fixture.feed.expect_post(RecordedPost {

@@ -223,11 +223,6 @@ async fn settle_inner<P>(
             "AUTHORITY_UNAVAILABLE".into(),
         )
     })?;
-    let id = i.intent_id.clone();
-    let receipt = store
-        .central_receipt(sql_deadline(), id)
-        .await
-        .map_err(store_failure)?;
     let partition = partition.ok_or_else(|| {
         failure(
             Stage::SourceCoverage,
@@ -235,12 +230,12 @@ async fn settle_inner<P>(
             "ENTRY_FILL_INSTRUMENT_UNSUPPORTED".into(),
         )
     })?;
-    let fill_cursor = store
-        .cursor(sql_deadline(), "fills".into(), partition.into())
-        .await
-        .map_err(store_failure)?;
-    let bill_cursor = store
-        .cursor(sql_deadline(), "bills".into(), "account".into())
+    let okx_trade_execution::account_worker::EntrySettlementSources {
+        receipt,
+        fill_cursor,
+        bill_cursor,
+    } = store
+        .entry_settlement_sources(sql_deadline(), i.intent_id.clone(), partition.into())
         .await
         .map_err(store_failure)?;
     let receipt = receipt.ok_or_else(|| {

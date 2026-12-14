@@ -84,13 +84,55 @@ impl AccountStore {
                 }
             }
         }
+        // A replay still passes all intent, retirement and account checks.
+        // Only a byte-identical persisted receipt may skip the row update.
+        macro_rules! upsert {
+            ($insert:literal) => {
+                concat!($insert, "
+                    DO UPDATE SET algo_id=excluded.algo_id, side=excluded.side,
+                        quantity=excluded.quantity, trigger_price=excluded.trigger_price,
+                        trigger_basis=excluded.trigger_basis, verified_at=excluded.verified_at,
+                        source_digest=excluded.source_digest
+                    WHERE (algo_id, side, quantity, trigger_price, trigger_basis, verified_at, source_digest)
+                        IS NOT (excluded.algo_id, excluded.side, excluded.quantity, excluded.trigger_price,
+                                excluded.trigger_basis, excluded.verified_at, excluded.source_digest)")
+            };
+        }
         match scope {
             None => {
-                db.execute("INSERT INTO protection_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(intent_id) DO UPDATE SET algo_id=excluded.algo_id,side=excluded.side,quantity=excluded.quantity,trigger_price=excluded.trigger_price,trigger_basis=excluded.trigger_basis,verified_at=excluded.verified_at,source_digest=excluded.source_digest",params![p.intent_id,p.algo_id,p.side,exact(p.quantity),exact(p.trigger_price),p.trigger_basis,p.verified_at,p.source_digest])?;
+                db.prepare_cached(upsert!(
+                    "INSERT INTO protection_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                    ON CONFLICT(intent_id)"
+                ))?
+                .execute(params![
+                    p.intent_id,
+                    p.algo_id,
+                    p.side,
+                    exact(p.quantity),
+                    exact(p.trigger_price),
+                    p.trigger_basis,
+                    p.verified_at,
+                    p.source_digest
+                ])?;
             }
             Some((i, a)) => {
                 Self::verify_source_account_sql(db, i, a)?;
-                db.execute("INSERT INTO protection_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(installation_id,account_key,intent_id) DO UPDATE SET algo_id=excluded.algo_id,side=excluded.side,quantity=excluded.quantity,trigger_price=excluded.trigger_price,trigger_basis=excluded.trigger_basis,verified_at=excluded.verified_at,source_digest=excluded.source_digest",params![i,a,p.intent_id,p.algo_id,p.side,exact(p.quantity),exact(p.trigger_price),p.trigger_basis,p.verified_at,p.source_digest])?;
+                db.prepare_cached(upsert!(
+                    "INSERT INTO protection_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                    ON CONFLICT(installation_id,account_key,intent_id)"
+                ))?
+                .execute(params![
+                    i,
+                    a,
+                    p.intent_id,
+                    p.algo_id,
+                    p.side,
+                    exact(p.quantity),
+                    exact(p.trigger_price),
+                    p.trigger_basis,
+                    p.verified_at,
+                    p.source_digest
+                ])?;
             }
         }
         Ok(())

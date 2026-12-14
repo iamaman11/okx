@@ -453,6 +453,7 @@ impl TradeService {
         if generation == 0 || !r.source_identity_ready().await {
             return Err("POST_HELD_SOURCE_GENERATION_UNVERIFIED".into());
         }
+        let sql_started = Instant::now();
         let source = r
             .execution
             .store
@@ -461,6 +462,7 @@ impl TradeService {
             .map_err(err)?;
         let quote = source.quote;
         let admission = source.admission;
+        let rules_started = Instant::now();
         let rules = self
             .public_ws
             .ensure_fresh_instrument_rules(&intent.instrument_id, until)
@@ -476,16 +478,19 @@ impl TradeService {
         // the same per-account observer cache for the immediately following
         // fee source. Otherwise fee_schedule_until reads config, then the
         // required fresh snapshot invalidates it and reads config again.
+        let snapshot_started = Instant::now();
         let snap = r
             .observer
             .snapshot_after_held_until(until)
             .await
             .map_err(err)?;
+        let fee_started = Instant::now();
         let fee = r
             .observer
             .fee_schedule_until(&rules, until)
             .await
             .map_err(err)?;
+        let fee_completed = Instant::now();
         if snap.account_uid_fingerprint != r.configuration.account_key.verified_uid {
             return Err("POST_ENTRY_ACCOUNT_CHANGED".into());
         }
@@ -499,6 +504,25 @@ impl TradeService {
             &fx,
             checked_at,
         ) {
+            if reason == "POST_ENTRY_QUOTE_EXPIRED" {
+                // Source timestamps are wall time. Never use monotonic stage
+                // durations to refresh the immutable quote or extend admission.
+                tracing::warn!(
+                    owner = "execution.admission",
+                    stage = "post_held_source_check",
+                    code = "POST_ENTRY_QUOTE_EXPIRED",
+                    quote_age_ms = checked_at.saturating_sub(quote.observed_at),
+                    max_age_ms = crate::config::ACCOUNT_MAX_AGE_MS,
+                    held_elapsed_us = held_received.elapsed().as_micros() as u64,
+                    reserve_read_us = rules_started.duration_since(sql_started).as_micros() as u64,
+                    rules_us = snapshot_started.duration_since(rules_started).as_micros() as u64,
+                    snapshot_us = fee_started.duration_since(snapshot_started).as_micros() as u64,
+                    fee_us = fee_completed.duration_since(fee_started).as_micros() as u64,
+                    remaining_us =
+                        until.saturating_duration_since(Instant::now()).as_micros() as u64,
+                    "immutable entry quote rejected"
+                );
+            }
             super::entry_source_failure::record(r, intent, &fee, checked_at, &reason, until).await;
             return Err(reason);
         }

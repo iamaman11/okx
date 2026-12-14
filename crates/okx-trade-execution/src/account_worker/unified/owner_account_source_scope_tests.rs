@@ -374,6 +374,17 @@ async fn risk_book_contract_fresh_owner_identical_venue_ids_are_account_scoped_a
         .unwrap();
     assert_eq!(state.cursors.swap.unwrap().watermark, 200);
     assert_eq!(state.cursors.margin.unwrap().watermark, 201);
+    for (account, watermark) in [('a', 201), ('b', 200)] {
+        let before = owner.sql_timing().observed_jobs;
+        let sources = owner
+            .entry_settlement_sources(deadline(), key(account), "missing".into(), "MARGIN".into())
+            .await
+            .unwrap();
+        assert_eq!(owner.sql_timing().observed_jobs, before + 1);
+        assert!(sources.receipt.is_none());
+        assert_eq!(sources.fill_cursor.unwrap().watermark, watermark);
+        assert_eq!(sources.bill_cursor.unwrap().watermark, 200);
+    }
     assert_eq!(facts(&owner).await, expected);
     for (label, fee) in [('b', Decimal::new(-2, 1)), ('a', Decimal::new(-1, 1))] {
         owner
