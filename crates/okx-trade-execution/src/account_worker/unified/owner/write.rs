@@ -228,11 +228,9 @@ mod tests {
                     probes.push(micros(started.elapsed()));
                 }
                 let tx = db.transaction().unwrap();
-                tx.execute(
-                    "UPDATE sample SET value=?1",
-                    [value * 2 + i64::from(probe)],
-                )
-                .unwrap();
+                let next_value = value * 2 + if probe { 1 } else { 0 };
+                tx.execute("UPDATE sample SET value=?1", [next_value])
+                    .unwrap();
                 let started = Instant::now();
                 tx.commit().unwrap();
                 let elapsed = micros(started.elapsed());
