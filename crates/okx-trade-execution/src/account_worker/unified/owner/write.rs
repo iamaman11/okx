@@ -291,11 +291,21 @@ mod tests {
         // Only fixed numeric evidence; no paths, SQL values or identities.
         println!(
             "OKX_SQLITE_WAL_DIAGNOSTIC_V1 samples={SAMPLES} commit_us={}:{}:{} probed_commit_us={}:{}:{} noop_us={}:{}:{} auto_commit_us={}:{}:{} file_sync_us={}:{}:{} checkpoint_us={checkpoint_us} pending_frames={} auto_checkpoint_commits={auto_checkpoint_commits}",
-            commit.0, commit.1, commit.2,
-            probed.0, probed.1, probed.2,
-            probe.0, probe.1, probe.2,
-            auto.0, auto.1, auto.2,
-            flush.0, flush.1, flush.2,
+            commit.0,
+            commit.1,
+            commit.2,
+            probed.0,
+            probed.1,
+            probed.2,
+            probe.0,
+            probe.1,
+            probe.2,
+            auto.0,
+            auto.1,
+            auto.2,
+            flush.0,
+            flush.1,
+            flush.2,
             pending.0 - pending.1,
         );
         drop(flush_file);

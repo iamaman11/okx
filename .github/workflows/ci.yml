@@ -1464,6 +1464,10 @@ jobs:
           )
           foreach ($package in $packages) {
             $testArgs = @('--skip','accounts::native_trade_contracts::native_engine_research::engine_maintenance_and_stop_remain_independent_of_heavy_research_and_disconnect','--skip','accounts::native_trade_contracts::native_engine_research::mcp_http_durable_object_wss_native_finance_stays_readable_under_heavy_research','--skip','trade_service::protection_cleanup::protection_cleanup_direct_tests::','--test-threads','2')
+            if ($package -eq 'okx-trade-execution') {
+              # The measurement has its own exact, evidence-checked invocation below.
+              $testArgs += @('--skip','account_worker::unified::owner::write::tests::native_wal_commit_checkpoint_and_flush_diagnostic')
+            }
             # OS-kill is checked exclusively in the finance/isolated job.
             if ($package -eq 'okx-trading-engine') {
               $testArgs += @('--skip','accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once')
