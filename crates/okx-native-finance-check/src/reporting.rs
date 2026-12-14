@@ -78,6 +78,8 @@ pub(super) fn record_failures(
                     | "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs"
                     | "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs"
                     | "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_changed_source_contract_tests.rs"
             ) && let Some(reason) = lifecycle_failure_reason(text, test)
             {
                 row["lifecycle_reason"] = json!(reason);
@@ -503,6 +505,7 @@ fn known_panic_file(path: &str) -> Option<&'static str> {
         "crates/okx-trading-engine/src/accounts_native_source_diagnostic_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_trade_fixture.rs",
         "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_changed_source_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs",
         "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs",
         "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
@@ -734,6 +737,22 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
         "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
         "CAMPAIGN_READINESS_STALE",
         "COMMAND_EXPIRED",
+        "COMMAND_EXPIRED_BEFORE_SEND",
+        "NATIVE_ADMISSION_FINANCIAL_SOURCE_INCOMPLETE",
+        "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+        "SPOT_STOP_ACCOUNT_SOURCE_UNVERIFIED",
+        "SPOT_STOP_ACCOUNT_SOURCE_CHANGED",
+        "SPOT_STOP_POST_SOURCE_CHANGED_NO_RESUBMIT",
+        "SPOT_STOP_READBACK_DEADLINE",
+        "SPOT_STOP_READBACK_PENDING_NO_RESUBMIT",
+        "SPOT_STOP_READBACK_UNVERIFIED",
+        "SPOT_STOP_REARM_PENDING",
+        "SPOT_STOP_OUTCOME_UNKNOWN_NO_RESUBMIT",
+        "SPOT_STOP_TERMINAL_WITHOUT_CHILD_EXPOSURE_REMAINS",
+        "SPOT_STOP_TRIGGER_FINANCIAL_SETTLEMENT_PENDING",
+        "SPOT_STOP_TERMINAL_PROOF_UNPROVEN",
+        "SPOT_STOP_OWNED_BELOW_MINIMUM",
+        "ACCOUNT_MUTATION_BUSY",
         "EXCHANGE_POST_OUTCOME_UNKNOWN",
     ];
     REASONS.iter().copied().find(|known| *known == reason)
@@ -745,12 +764,25 @@ fn lifecycle_failure_reason(output: &str, test: &str) -> Option<&'static str> {
         if let Some(reason) = line.strip_prefix("NATIVE_FINANCE_ENTRY_FAILED reason=") {
             return known_lifecycle_reason(reason);
         }
+        if let Some(fields) = line.strip_prefix("Native public Execute boundary: elapsed_ms=") {
+            let (elapsed, reason) = fields.split_once(" reason=")?;
+            if elapsed.parse::<u64>().ok()? <= 3_600_000 {
+                return known_lifecycle_reason(reason);
+            }
+            return None;
+        }
         let (_, payload) = line.split_once(" failed: ")?;
         let value: Value = serde_json::from_str(payload).ok()?;
-        let reason = value
-            .pointer("/data/central_release/reason_code")
-            .or_else(|| value.get("reason_code"))?
-            .as_str()?;
+        let reason = if test
+            == "accounts::native_trade_contracts::risk_book_contract_native_cash_sale_clock_refusal_rearms_owned_base"
+        {
+            value.pointer("/data/protection/reason_code")?
+        } else {
+            value
+                .pointer("/data/central_release/reason_code")
+                .or_else(|| value.get("reason_code"))?
+        }
+        .as_str()?;
         known_lifecycle_reason(reason)
     });
     let reason = reasons.next()?;
@@ -976,6 +1008,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                         | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
                         | "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs"
+                        | "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs"
+                        | "crates/okx-trading-engine/src/accounts_native_changed_source_contract_tests.rs"
                 ) && let Some(reason) = failed["lifecycle_reason"]
                     .as_str()
                     .and_then(known_lifecycle_reason)
@@ -1669,6 +1703,40 @@ mod tests {
             json!({"reason_code":"SECRET_PASSWORD"})
         );
         assert!(lifecycle_failure_reason(&unknown, test).is_none());
+    }
+
+    #[test]
+    fn public_execute_and_spot_protection_refusals_preserve_only_known_codes() {
+        let file = "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs";
+        let cases = [
+            (
+                "accounts::native_trade_contracts::risk_book_contract_native_public_execute_lost_ack_and_replay_send_once",
+                "Native public Execute boundary: elapsed_ms=9821 reason=COMMAND_EXPIRED_BEFORE_SEND",
+                "COMMAND_EXPIRED_BEFORE_SEND",
+            ),
+            (
+                "accounts::native_trade_contracts::risk_book_contract_native_cash_sale_clock_refusal_rearms_owned_base",
+                r#"assertion failed: {"data":{"protection":{"state":"pending","reason_code":"SPOT_STOP_READBACK_DEADLINE"},"central_release":{"reason_code":"COMMAND_EXPIRED"}},"account":"SECRET_ACCOUNT"}"#,
+                "SPOT_STOP_READBACK_DEADLINE",
+            ),
+        ];
+        for (test, message, reason) in cases {
+            let output = format!(
+                "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:408:5:\n{message}\n"
+            );
+            let mut report = json!({"overall":"FAIL"});
+            record_failures(
+                &mut report,
+                "okx-trading-engine",
+                output.as_bytes(),
+                &BTreeSet::from([test.to_owned()]),
+            );
+            assert_eq!(report["failed_witnesses"][0]["lifecycle_reason"], reason);
+            assert!(diagnostic_lines(&report)[0].ends_with(&format!("lifecycle_reason={reason}")));
+            assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+            let unknown = output.replace(reason, "SECRET_PASSWORD");
+            assert!(lifecycle_failure_reason(&unknown, test).is_none());
+        }
     }
 
     #[test]

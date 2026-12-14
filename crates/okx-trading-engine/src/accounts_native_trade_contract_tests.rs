@@ -2098,6 +2098,16 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         .update_governance(&fixture.authority)
         .await
         .unwrap();
+    // This witness explicitly captures fresh account sources before Execute.
+    // The timer is not an independent test operand here: do not let it
+    // race that capture or the two finite order readbacks on the same owner.
+    let capture_owner = fixture._account.clone();
+    let capture_lease = tokio::time::timeout(
+        Duration::from_secs(10),
+        capture_owner.recorded_capture_gate.write(),
+    )
+    .await
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
     filled_fixture::refresh_flat_entry_evidence(&fixture).await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
@@ -2249,6 +2259,8 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         0,
         "all and only named observations consumed"
     );
+    drop(capture_lease);
+    drop(capture_owner);
     market_stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(3), market_task)
         .await
