@@ -335,3 +335,49 @@ async fn commit_failure_is_unknown_and_records_only_numeric_sqlite_evidence() {
     owner.installation_receipt(deadline()).await.unwrap();
     close(owner).await;
 }
+
+#[tokio::test]
+async fn expired_risk_readbacks_and_unsent_release_do_not_enter_owner() {
+    let (root, owner) = fresh().await;
+    let before = owner.sql_timing();
+    let until = Instant::now();
+    let campaign = "campaign".to_owned();
+    let account = "okx:real:account".to_owned();
+    let summary = owner.campaign_summary_until(until, campaign.clone()).await;
+    assert_eq!(
+        summary.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let scoped = owner
+        .stopped_account_summary_until(until, campaign.clone(), account.clone())
+        .await;
+    assert_eq!(
+        scoped.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let released = owner
+        .release_bound_unsent_until(
+            until,
+            super::UnifiedFinanceBoundUnsent {
+                campaign,
+                reservation_key: "reservation".into(),
+                plan_sha256: "a".repeat(64),
+                expected_sequence: 1,
+                account_key: account,
+                intent_id: "intent".into(),
+                request_hash: "b".repeat(64),
+                reason: "COMMAND_EXPIRED".into(),
+                record_digest: "c".repeat(64),
+            },
+        )
+        .await;
+    assert_eq!(
+        released.err().unwrap().invalid_reason(),
+        Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+    );
+    let after = owner.sql_timing();
+    assert_eq!(after.observed_jobs, before.observed_jobs);
+    assert_eq!(after.expired_before_enqueue, before.expired_before_enqueue + 3);
+    close(owner).await;
+    std::fs::remove_dir_all(root).unwrap();
+}

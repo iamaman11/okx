@@ -163,6 +163,74 @@ mod tests {
             .await;
         assert_eq!(result.err(), Some("INVALID_RISK_COMMAND"));
         assert_eq!(owner.sql_timing().observed_jobs, jobs);
+
+        // A bound campaign must not bypass the absolute caller deadline.
+        // Valid wire envelopes reach the same owner's pre-start gate; no
+        // read or release is admitted and no proof is inferred from expiry.
+        let bounded = NativeRiskClient::local(
+            NativeFinanceRisk::new(
+                owner.clone(),
+                owner.installation_id().to_owned(),
+                "campaign".into(),
+            )
+            .unwrap(),
+        );
+        let account_key = format!("okx:real:{}", "a".repeat(64));
+        let plan_hash = "b".repeat(64);
+        let actions = [
+            RiskCommandAction::Summary {},
+            RiskCommandAction::AccountSummary {
+                account_key: account_key.clone(),
+            },
+            RiskCommandAction::Inspect {
+                reservation_key: "reservation".into(),
+                plan_sha256: plan_hash.clone(),
+            },
+            RiskCommandAction::SettleEntry {
+                reservation_key: "reservation".into(),
+                plan_sha256: plan_hash.clone(),
+                expected_risk_book_sequence: 1,
+                cumulative_entry_usd: "0".into(),
+                settlement_revision: 1,
+                source_digest: "c".repeat(64),
+            },
+            RiskCommandAction::ReleaseUnsent {
+                reservation_key: "reservation".into(),
+                plan_sha256: plan_hash.clone(),
+                expected_risk_book_sequence: 1,
+                proof: okx_ipc_contracts::risk_authority::UnsentRiskReleaseProof {
+                    reservation_key: "reservation".into(),
+                    account_key,
+                    intent_id: "intent".into(),
+                    plan_hash,
+                    request_hash: "d".repeat(64),
+                    reason: "COMMAND_EXPIRED".into(),
+                    record_digest: "e".repeat(64),
+                },
+            },
+        ];
+        let before = owner.sql_timing();
+        let until = std::time::Instant::now();
+        for action in actions {
+            let command = RiskCommand {
+                schema: RISK_COMMAND_SCHEMA_V1.into(),
+                command_id: "expired_risk_command".into(),
+                installation_id: owner.installation_id().into(),
+                action,
+            };
+            assert!(command.valid());
+            assert_eq!(
+                bounded.request_until(until, command).await.err(),
+                Some("UNIFIED_FINANCE_QUEUE_DEADLINE")
+            );
+        }
+        let after = owner.sql_timing();
+        assert_eq!(after.observed_jobs, before.observed_jobs);
+        assert_eq!(
+            after.expired_before_enqueue,
+            before.expired_before_enqueue + 5
+        );
+        drop(bounded);
         let mut terminated = owner.termination_signal();
         drop(client);
         drop(owner);

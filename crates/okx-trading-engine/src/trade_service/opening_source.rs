@@ -55,11 +55,14 @@ impl TradeService {
     ) -> Result<CampaignOpeningDecision, String> {
         let summary = self
             .risk
-            .request(self.risk_command(
-                state,
-                format!("opening_status_{}", now()),
-                RiskCommandAction::Summary {},
-            ))
+            .request_until(
+                until,
+                self.risk_command(
+                    state,
+                    format!("opening_status_{}", now()),
+                    RiskCommandAction::Summary {},
+                ),
+            )
             .await
             .map_err(str::to_owned)?;
         if summary.status != RiskDecisionStatus::Observed {
@@ -141,11 +144,14 @@ impl TradeService {
     ) -> Result<(), String> {
         let summary = self
             .risk
-            .request(self.risk_command(
-                state,
-                format!("opening_summary_{}", now()),
-                RiskCommandAction::Summary {},
-            ))
+            .request_until(
+                until,
+                self.risk_command(
+                    state,
+                    format!("opening_summary_{}", now()),
+                    RiskCommandAction::Summary {},
+                ),
+            )
             .await
             .map_err(str::to_owned)?;
         if summary.status != RiskDecisionStatus::Observed {

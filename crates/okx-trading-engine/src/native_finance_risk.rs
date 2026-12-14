@@ -31,6 +31,21 @@ fn campaign_identity_failure(error: &okx_trade_execution::StoreError) -> &'stati
     }
 }
 
+// Preserve the original finite admission result across read-only risk ingress.
+fn risk_read_failure(
+    error: &okx_trade_execution::StoreError,
+    unavailable: &'static str,
+) -> &'static str {
+    let reason = campaign_identity_failure(error);
+    match reason {
+        "UNIFIED_FINANCE_QUEUE_DEADLINE"
+        | "UNIFIED_FINANCE_QUEUE_FULL"
+        | "UNIFIED_FINANCE_WORKER_STOPPED"
+        | "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY" => reason,
+        _ => unavailable,
+    }
+}
+
 /// Observing authorized configuration is not an SQL financial permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePolicyObservation {
@@ -398,9 +413,11 @@ impl NativeFinanceRisk {
             RiskCommandAction::Summary {} => {
                 let summary = self
                     .owner
-                    .campaign_summary(campaign.to_owned())
+                    .campaign_summary_until(until, campaign.to_owned())
                     .await
-                    .map_err(|_| "NATIVE_RISK_SUMMARY_SOURCE_UNAVAILABLE")?;
+                    .map_err(|error| {
+                        risk_read_failure(&error, "NATIVE_RISK_SUMMARY_SOURCE_UNAVAILABLE")
+                    })?;
                 let campaign_origin = summary.opening.as_ref().map(|o| {
                     okx_ipc_contracts::risk_authority::RiskCampaignOrigin {
                         campaign_id: campaign.to_owned(),
@@ -455,9 +472,11 @@ impl NativeFinanceRisk {
             RiskCommandAction::AccountSummary { account_key } => {
                 let original = self
                     .owner
-                    .stopped_account_summary(campaign.to_owned(), account_key.clone())
+                    .stopped_account_summary_until(until, campaign.to_owned(), account_key.clone())
                     .await
-                    .map_err(|_| "NATIVE_RISK_ACCOUNT_SOURCE_UNAVAILABLE")?;
+                    .map_err(|error| {
+                        risk_read_failure(&error, "NATIVE_RISK_ACCOUNT_SOURCE_UNAVAILABLE")
+                    })?;
                 let account = RiskAccountBudget {
                     account_key: original.account_key,
                     active_reservations: original.active_reservations,
@@ -489,7 +508,9 @@ impl NativeFinanceRisk {
                         plan_sha256.clone(),
                     )
                     .await
-                    .map_err(|_| "NATIVE_RISK_INSPECT_SOURCE_UNAVAILABLE")?;
+                    .map_err(|error| {
+                        risk_read_failure(&error, "NATIVE_RISK_INSPECT_SOURCE_UNAVAILABLE")
+                    })?;
                 match found {
                     Some(known) => {
                         let state = match known.state {
@@ -583,17 +604,20 @@ impl NativeFinanceRisk {
                 // receipt, reserve attempt, immutable hash and campaign.
                 let receipt = self
                     .owner
-                    .release_bound_unsent(UnifiedFinanceBoundUnsent {
-                        campaign: campaign.to_owned(),
-                        reservation_key: reservation_key.clone(),
-                        plan_sha256: plan_sha256.clone(),
-                        expected_sequence: *expected_risk_book_sequence,
-                        account_key: proof.account_key.clone(),
-                        intent_id: proof.intent_id.clone(),
-                        request_hash: proof.request_hash.clone(),
-                        reason: proof.reason.clone(),
-                        record_digest: proof.record_digest.clone(),
-                    })
+                    .release_bound_unsent_until(
+                        until,
+                        UnifiedFinanceBoundUnsent {
+                            campaign: campaign.to_owned(),
+                            reservation_key: reservation_key.clone(),
+                            plan_sha256: plan_sha256.clone(),
+                            expected_sequence: *expected_risk_book_sequence,
+                            account_key: proof.account_key.clone(),
+                            intent_id: proof.intent_id.clone(),
+                            request_hash: proof.request_hash.clone(),
+                            reason: proof.reason.clone(),
+                            record_digest: proof.record_digest.clone(),
+                        },
+                    )
                     .await
                     .map_err(|error| match error {
                         okx_trade_execution::StoreError::Invalid(reason) => reason,

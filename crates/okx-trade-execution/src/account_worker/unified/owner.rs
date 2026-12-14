@@ -830,8 +830,17 @@ impl UnifiedFinanceHandle {
         &self,
         request: UnifiedFinanceBoundUnsent,
     ) -> StoreResult<UnifiedFinanceBoundUnsentReceipt> {
+        self.release_bound_unsent_until(Instant::now() + Duration::from_secs(10), request)
+            .await
+    }
+
+    pub async fn release_bound_unsent_until(
+        &self,
+        until: Instant,
+        request: UnifiedFinanceBoundUnsent,
+    ) -> StoreResult<UnifiedFinanceBoundUnsentReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::ReleaseBoundUnsent { request })
+            .apply_financial_write_before(until, UnifiedFinanceWrite::ReleaseBoundUnsent { request })
             .await?
         {
             UnifiedFinanceWriteReceipt::BoundUnsentReleased(receipt) => Ok(receipt),
