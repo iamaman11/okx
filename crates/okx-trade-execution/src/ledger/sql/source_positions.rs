@@ -39,15 +39,19 @@ impl AccountStore {
                 // and mutable values inside the same owner transaction.
                 let replay: bool = tx.query_row(
                     match scope {
-                        None => "SELECT EXISTS(SELECT 1 FROM position_lots
+                        None => {
+                            "SELECT EXISTS(SELECT 1 FROM position_lots
                             WHERE lot_id=?1 AND instance_id IS ?2 AND intent_id IS ?3
                               AND fill_id IS ?4 AND instrument_id=?5 AND side=?6
-                              AND remaining_qty=?7 AND cost=?8)",
-                        Some(_) => "SELECT EXISTS(SELECT 1 FROM position_lots
+                              AND remaining_qty=?7 AND cost=?8)"
+                        }
+                        Some(_) => {
+                            "SELECT EXISTS(SELECT 1 FROM position_lots
                             WHERE lot_id=?1 AND instance_id IS ?2 AND intent_id IS ?3
                               AND fill_id IS ?4 AND instrument_id=?5 AND side=?6
                               AND remaining_qty=?7 AND cost=?8
-                              AND installation_id=?9 AND account_key=?10)",
+                              AND installation_id=?9 AND account_key=?10)"
+                        }
                     },
                     params_from_iter(values(vec![
                         l.lot_id.clone().into(),
