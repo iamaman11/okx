@@ -337,7 +337,10 @@ async fn risk_book_contract_native_whole_snapshot_includes_uncheckpointed_wal_an
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(serde_json::to_value(identity).unwrap(), expected["identity"]);
+    assert_eq!(
+        serde_json::to_value(identity).unwrap(),
+        expected["identity"]
+    );
     assert_eq!(serde_json::to_value(budget).unwrap(), expected["budget"]);
     assert_eq!(
         serde_json::to_value(ledger(&restored).await).unwrap(),
