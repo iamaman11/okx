@@ -442,7 +442,21 @@ impl TradeService {
         self.status_intent(r, intent_id, None).await
     }
 
-    pub(super) async fn execute_inner(
+    // Close, Replace and strategy dispatch all reuse Execute. Store only
+    // the pinned handle in their futures, including on the Windows runtime.
+    pub(super) fn execute_inner<'a>(
+        &'a self,
+        r: &'a Arc<AccountResources>,
+        request: &'a TradeRequest,
+        supplied: Option<&'a CentralGovernanceSnapshot>,
+        bound_hash: Option<String>,
+        strategy: Option<StrategyDispatch>,
+        request_id: Option<&'a str>,
+    ) -> impl std::future::Future<Output = Result<TradeOutcome, String>> + Send + 'a {
+        Box::pin(self.execute_admission(r, request, supplied, bound_hash, strategy, request_id))
+    }
+
+    async fn execute_admission(
         &self,
         r: &Arc<AccountResources>,
         request: &TradeRequest,
@@ -580,7 +594,7 @@ impl TradeService {
         } else {
             None
         };
-        let (state, control) = self.authority(r, supplied).await?;
+        let (state, control) = self.authority(r, supplied, until).await?;
         let increase = matches!(
             operation,
             TradeOperation::Open | TradeOperation::Add | TradeOperation::Replace
@@ -911,10 +925,8 @@ impl TradeService {
             return Err("SPOT_MANUAL_REAL_BUY_REQUIRED".into());
         }
         let (owner, account) = r.execution.store.scope();
-        owner
-            .ensure_manual_instance(until, account.to_owned())
-            .await
-            .map_err(err)?;
+        // Preview computes the canonical definition. Cash PREPARE checks
+        // authority and materializes it atomically with the new intent.
         let preview = self
             .preview_cash_spot_buy(
                 r,

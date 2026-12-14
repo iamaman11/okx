@@ -939,10 +939,20 @@ impl TradeService {
         &self,
         snapshot: &CentralGovernanceSnapshot,
     ) -> Result<(), String> {
+        self.update_governance_until(deadline(), snapshot).await
+    }
+
+    async fn update_governance_until(
+        &self,
+        until: Instant,
+        snapshot: &CentralGovernanceSnapshot,
+    ) -> Result<(), String> {
         if !snapshot.valid() || snapshot.state.installation_id != self.accounts.installation_id() {
             return Err("INSTALLATION_POLICY_MISMATCH".into());
         }
-        let mut latest = self.governance.write().await;
+        let mut latest = tokio::time::timeout_at(until.into(), self.governance.write())
+            .await
+            .map_err(|_| "COMMAND_EXPIRED")?;
         if latest.snapshot().is_some_and(|v| {
             v.state.revision > snapshot.state.revision
                 || (v.state.revision == snapshot.state.revision && v.state != snapshot.state)
@@ -961,7 +971,10 @@ impl TradeService {
         if let GovernanceState::Applied(current) = &*latest {
             *latest = GovernanceState::Observed(current.clone());
         }
-        let observation = self.risk.observe_required_governance(snapshot).await?;
+        let observation = self
+            .risk
+            .observe_required_governance(snapshot, until)
+            .await?;
         *latest = match observation {
             crate::native_finance_risk::NativePolicyObservation::WaitingForAccounts => {
                 eprintln!(
@@ -979,9 +992,14 @@ impl TradeService {
     // Only a retained, not-yet-applied policy needs a strict application.
     // Recheck under the original lock so maintenance and Execute cannot
     // submit two applications of the same pending frame.
-    async fn require_applied_governance(&self) -> Result<CentralGovernanceSnapshot, String> {
+    async fn require_applied_governance(
+        &self,
+        until: Instant,
+    ) -> Result<CentralGovernanceSnapshot, String> {
         {
-            let latest = self.governance.read().await;
+            let latest = tokio::time::timeout_at(until.into(), self.governance.read())
+                .await
+                .map_err(|_| "COMMAND_EXPIRED")?;
             if self.risk.is_active() && latest.applied() {
                 return latest
                     .snapshot()
@@ -989,10 +1007,14 @@ impl TradeService {
                     .ok_or("AUTHORITY_UNAVAILABLE".into());
             }
         }
-        let mut latest = self.governance.write().await;
+        let mut latest = tokio::time::timeout_at(until.into(), self.governance.write())
+            .await
+            .map_err(|_| "COMMAND_EXPIRED")?;
         let snapshot = latest.snapshot().cloned().ok_or("AUTHORITY_UNAVAILABLE")?;
         if !self.risk.is_active() || !latest.applied() {
-            self.risk.apply_required_governance(&snapshot).await?;
+            self.risk
+                .apply_required_governance(&snapshot, until)
+                .await?;
             *latest = GovernanceState::Applied(snapshot.clone());
         }
         Ok(snapshot)
@@ -1083,15 +1105,15 @@ impl TradeService {
         &self,
         r: &AccountResources,
         supplied: Option<&CentralGovernanceSnapshot>,
+        until: Instant,
     ) -> Result<(CentralGovernanceSnapshot, AccountControl), String> {
         self.verify_runtime_finance_route(r)?;
         if let Some(s) = supplied {
-            self.update_governance(s).await?;
+            self.update_governance_until(until, s).await?;
         }
-        let state = self
-            .governance
-            .read()
+        let state = tokio::time::timeout_at(until.into(), self.governance.read())
             .await
+            .map_err(|_| "COMMAND_EXPIRED")?
             .snapshot()
             .cloned()
             .ok_or("AUTHORITY_UNAVAILABLE")?;
@@ -1103,12 +1125,16 @@ impl TradeService {
             .cloned()
             .ok_or("ACCOUNT_ACCESS_MISSING")?;
 
-        let applied = self.require_applied_governance().await?;
+        let applied = self.require_applied_governance(until).await?;
         if applied.state != state.state {
             return Err("POLICY_CHANGED".into());
         }
-        self.verify_applied_account_policy(r, &applied, Instant::now() + Duration::from_secs(2))
-            .await?;
+        self.verify_applied_account_policy(
+            r,
+            &applied,
+            until.min(Instant::now() + Duration::from_secs(2)),
+        )
+        .await?;
         Ok((applied, account))
     }
     fn verify_runtime_finance_route(&self, resource: &AccountResources) -> Result<(), String> {
@@ -1516,14 +1542,14 @@ impl TradeService {
                         let instances = r
                             .execution
                             .store
-                            .strategy_instances(deadline())
+                            .strategy_instances(preview_until)
                             .await
                             .map_err(err)?;
                         if instances.iter().any(|i| i.instance_id == binding) {
                             Some(
                                 r.execution
                                     .store
-                                    .financial_readiness(deadline(), Some(binding))
+                                    .financial_readiness(preview_until, Some(binding))
                                     .await
                                     .map_err(err)?
                                     .0

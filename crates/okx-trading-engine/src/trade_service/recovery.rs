@@ -366,7 +366,7 @@ impl TradeService {
             return Err("STORAGE_RECOVERY_SOURCE_UNVERIFIED".into());
         }
         let generation = r.private_ws.status().await.connection_generation;
-        let (state, _) = self.authority(r, None).await?;
+        let (state, _) = self.authority(r, None, deadline()).await?;
         // One native account-wide source, one cutoff, and one content hash.
         // It exhausts both order endpoints for every instrument class,
         // all fills and every account bill. Source joins establish complete

@@ -138,22 +138,20 @@ impl TradeService {
     pub(super) async fn census_for_terminal_release(
         &self,
         state: &CentralGovernanceSnapshot,
-        account_key: &str,
-        intent_id: &str,
-        reservation_key: &str,
-        plan_hash: &str,
-        cash_base: Option<&str>,
+        scope: TerminalReleaseCensusScope<'_>,
+        until: Instant,
     ) -> Result<NativeRiskCensus, String> {
-        let scope = TerminalReleaseCensusScope {
-            account_key,
-            intent_id,
-            reservation_key,
-            plan_hash,
-            cash_base,
-        };
-        Self::census_with_reads(&self.accounts, state, None, None, None, None, Some(scope))
-            .await
-            .map(|v| v.0)
+        Self::census_with_reads(
+            &self.accounts,
+            state,
+            None,
+            None,
+            Some(until),
+            None,
+            Some(scope),
+        )
+        .await
+        .map(|v| v.0)
     }
 
     pub(super) async fn census_after_held(
@@ -231,7 +229,20 @@ impl TradeService {
                     return Err("COHORT_SOURCE_GENERATION_UNVERIFIED".into());
                 }
                 let generation = r.private_ws.status().await.connection_generation;
-                let report = |_phase: &str, reason: String| reason;
+                let page_start = Instant::now();
+                // Keep raw exchange errors, UIDs and order payloads out of traces.
+                // The caller still receives the original typed refusal string.
+                let report = |stage: &'static str, reason: String| {
+                    tracing::warn!(
+                        owner = "execution.census",
+                        stage,
+                        generation,
+                        elapsed_us = page_start.elapsed().as_micros() as u64,
+                        remaining_us = ?until.map(|end| end.saturating_duration_since(Instant::now()).as_micros() as u64),
+                        "census evidence refused"
+                    );
+                    reason
+                };
                 // Inventory can span several bounded REST scopes. Read the
                 // authenticated account snapshot AFTER inventory so source
                 // freshness is checked at the final census proof, not before
@@ -251,7 +262,7 @@ impl TradeService {
                         .observer
                         .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
                         .await
-                        .map_err(err)?;
+                        .map_err(|e| report("ALGO_INVENTORY_CASH", err(e)))?;
                     if terminal_cash
                         && (!inventory.complete_within_bound
                             || inventory.rows != 0
@@ -293,6 +304,7 @@ impl TradeService {
                     (None, Some(a)) => (a.complete_within_bound, a.received_at_ms, &a.samples),
                     _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
+                let snapshot_start = Instant::now();
                 let snapshot = if let Some(witness) = selected {
                     verify_post_held_selected(
                         witness,
@@ -317,7 +329,7 @@ impl TradeService {
                     // settlement even when its balances were fetched later.
                     // Reuse the existing actual fresh-config snapshot ingress.
                     r.observer
-                        .snapshot_after_held_until(deadline())
+                        .snapshot_after_held_until(until.unwrap_or_else(deadline))
                         .await
                         .map_err(|e| report("ACCOUNT_SNAPSHOT_TERMINAL", err(e)))?
                 } else if let Some(until) = until {
@@ -334,6 +346,17 @@ impl TradeService {
                         .await
                         .map_err(|e| report("ACCOUNT_SNAPSHOT_NORMAL", err(e)))?
                 };
+                let snapshot_end = Instant::now();
+                tracing::debug!(
+                    owner = "execution.census",
+                    generation,
+                    inventory_us = snapshot_start.duration_since(page_start).as_micros() as u64,
+                    snapshot_us = snapshot_end.duration_since(snapshot_start).as_micros() as u64,
+                    selected_witness = selected.is_some(),
+                    post_held = held_received.is_some(),
+                    terminal = terminal_release.is_some(),
+                    "census sources acquired"
+                );
                 // The selected account's fresh USD/USDT conversion must
                 // still cover the identical reserved USD exposure. A rate
                 // change cannot silently reuse a smaller prior risk grant.
@@ -365,7 +388,7 @@ impl TradeService {
                             until.unwrap_or_else(deadline),
                         )
                         .await
-                        .map_err(err)?
+                        .map_err(|e| report("CENSUS_SQL_SNAPSHOT", err(e)))?
                 };
                 // Cash assets are balances rather than derivative positions.
                 // A local receipt alone is not evidence that its stop is live.

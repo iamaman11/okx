@@ -260,14 +260,15 @@ impl TradeService {
                     if Instant::now() + Duration::from_millis(100) < until
                         && reason.retryable_source() =>
                 {
-                    let remaining = until.saturating_duration_since(Instant::now());
                     capture_attempts = capture_attempts.saturating_add(1);
-                    match tokio::time::timeout(
-                        remaining,
-                        crate::source_capture::capture_account_sources(
+                    match tokio::time::timeout_at(
+                        until.into(),
+                        crate::source_capture::capture_account_sources_until(
                             &r.observer,
                             &r.private_ws,
                             &r.execution,
+                            None,
+                            until,
                         ),
                     )
                     .await
@@ -603,7 +604,7 @@ impl TradeService {
             let owned = r
                 .execution
                 .store
-                .active_lots(deadline(), inst)
+                .active_lots(until, inst)
                 .await
                 .map_err(err)?
                 .into_iter()
@@ -630,20 +631,18 @@ impl TradeService {
             return Err("MAX_ORDER_LOSS_EXCEEDED".into());
         }
         let instance_id = instance.to_owned();
-        let instances = r
-            .execution
-            .store
-            .strategy_instances(deadline())
+        let (owner, account) = r.execution.store.scope();
+        let (definition, budget) = owner
+            .planning_strategy(
+                until,
+                account.to_owned(),
+                instance_id.clone(),
+                record_risk_state,
+            )
             .await
             .map_err(err)?;
-        if instance != "manual" {
-            let i = instances
-                .iter()
-                .find(|i| i.instance_id == instance)
-                .ok_or("STRATEGY_INSTANCE_NOT_FOUND")?;
-            if increase && loss > i.budget {
-                return Err("STRATEGY_BUDGET_EXCEEDED".into());
-            }
+        if increase && budget.is_some_and(|budget| loss > budget) {
+            return Err("STRATEGY_BUDGET_EXCEEDED".into());
         }
         if increase && r.private_ws.status().await.connection_generation != private_generation {
             return Err(PlanningError::Source(
@@ -668,15 +667,6 @@ impl TradeService {
         if Instant::now() >= until {
             return Err("COMMAND_EXPIRED".into());
         }
-        let binding_id = instance_id.clone();
-        let definition = {
-            let (owner, account) = r.execution.store.scope();
-
-            owner
-                .plan_definition(until, account.to_owned(), binding_id, record_risk_state)
-                .await
-                .map_err(err)?
-        };
         Ok(IntentPlan {
             strategy_definition_id: definition.definition_id,
             strategy_definition_version: definition.version,

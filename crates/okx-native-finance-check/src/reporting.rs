@@ -93,8 +93,15 @@ pub(super) fn record_failures(
 // The async closure spelling is emitted by the current native compiler.
 // Unknown names and payloads are omitted, not published as arbitrary text.
 fn queue_operation(value: &str) -> Option<&'static str> {
-    // Exact variant names from the original financial command enum.
+    // Exact command and typed owner operation names.
     const WRITES: &[&str] = &[
+        "write.BindEntryEvidence",
+        "write.RejectUnsent",
+        "write.BindEntrySettlement",
+        "write.ReserveAndClaimLocalReduction",
+        "write.OperationReceipt",
+        "refresh_campaign_cohort_readiness",
+        "seal_captured_campaign_baseline",
         "write.ReserveNative",
         "write.ReserveCashSpot",
         "write.InstallReportedOpening",
@@ -142,6 +149,9 @@ fn queue_operation(value: &str) -> Option<&'static str> {
         .strip_suffix("::{{closure}}::{{closure}}")
         .or_else(|| method.strip_suffix("::{{closure}}"))?;
     match (module, method) {
+        ("admission_lifecycle", "planning_strategy") => Some("planning_strategy"),
+        ("readback", "source_generation_base_until") => Some("source_generation_base"),
+        ("owner", "inspect_reservation_until") => Some("inspect_reservation"),
         ("authority_reads", "configured_campaign") => Some("configured_campaign"),
         ("authority_reads", "account_policy") => Some("account_policy"),
         ("campaign_initialization", "apply_campaign_policy") => Some("apply_campaign_policy"),
@@ -191,6 +201,14 @@ fn queue_event(line: &str) -> Option<Value> {
             json!({"operation":operation,"phase":"BEFORE_ENQUEUE",
                 "outcome":"UNIFIED_FINANCE_QUEUE_DEADLINE"})
         }
+        "WAIT_EXPIRED" => {
+            if fields.next()? != "outcome=UNIFIED_FINANCE_QUEUE_DEADLINE" {
+                return None;
+            }
+            let wait = queue_ms(fields.next()?, "queue_ms=")?;
+            json!({"operation":operation,"phase":"WAIT_EXPIRED",
+                "outcome":"UNIFIED_FINANCE_QUEUE_DEADLINE","queue_ms":wait})
+        }
         "DEQUEUED" => {
             if fields.next()? != "outcome=UNIFIED_FINANCE_QUEUE_DEADLINE" {
                 return None;
@@ -235,9 +253,65 @@ fn queue_evidence(section: &str) -> Vec<Value> {
     events.into_iter().collect()
 }
 
-// The owner already measures each write phase, including physical COMMIT.
-// Keep exact bounded numeric fields; never publish an unrecognized payload.
+// Keep legacy observations readable. V2 distinguishes an absent COMMIT
+// from a sub-microsecond one and never accepts SQL text or account values.
+fn write_phase_v2(line: &str) -> Option<Value> {
+    let mut fields = line.split(' ');
+    let name = fields.next()?;
+    if !name.starts_with("write.")
+        && !matches!(
+            name,
+            "refresh_campaign_cohort_readiness" | "seal_captured_campaign_baseline"
+        )
+    {
+        return None;
+    }
+    let operation = queue_operation(name)?;
+    let number = |field: &str, prefix: &str| {
+        let digits = field.strip_prefix(prefix)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u64>().ok().filter(|v| *v <= 3_600_000_000)
+    };
+    let queue = number(fields.next()?, "queue_us=")?;
+    let begin = number(fields.next()?, "begin_us=")?;
+    let permission = number(fields.next()?, "permission_us=")?;
+    let apply = number(fields.next()?, "apply_us=")?;
+    let commit = match fields.next()? {
+        "commit_us=none" => None,
+        field => Some(number(field, "commit_us=")?),
+    };
+    let failure = match fields.next()?.strip_prefix("failed_at=")? {
+        "none" => None,
+        stage @ ("begin" | "permission") if commit.is_none() => Some(stage),
+        "apply" => Some("apply"), // includes a committed domain refusal
+        "commit" if commit.is_some() => Some("commit"),
+        _ => return None,
+    };
+    let code = number(fields.next()?, "sqlite_code=")?;
+    let pid = number(fields.next()?, "pid=")?;
+    let stamp = fields.next()?.strip_prefix("observed_unix_us=")?;
+    if pid == 0 || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let observed = stamp.parse::<u64>().ok()?;
+    if fields.next().is_some() || code > 65535 || (code != 0 && failure.is_none()) {
+        return None;
+    }
+    Some(json!({
+        "operation":operation, "queue_us":queue, "begin_us":begin, "permission_us":permission,
+        "apply_us":apply, "commit_us":commit, "commit_ms":commit.map(|v| v/1000),
+        "failed_at":failure, "sqlite_code":(code!=0).then_some(code),
+        "pid":pid, "observed_unix_us":(observed!=0).then_some(observed),
+        "success":commit.map(|_|failure!=Some("commit"))
+    }))
+}
+
 fn write_phase_event(line: &str) -> Option<Value> {
+    if let Some(fields) = line.strip_prefix("OKX_FINANCE_WRITE_PHASE_V2 operation=") {
+        return write_phase_v2(fields);
+    }
     let mut fields = line
         .strip_prefix("OKX_FINANCE_WRITE_PHASE_V1 operation=")?
         .split(' ');
@@ -302,6 +376,7 @@ pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<St
             "max_queue_ms":max_field(&queue,"queue_ms"),
             "max_owner_ms":max_field(&queue,"owner_ms"),
             "max_commit_ms":max_field(&phases,"commit_ms"),
+            "max_commit_us":max_field(&phases,"commit_us"),
             "sql_queue_events":&queue[queue.len().saturating_sub(16)..],
             "sql_write_phases":&phases[phases.len().saturating_sub(16)..]
         }));
@@ -1304,6 +1379,37 @@ mod tests {
             aggregate["witnesses_with_recognized_events"][0]["max_commit_ms"],
             2300
         );
+    }
+
+    #[test]
+    fn microsecond_events_distinguish_wait_failure_and_missing_commit() {
+        let wait = "OKX_FINANCE_QUEUE_V1 operation=write.Prepare phase=WAIT_EXPIRED outcome=UNIFIED_FINANCE_QUEUE_DEADLINE queue_ms=79";
+        assert_eq!(queue_event(wait).unwrap()["queue_ms"], 79);
+        assert!(queue_event(&format!("{wait} foreign=value")).is_none());
+        let line = "OKX_FINANCE_WRITE_PHASE_V2 operation=write.BeginPost queue_us=110 begin_us=12 permission_us=51 apply_us=199 commit_us=314159 failed_at=commit sqlite_code=787 pid=123 observed_unix_us=1700000000000001";
+        let event = write_phase_event(line).unwrap();
+        assert_eq!(event["commit_us"], 314159);
+        assert_eq!(event["pid"], 123);
+        assert_eq!(event["observed_unix_us"], 1_700_000_000_000_001_u64);
+        assert_eq!(event["commit_ms"], 314);
+        assert_eq!(event["success"], false);
+        let refused = line
+            .replace("314159", "none")
+            .replace("failed_at=commit", "failed_at=permission")
+            .replace("787", "0");
+        assert!(write_phase_event(&refused).unwrap()["commit_us"].is_null());
+        for malformed in [
+            line.replace("314159", "none"),
+            line.replace("314159", "-1"),
+            line.replace("BeginPost", "SECRET"),
+            line.replace("787", "100000"),
+            line.replace("pid=123", "pid=0"),
+            line.replace("1700000000000001", "SECRET"),
+            line.replace("failed_at=commit", "failed_at=SECRET"),
+            format!("{line} text=SECRET"),
+        ] {
+            assert!(write_phase_event(&malformed).is_none());
+        }
     }
 
     #[test]

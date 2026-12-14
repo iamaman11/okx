@@ -34,38 +34,6 @@ impl AccountStore {
             .map_err(|_| StoreError::Invalid("STRATEGY_CONFIGURATION_HISTORY_CORRUPT"))
     }
 
-    pub(crate) fn instances_sql(
-        db: &Connection,
-        scope: Option<(&str, &str)>,
-    ) -> StoreResult<Vec<StrategyInstance>> {
-        if let Some((i, a)) = scope {
-            Self::verify_source_account_sql(db, i, a)?;
-        }
-        let (sql, values) = match scope {
-            Some((i, a)) => (
-                "SELECT instance_id FROM strategy_instances WHERE installation_id=?1 AND account_key=?2 ORDER BY instance_id",
-                vec![
-                    rusqlite::types::Value::from(i.to_owned()),
-                    a.to_owned().into(),
-                ],
-            ),
-            None => (
-                "SELECT instance_id FROM strategy_instances ORDER BY instance_id",
-                vec![],
-            ),
-        };
-        let mut query = db.prepare(sql)?;
-        let ids = query
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.into_iter()
-            .map(|id| {
-                Self::instance_sql(db, scope, &id)?.ok_or(StoreError::Invalid("INSTANCE_NOT_FOUND"))
-            })
-            .collect()
-    }
     pub(crate) fn strategy_definition_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,

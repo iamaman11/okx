@@ -112,8 +112,20 @@ impl UnifiedFinanceHandle {
     /// Resume the original observer generation from this account only.
     /// Reading a missing account is an error, never a fresh generation zero.
     pub async fn source_generation_base(&self, account: String) -> StoreResult<u64> {
+        self.source_generation_base_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            account,
+        )
+        .await
+    }
+
+    pub async fn source_generation_base_until(
+        &self,
+        until: std::time::Instant,
+        account: String,
+    ) -> StoreResult<u64> {
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             AccountStore::source_generation_base_sql(db, Some((&installation, &account)))
         })
         .await
@@ -280,8 +292,24 @@ impl UnifiedFinanceHandle {
         reservation_key: String,
         plan_sha256: String,
     ) -> StoreResult<Option<UnifiedFinanceReservationReadback>> {
+        self.stopped_inspect_reservation_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+            reservation_key,
+            plan_sha256,
+        )
+        .await
+    }
+
+    pub async fn stopped_inspect_reservation_until(
+        &self,
+        until: std::time::Instant,
+        campaign: String,
+        reservation_key: String,
+        plan_sha256: String,
+    ) -> StoreResult<Option<UnifiedFinanceReservationReadback>> {
         let found = self
-            .inspect_reservation(campaign, reservation_key, plan_sha256)
+            .inspect_reservation_until(until, campaign, reservation_key, plan_sha256)
             .await?;
         Ok(found.map(|original| {
             use crate::risk::model::RiskEntryState;

@@ -12,11 +12,15 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{SyncSender, TrySendError, sync_channel},
+        mpsc::{SyncSender, sync_channel},
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, watch};
+mod queue;
+mod write;
+pub(super) use write::WritePhases;
+
 type FinanceJob = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 
 pub(super) struct FinanceWorkerOwner {
@@ -226,118 +230,6 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
-    /// Actual observations of this installation writer, never legacy timings.
-    pub fn sql_timing(&self) -> super::super::AccountSqlTimingV1 {
-        use std::sync::atomic::Ordering;
-        let t = &self.owner.timings;
-        super::super::AccountSqlTimingV1 {
-            schema: "okx.account-sql-timing/v1",
-            observed_jobs: t.jobs.load(Ordering::Relaxed),
-            last_queue_wait_ms: t.last_queue_wait_ms.load(Ordering::Relaxed),
-            last_sql_owner_ms: t.last_sql_owner_ms.load(Ordering::Relaxed),
-            max_queue_wait_ms: t.max_queue_wait_ms.load(Ordering::Relaxed),
-            max_sql_owner_ms: t.max_sql_owner_ms.load(Ordering::Relaxed),
-            expired_before_enqueue: t.expired_before_enqueue.load(Ordering::Relaxed),
-            expired_in_queue: t.expired_in_queue.load(Ordering::Relaxed),
-        }
-    }
-
-    // One FIFO and a single Connection for all future typed account/campaign
-    // calls. Raw SQL jobs remain PRIVATE to this module; callers cannot
-    // bypass the original ledger/RiskBook business owners via this API.
-    pub(super) async fn submit<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
-    ) -> StoreResult<T> {
-        self.submit_before(None, operation).await
-    }
-
-    /// The deadline applies only BEFORE execution begins. Once the FIFO accepts
-    /// a financial job, dropping its caller never aborts a possible COMMIT.
-    /// A vanished worker/reply after enqueue is UNKNOWN, not a safe retry.
-    pub(super) async fn submit_before<T: Send + 'static>(
-        &self,
-        start_deadline: Option<Instant>,
-        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
-    ) -> StoreResult<T> {
-        self.submit_named_before(
-            start_deadline,
-            std::any::type_name_of_val(&operation),
-            operation,
-        )
-        .await
-    }
-
-    async fn submit_named_before<T: Send + 'static>(
-        &self,
-        start_deadline: Option<Instant>,
-        operation_name: &'static str,
-        operation: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T> + Send + 'static,
-    ) -> StoreResult<T> {
-        use std::sync::atomic::Ordering;
-        // Static operation identity only; never log arguments or SQL contents.
-        let enqueued = Instant::now();
-        let timings = self.owner.timings.clone();
-        if start_deadline.is_some_and(|deadline| enqueued >= deadline) {
-            timings
-                .expired_before_enqueue
-                .fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=BEFORE_ENQUEUE outcome=UNIFIED_FINANCE_QUEUE_DEADLINE"
-            );
-            return Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE"));
-        }
-        let (tx, rx) = oneshot::channel();
-        let job: FinanceJob = Box::new(move |db| {
-            let started = Instant::now();
-            let queue_ms =
-                u64::try_from(started.duration_since(enqueued).as_millis()).unwrap_or(u64::MAX);
-            if start_deadline.is_some_and(|deadline| started >= deadline) {
-                timings.expired_in_queue.fetch_add(1, Ordering::Relaxed);
-                eprintln!(
-                    "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=DEQUEUED outcome=UNIFIED_FINANCE_QUEUE_DEADLINE queue_ms={queue_ms} previous_owner_ms={} max_owner_ms={}",
-                    timings.last_sql_owner_ms.load(Ordering::Relaxed),
-                    timings.max_sql_owner_ms.load(Ordering::Relaxed)
-                );
-                let _ = tx.send(Err(StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")));
-                return;
-            }
-            let result = operation(db);
-            let owner_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            timings.jobs.fetch_add(1, Ordering::Relaxed);
-            timings
-                .last_queue_wait_ms
-                .store(queue_ms, Ordering::Relaxed);
-            timings.last_sql_owner_ms.store(owner_ms, Ordering::Relaxed);
-            timings
-                .max_queue_wait_ms
-                .fetch_max(queue_ms, Ordering::Relaxed);
-            timings
-                .max_sql_owner_ms
-                .fetch_max(owner_ms, Ordering::Relaxed);
-            if queue_ms >= 250 || owner_ms >= 250 {
-                eprintln!(
-                    "OKX_FINANCE_QUEUE_V1 operation={operation_name} phase=COMPLETED queue_ms={queue_ms} owner_ms={owner_ms} success={}",
-                    result.is_ok()
-                );
-            }
-            let _ = tx.send(result);
-        });
-        self.owner
-            .sender
-            .try_send(job)
-            .map_err(|error| match error {
-                TrySendError::Full(_) => StoreError::Invalid("UNIFIED_FINANCE_QUEUE_FULL"),
-                TrySendError::Disconnected(_) => {
-                    StoreError::Invalid("UNIFIED_FINANCE_WORKER_STOPPED")
-                }
-            })?;
-        // Accepted is not completed. On cancellation the worker still runs.
-        // If the one-shot is lost, only a durable identity readback may resolve it.
-        rx.await
-            .map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))?
-    }
-
     /// One typed financial write on the installation FIFO. The original
     /// source/policy/opening gates and AccountStore/RiskBook transitions are
     /// checked in the same transaction; a lost reply never permits blind replay.
@@ -359,30 +251,13 @@ impl UnifiedFinanceHandle {
         // After start, neither a dropped caller nor a late reply can cancel the
         // transaction or authorize a blind retry of a financial/venue command.
         let operation_name = command.operation_name();
-        self.submit_named_before(Some(deadline), operation_name, move |db| {
-            let started = Instant::now();
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let begin_ms = started.elapsed().as_millis();
-            let permission_started = Instant::now();
-            super::source_permission::require_command_permission(&tx, &installation, &command)?;
-            let permission_ms = permission_started.elapsed().as_millis();
-            let apply_started = Instant::now();
-            let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
-            let apply_ms = apply_started.elapsed().as_millis();
-            let commit_started = Instant::now();
-            let committed = tx.commit();
-            let commit_ms = commit_started.elapsed().as_millis();
-            // The queue metric includes all of these phases. Distinguish SQL
-            // work from durable commit latency before changing either.
-            if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
-                eprintln!(
-                    "OKX_FINANCE_WRITE_PHASE_V1 operation={operation_name} begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
-                    committed.is_ok()
-                );
-            }
-            committed.map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+        self.submit_write_before(deadline, operation_name, move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| {
+                super::source_permission::require_command_permission(&tx, &installation, &command)
             })?;
+            let result = apply_original_unified_finance_transaction(&tx, &installation, command)?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await
@@ -393,15 +268,32 @@ impl UnifiedFinanceHandle {
         account: String,
         outcome: crate::IntentOutcome,
     ) -> StoreResult<()> {
+        self.record_intent_outcome_before(
+            Instant::now() + Duration::from_secs(10),
+            account,
+            outcome,
+        )
+        .await
+    }
+
+    pub async fn record_intent_outcome_before(
+        &self,
+        deadline: Instant,
+        account: String,
+        outcome: crate::IntentOutcome,
+    ) -> StoreResult<()> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::RecordOutcome {
-                account,
-                intent: outcome.intent_id,
-                state: outcome.state,
-                exchange_order_id: outcome.exchange_order_id,
-                evidence: outcome.evidence,
-                now: outcome.observed_at,
-            })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::RecordOutcome {
+                    account,
+                    intent: outcome.intent_id,
+                    state: outcome.state,
+                    exchange_order_id: outcome.exchange_order_id,
+                    evidence: outcome.evidence,
+                    now: outcome.observed_at,
+                },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::OutcomeRecorded => Ok(()),
@@ -414,8 +306,21 @@ impl UnifiedFinanceHandle {
         account: String,
         command: crate::CapitalAssignmentCommand,
     ) -> StoreResult<crate::CapitalAssignmentResult> {
+        self.assign_capital_before(Instant::now() + Duration::from_secs(10), account, command)
+            .await
+    }
+
+    pub async fn assign_capital_before(
+        &self,
+        deadline: Instant,
+        account: String,
+        command: crate::CapitalAssignmentCommand,
+    ) -> StoreResult<crate::CapitalAssignmentResult> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::AssignBoundCapital { account, command })
+            .apply_financial_write_before(
+                deadline,
+                UnifiedFinanceWrite::AssignBoundCapital { account, command },
+            )
             .await?
         {
             UnifiedFinanceWriteReceipt::CapitalAssignmentReported(result) => Ok(result),
@@ -674,17 +579,17 @@ impl UnifiedFinanceHandle {
         }
         let installation = self.installation.clone();
         let operation_name = "write.IngestCapturedHistory";
-        self.submit_named_before(Some(deadline), operation_name, move |db| {
-            let started = Instant::now();
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let begin_ms = started.elapsed().as_millis();
+        self.submit_write_before(deadline, operation_name, move |db, phases| {
+            let tx = phases.begin(db)?;
             let commands = fills
                 .into_iter()
-                .map(|(input, conversion)| UnifiedFinanceWrite::IngestCapturedFills {
-                    account: account.clone(),
-                    input,
-                    conversion,
-                })
+                .map(
+                    |(input, conversion)| UnifiedFinanceWrite::IngestCapturedFills {
+                        account: account.clone(),
+                        input,
+                        conversion,
+                    },
+                )
                 .chain(bills.into_iter().map(|(input, conversion)| {
                     UnifiedFinanceWrite::IngestCapturedBills {
                         account: account.clone(),
@@ -693,23 +598,16 @@ impl UnifiedFinanceHandle {
                     }
                 }));
             let mut first_refusal = None;
-            let mut permission_time = Duration::ZERO;
-            let mut apply_time = Duration::ZERO;
             for command in commands {
-                let permission_started = Instant::now();
-                super::source_permission::require_command_permission(
-                    &tx,
-                    &installation,
-                    &command,
-                )?;
-                permission_time += permission_started.elapsed();
-                let apply_started = Instant::now();
-                let receipt = apply_original_unified_finance_transaction(
-                    &tx,
-                    &installation,
-                    command,
-                );
-                apply_time += apply_started.elapsed();
+                phases.authorize(|| {
+                    super::source_permission::require_command_permission(
+                        &tx,
+                        &installation,
+                        &command,
+                    )
+                })?;
+                let receipt =
+                    apply_original_unified_finance_transaction(&tx, &installation, command);
                 let refusal = match receipt {
                     Ok(UnifiedFinanceWriteReceipt::SourcePageIngested) => continue,
                     Ok(UnifiedFinanceWriteReceipt::SourcePageRejected { reason }) => {
@@ -720,27 +618,16 @@ impl UnifiedFinanceHandle {
                     // attempt to commit a potentially damaged transaction.
                     Err(error) => return Err(error),
                     Ok(_) => {
-                        return Err(StoreError::Invalid("UNIFIED_SOURCE_PAGE_RECEIPT_UNEXPECTED"));
+                        return Err(StoreError::Invalid(
+                            "UNIFIED_SOURCE_PAGE_RECEIPT_UNEXPECTED",
+                        ));
                     }
                 };
                 if first_refusal.is_none() {
                     first_refusal = Some(refusal);
                 }
             }
-            let commit_started = Instant::now();
-            let committed = tx.commit();
-            let commit_ms = commit_started.elapsed().as_millis();
-            if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
-                eprintln!(
-                    "OKX_FINANCE_WRITE_PHASE_V1 operation={operation_name} begin_ms={begin_ms} permission_ms={} apply_ms={} commit_ms={commit_ms} success={}",
-                    permission_time.as_millis(),
-                    apply_time.as_millis(),
-                    committed.is_ok()
-                );
-            }
-            committed.map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             first_refusal.map_or(Ok(()), Err)
         })
         .await
@@ -915,8 +802,20 @@ impl UnifiedFinanceHandle {
         &self,
         request: UnifiedFinanceBoundSettlement,
     ) -> StoreResult<UnifiedFinanceBoundSettlementReceipt> {
+        self.settle_bound_entry_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            request,
+        )
+        .await
+    }
+
+    pub async fn settle_bound_entry_until(
+        &self,
+        until: std::time::Instant,
+        request: UnifiedFinanceBoundSettlement,
+    ) -> StoreResult<UnifiedFinanceBoundSettlementReceipt> {
         match self
-            .apply_financial_write(UnifiedFinanceWrite::SettleBoundEntry { request })
+            .apply_financial_write_before(until, UnifiedFinanceWrite::SettleBoundEntry { request })
             .await?
         {
             UnifiedFinanceWriteReceipt::BoundEntrySettled(receipt) => Ok(receipt),
@@ -1148,8 +1047,25 @@ impl UnifiedFinanceHandle {
 
     /// The original RiskBook Inspect returns None for missing/foreign
     /// reservation or wrong plan. Absence is UNKNOWN, NOT permission to POST.
+    #[cfg(test)]
     pub(crate) async fn inspect_reservation(
         &self,
+        campaign: String,
+        reservation_key: String,
+        plan_sha256: String,
+    ) -> StoreResult<Option<crate::risk::ReservationReadback>> {
+        self.inspect_reservation_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            campaign,
+            reservation_key,
+            plan_sha256,
+        )
+        .await
+    }
+
+    pub(crate) async fn inspect_reservation_until(
+        &self,
+        until: std::time::Instant,
         campaign: String,
         reservation_key: String,
         plan_sha256: String,
@@ -1158,7 +1074,7 @@ impl UnifiedFinanceHandle {
             return Err(StoreError::Invalid("UNIFIED_FINANCE_CAMPAIGN_EMPTY"));
         }
         let installation = self.installation.clone();
-        self.submit(move |db| {
+        self.submit_before(Some(until), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
             let readback = crate::risk::read_unified_campaign_reservation(
                 &tx,

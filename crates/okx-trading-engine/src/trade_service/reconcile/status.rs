@@ -536,7 +536,9 @@ impl TradeService {
         reference: &str,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
     ) -> Result<TradeOutcome, String> {
-        self.status_intent_with_recovery(r, reference, invocation)
+        // Execute, Replace and Close may all enter this independent state
+        // machine. Keep its largest branch off each caller's async frame.
+        Box::pin(self.status_intent_with_recovery(r, reference, invocation))
             .await
             .map(|(wire, _recovery)| wire)
     }

@@ -80,6 +80,18 @@ pub(super) fn validate_workload(v: &Value, run_id: &str) -> Result<()> {
     {
         return Err("WORKLOAD_PERCENTILE_OR_COUNT_INVALID");
     }
+    // The phases partition a subset of each end-to-end transfer latency.
+    // Sum in u128 so untrusted counters cannot wrap into the envelope.
+    let totals = &v["transfer_totals_us"];
+    let mut phase_sum = 0u128;
+    for phase in ["queue", "begin", "permission", "apply", "commit"] {
+        phase_sum += u128::from(number(totals, phase)?);
+    }
+    if totals.as_object().is_none_or(|fields| fields.len() != 5)
+        || phase_sum > values.iter().copied().map(u128::from).sum::<u128>()
+    {
+        return Err("WORKLOAD_PHASE_TOTALS_INVALID");
+    }
     if values[63] >= 5_000_000
         || number(v, "max_queue_wait_ms")? >= 5_000
         || number(v, "max_sql_owner_ms")? >= 5_000
@@ -238,6 +250,7 @@ mod tests {
     fn sample() -> Value {
         json!({"schema":"okx.native-owner-workload/v1","run_id":"test",
         "operations":64,"concurrency":16,"replays":64,"ledger_legs":128,"sql_jobs":65,
+        "transfer_totals_us":{"queue":120,"begin":8,"permission":13,"apply":89,"commit":105},
         "latency_us":(1..=64).collect::<Vec<u64>>(),"p50_us":32,"p95_us":61,"max_us":64,
         "max_queue_wait_ms":1,"max_sql_owner_ms":1,"storage_bytes":4096,
         "setup_through_teardown_us":1000})
@@ -248,6 +261,11 @@ mod tests {
         for (key, value) in [
             ("run_id", json!("foreign")),
             ("operations", json!(0)),
+            ("transfer_totals_us", json!({})),
+            (
+                "transfer_totals_us",
+                json!({"queue":1,"begin":0,"permission":1,"apply":1,"commit":u64::MAX}),
+            ),
             ("latency_us", json!([])),
             ("p95_us", json!(64)),
             ("max_queue_wait_ms", json!(5000)),

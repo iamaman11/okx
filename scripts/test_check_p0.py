@@ -496,7 +496,10 @@ class FeedbackTests(unittest.TestCase):
 
         self.assertEqual(measured_mcp_native_under_research(record(value))["under_load"]["phase"],
                          "two_heavy_grids_running")
+        fallback = {**value, "process_tree": {**tree, "source": "linux_procfs_status_ppid"}}
+        self.assertEqual(measured_mcp_native_under_research(record(fallback))["process_tree"], fallback["process_tree"])
         for change in (
+            lambda x: x["process_tree"].update(source="unsupported"),
             lambda x: x["under_load"]["mcp_native_finance_read_only"].update(samples=99),
             lambda x: x["under_load"]["mcp_native_finance_read_only"].update(p95_ms=101.0),
             lambda x: x["worker_disconnected"].update(trading_requests_sent=1),

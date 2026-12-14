@@ -17,7 +17,14 @@ where
     tokio::time::timeout_at(until.into(), read)
         .await
         .map_err(|_| "UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT".to_owned())?
-        .map_err(|error| super::storage_failure_code(&error))
+        .map_err(|error| match error {
+            // The read watchdog and FIFO admission share one boundary.
+            // Neither ordering may report an absent intent.
+            okx_trade_execution::StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE") => {
+                "UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT".to_owned()
+            }
+            other => super::storage_failure_code(&other),
+        })
 }
 
 pub(crate) async fn read(
@@ -117,6 +124,11 @@ mod tests {
 
     #[tokio::test]
     async fn risk_book_contract_native_diagnostic_busy_read_has_bounded_unknown_result() {
+        let expired = Err(okx_trade_execution::StoreError::Invalid(
+            "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        ));
+        let rejected = bounded_snapshot::<(), _>(Instant::now(), std::future::ready(expired)).await;
+        assert_eq!(rejected, Err("UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT".into()));
         let result = bounded_snapshot::<(), _>(Instant::now(), std::future::pending()).await;
         assert!(matches!(result, Err(reason) if reason == "UNIFIED_FINANCE_DIAGNOSTIC_TIMEOUT"));
     }

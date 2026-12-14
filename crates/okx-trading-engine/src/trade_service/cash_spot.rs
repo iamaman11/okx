@@ -847,7 +847,7 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        self.authority(resource, None).await?;
+        self.authority(resource, None, until).await?;
         let (owner, account) = resource.execution.store.scope();
         let latest = owner
             .cash_spot_stop_claim(until, account.to_owned(), intent.intent_id.clone())

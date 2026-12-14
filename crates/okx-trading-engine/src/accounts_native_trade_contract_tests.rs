@@ -2164,9 +2164,7 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         .stop_independent_market(quote_stop, quote_task)
         .await;
     let first = first.unwrap_or_else(|reason| {
-        panic!(
-            "Native public Execute boundary: elapsed_ms={execute_elapsed_ms} reason={reason}"
-        )
+        panic!("Native public Execute boundary: elapsed_ms={execute_elapsed_ms} reason={reason}")
     });
     fixture
         .expect_trade_reason(&first, "EXCHANGE_POST_OUTCOME_UNKNOWN")

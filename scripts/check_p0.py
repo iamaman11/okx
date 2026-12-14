@@ -505,7 +505,7 @@ def measured_mcp_native_under_research(output):
                 or memory.get("max_active_descendants", 0) < 2
                 or memory.get("samples", 0) < 2
                 or memory.get("peak_sampled_sum_rss_bytes", 0) <= 0
-                or memory.get("source") != "linux_procfs_task_children_and_status"
+                or memory.get("source") not in ("linux_procfs_task_children_and_status", "linux_procfs_status_ppid")
                 or memory.get("budget_status") != "NOT_PROVEN"
                 or memory.get("rss_hard_limit_enforced") is not False
                 or not isinstance(io, dict)

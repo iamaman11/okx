@@ -94,14 +94,23 @@ impl NativeFinanceRisk {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn resolved(&self) -> Result<Self, &'static str> {
+        self.resolved_until(std::time::Instant::now() + std::time::Duration::from_secs(10))
+            .await
+    }
+
+    pub(crate) async fn resolved_until(
+        &self,
+        until: std::time::Instant,
+    ) -> Result<Self, &'static str> {
         if self.campaign.get().is_some() {
             return Ok(self.clone());
         }
         let started = std::time::Instant::now();
         let campaign = self
             .owner
-            .configured_campaign(started + std::time::Duration::from_secs(2))
+            .configured_campaign(until.min(started + std::time::Duration::from_secs(2)))
             .await
             .map_err(|error| {
                 let cause = campaign_identity_failure(&error);
@@ -132,8 +141,20 @@ impl NativeFinanceRisk {
         &self,
         snapshot: &CentralGovernanceSnapshot,
     ) -> Result<NativePolicyObservation, String> {
+        self.observe_governance_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            snapshot,
+        )
+        .await
+    }
+
+    pub(crate) async fn observe_governance_until(
+        &self,
+        until: std::time::Instant,
+        snapshot: &CentralGovernanceSnapshot,
+    ) -> Result<NativePolicyObservation, String> {
         self.validate_governance_scope(snapshot)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = until.min(std::time::Instant::now() + std::time::Duration::from_secs(2));
         let configured = self
             .owner
             .configured_campaign(deadline)
@@ -162,7 +183,7 @@ impl NativeFinanceRisk {
                 return Ok(NativePolicyObservation::WaitingForAccounts);
             }
         }
-        self.apply_governance(snapshot).await?;
+        self.apply_governance_until(until, snapshot).await?;
         Ok(NativePolicyObservation::Applied)
     }
 
@@ -195,6 +216,18 @@ impl NativeFinanceRisk {
     /// no financial opening, no source-completeness assertion and no POST grant.
     pub async fn apply_governance(
         &self,
+        snapshot: &CentralGovernanceSnapshot,
+    ) -> Result<(), String> {
+        self.apply_governance_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            snapshot,
+        )
+        .await
+    }
+
+    pub(crate) async fn apply_governance_until(
+        &self,
+        until: std::time::Instant,
         snapshot: &CentralGovernanceSnapshot,
     ) -> Result<(), String> {
         self.validate_governance_scope(snapshot)?;
@@ -242,7 +275,7 @@ impl NativeFinanceRisk {
         accounts.sort_by(|a, b| a.account_key.cmp(&b.account_key));
         self.owner
             .apply_campaign_policy(
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
+                until.min(std::time::Instant::now() + std::time::Duration::from_secs(2)),
                 NativeCampaignPolicy {
                     campaign_id: snapshot.state.campaign_id.clone(),
                     policy_revision: snapshot.state.revision,
@@ -328,6 +361,18 @@ impl NativeFinanceRisk {
     }
 
     pub async fn request(&self, command: RiskCommand) -> Result<RiskResult, &'static str> {
+        self.request_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            command,
+        )
+        .await
+    }
+
+    pub(crate) async fn request_until(
+        &self,
+        until: std::time::Instant,
+        command: RiskCommand,
+    ) -> Result<RiskResult, &'static str> {
         if !command.valid() {
             return Err("INVALID_RISK_COMMAND");
         }
@@ -437,7 +482,8 @@ impl NativeFinanceRisk {
             } => {
                 let found = self
                     .owner
-                    .stopped_inspect_reservation(
+                    .stopped_inspect_reservation_until(
+                        until,
                         campaign.to_owned(),
                         reservation_key.clone(),
                         plan_sha256.clone(),
@@ -498,15 +544,18 @@ impl NativeFinanceRisk {
                 // Before RB09 the common write gate always refuses.
                 let receipt = self
                     .owner
-                    .settle_bound_entry(UnifiedFinanceBoundSettlement {
-                        campaign: campaign.to_owned(),
-                        reservation_key: reservation_key.clone(),
-                        plan_sha256: plan_sha256.clone(),
-                        expected_sequence: *expected_risk_book_sequence,
-                        cumulative_entry_usd: cumulative_entry_usd.clone(),
-                        settlement_revision: *settlement_revision,
-                        source_digest: source_digest.clone(),
-                    })
+                    .settle_bound_entry_until(
+                        until,
+                        UnifiedFinanceBoundSettlement {
+                            campaign: campaign.to_owned(),
+                            reservation_key: reservation_key.clone(),
+                            plan_sha256: plan_sha256.clone(),
+                            expected_sequence: *expected_risk_book_sequence,
+                            cumulative_entry_usd: cumulative_entry_usd.clone(),
+                            settlement_revision: *settlement_revision,
+                            source_digest: source_digest.clone(),
+                        },
+                    )
                     .await
                     .map_err(|e| match e {
                         okx_trade_execution::StoreError::Invalid(reason) => reason,

@@ -2,7 +2,7 @@
 use super::{UnifiedFinanceHandle, require_verified_live_finance_authority};
 use crate::{
     AccountStore, EntrySettlementEvidence, IntentFeeBillEvidence, IntentFillCostEvidence,
-    StoreError, StoreResult,
+    StoreResult,
 };
 use rust_decimal::Decimal;
 use std::time::Instant;
@@ -30,9 +30,9 @@ impl UnifiedFinanceHandle {
         kind: SettlementKind,
     ) -> StoreResult<EntrySettlementEvidence> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.BindEntrySettlement", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
             let scope = Some((installation.as_str(), account.as_str()));
             let result = match kind {
                 SettlementKind::Partial => AccountStore::bind_partial_entry_settlement_sql(
@@ -45,9 +45,7 @@ impl UnifiedFinanceHandle {
                     &tx, scope, &intent, at, filled, through,
                 )?,
             };
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await

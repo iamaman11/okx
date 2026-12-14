@@ -294,10 +294,27 @@ pub(crate) async fn capture_account_sources_traced(
     execution: &ExecutionRuntime,
     trace: Option<(Arc<crate::finance_trace::FinanceTrace>, u64)>,
 ) -> AgentResult<CaptureCompleted> {
+    capture_account_sources_until(
+        observer,
+        private_ws,
+        execution,
+        trace,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await
+}
+
+pub(crate) async fn capture_account_sources_until(
+    observer: &AccountBootstrapper,
+    private_ws: &PrivateWsHandle,
+    execution: &ExecutionRuntime,
+    trace: Option<(Arc<crate::finance_trace::FinanceTrace>, u64)>,
+    until: Instant,
+) -> AgentResult<CaptureCompleted> {
     // The periodic financial cycle, TradeService Status and recovery use this
     // same account-local capture admission; only one owns a cursor window.
     // The original ten-second source window includes owner queue admission.
-    let capture_until = Instant::now() + Duration::from_secs(10);
+    let capture_until = until.min(Instant::now() + Duration::from_secs(10));
     let _capture_owner =
         capture_source_permit_until(&execution.source_capture_serial, capture_until).await?;
     let initial = private_ws.status().await;

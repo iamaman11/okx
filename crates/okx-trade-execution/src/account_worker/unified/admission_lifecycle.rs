@@ -78,9 +78,9 @@ impl UnifiedFinanceHandle {
         context: AdmissionContext,
     ) -> StoreResult<StoredIntent> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.Prepare", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| super::finance_authority::require_preparation_authority(&tx, &installation))?;
             let scope = (installation.as_str(), account.as_str());
             let AdmissionContext {
                 activation_revision,
@@ -206,9 +206,7 @@ impl UnifiedFinanceHandle {
                     return Err(StoreError::Invalid("EDGE_REQUEST_ORIGIN_CONFLICT"));
                 }
             }
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(stored)
         })
         .await
@@ -224,10 +222,12 @@ impl UnifiedFinanceHandle {
         intent: NewIntent<CashSpotIntentPlan>,
     ) -> StoreResult<StoredIntent<CashSpotIntentPlan>> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.submit_write_before(deadline, "write.PrepareCashSpot", move |db, phases| {
+            let tx = phases.begin(db)?;
             let scope = (installation.as_str(), account.as_str());
-            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+            phases.authorize(|| {
+                super::finance_authority::require_preparation_authority(&tx, &installation)
+            })?;
             AccountStore::verify_source_account_sql(&tx, scope.0, scope.1)?;
             if intent.plan.strategy_instance != "manual"
                 || decision.instance_id.is_some()
@@ -271,9 +271,7 @@ impl UnifiedFinanceHandle {
             if saved.intent_id != intent_id {
                 return Err(StoreError::Invalid("SPOT_PREPARED_INTENT_ID_MISMATCH"));
             }
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(saved)
         })
         .await
@@ -289,10 +287,12 @@ impl UnifiedFinanceHandle {
         intent: NewIntent<crate::CashSpotSaleIntentPlan>,
     ) -> StoreResult<StoredIntent<crate::CashSpotSaleIntentPlan>> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.submit_write_before(deadline, "write.PrepareCashSpotSale", move |db, phases| {
+            let tx = phases.begin(db)?;
             let scope = (installation.as_str(), account.as_str());
-            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+            phases.authorize(|| {
+                super::finance_authority::require_preparation_authority(&tx, &installation)
+            })?;
             AccountStore::verify_source_account_sql(&tx, scope.0, scope.1)?;
             if decision.instance_id.is_some() || !account.starts_with("okx:real:") {
                 return Err(StoreError::Invalid("SPOT_MANUAL_REAL_PREPARE_REQUIRED"));
@@ -337,9 +337,7 @@ impl UnifiedFinanceHandle {
             if saved.intent_id != intent_id {
                 return Err(StoreError::Invalid("SPOT_SALE_PREPARED_INTENT_MISMATCH"));
             }
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(saved)
         })
         .await
@@ -374,9 +372,11 @@ impl UnifiedFinanceHandle {
         admission: Option<EntryAdmissionEvidence>,
     ) -> StoreResult<()> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.BindEntryEvidence", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| {
+                super::finance_authority::require_preparation_authority(&tx, &installation)
+            })?;
             if admission
                 .as_ref()
                 .is_some_and(|proof| quote.intent_id != proof.intent_id)
@@ -388,9 +388,7 @@ impl UnifiedFinanceHandle {
             if let Some(proof) = admission {
                 AccountStore::bind_entry_admission_sql(&tx, scope, &proof)?;
             }
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(())
         })
         .await
@@ -428,9 +426,11 @@ impl UnifiedFinanceHandle {
         reason: String,
     ) -> StoreResult<bool> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            super::finance_authority::require_preparation_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.RejectUnsent", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| {
+                super::finance_authority::require_preparation_authority(&tx, &installation)
+            })?;
             let result = AccountStore::reject_unsent_sql(
                 &tx,
                 Some((&installation, &account)),
@@ -439,9 +439,7 @@ impl UnifiedFinanceHandle {
                 super::opening_ingress::owner_now_ms()?,
                 false,
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await
@@ -499,6 +497,45 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+    /// One scoped snapshot for PLAN. A manual definition is deterministic
+    /// before its first use. PREPARE creates and checks it in the same
+    /// transaction as the intent, so failed planning cannot leave it behind.
+    pub async fn planning_strategy(
+        &self,
+        deadline: Instant,
+        account: String,
+        instance: String,
+        execution: bool,
+    ) -> StoreResult<(StrategyDefinitionVersion, Option<rust_decimal::Decimal>)> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            if execution {
+                super::finance_authority::require_preparation_authority(&tx, &installation)?;
+            }
+            let scope = Some((installation.as_str(), account.as_str()));
+            let budget = if instance == "manual" {
+                None
+            } else {
+                Some(
+                    AccountStore::instance_sql(&tx, scope, &instance)?
+                        .ok_or(StoreError::Invalid("STRATEGY_INSTANCE_NOT_FOUND"))?
+                        .budget,
+                )
+            };
+            let definition = AccountStore::plan_definition_sql(
+                &tx,
+                scope,
+                &instance,
+                false,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit()?;
+            Ok((definition, budget))
+        })
+        .await
+    }
+
     pub async fn plan_definition(
         &self,
         deadline: Instant,

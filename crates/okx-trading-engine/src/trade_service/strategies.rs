@@ -418,7 +418,7 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let (state, control) = self.authority(&r, supplied).await?;
+        let (state, control) = self.authority(&r, supplied, deadline()).await?;
         let campaign_limit_usd = state.state.campaign_loss_limit_usd.clone();
         let request_hash = digest(&(r.configuration.account_key.wire(), request))?;
         if let StrategyRequest::CapitalAssign {
@@ -839,7 +839,7 @@ impl TradeService {
                     // After authenticated account connection, the original
                     // retained policy may now have a complete SQL roster.
 
-                    let applied = self.require_applied_governance().await?;
+                    let applied = self.require_applied_governance(deadline()).await?;
                     if applied.state != authority.state {
                         return Err("POLICY_CHANGED".into());
                     }
@@ -1037,7 +1037,7 @@ impl TradeService {
                 &bars,
             )?;
             let decision_digest = digest(&(last, &bars))?;
-            let (state, control) = self.authority(r, None).await?;
+            let (state, control) = self.authority(r, None, deadline()).await?;
             if !control.access_enabled() {
                 return Err("ACCOUNT_NEW_RISK_PAUSED".into());
             }

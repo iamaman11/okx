@@ -473,9 +473,9 @@ impl UnifiedFinanceHandle {
         census: ReportedRiskCensus,
     ) -> StoreResult<NativeReserveDecision> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(deadline, "write.ReserveCashSpot", move |db, phases| {
+            let tx = phases.begin(db)?;
+            phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
             let result = reserve_cash_spot_reported_sql(
                 &tx,
                 &installation,
@@ -484,9 +484,7 @@ impl UnifiedFinanceHandle {
                 census,
                 super::opening_ingress::owner_now_ms()?,
             )?;
-            tx.commit().map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
+            phases.commit(tx)?;
             Ok(result)
         })
         .await
@@ -500,11 +498,12 @@ impl UnifiedFinanceHandle {
         census: ReportedRiskCensus,
     ) -> StoreResult<NativeReserveDecision> {
         let installation = self.installation.clone();
-        self.submit_before(
-            Some(deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10))),
-            move |db| {
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                require_verified_live_finance_authority(&tx, &installation)?;
+        self.submit_write_before(
+            deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            "write.ReserveNative",
+            move |db, phases| {
+                let tx = phases.begin(db)?;
+                phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
                 let result = reserve_reported_sql(
                     &tx,
                     &installation,
@@ -513,9 +512,7 @@ impl UnifiedFinanceHandle {
                     census,
                     super::opening_ingress::owner_now_ms()?,
                 )?;
-                tx.commit().map_err(|_| {
-                    StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-                })?;
+                phases.commit(tx)?;
                 Ok(result)
             },
         )
@@ -532,9 +529,10 @@ impl UnifiedFinanceHandle {
         sources: crate::CashSpotPlanSources,
     ) -> StoreResult<NativePostDecision> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
+        self.submit_write_before(deadline, "write.BeginPost", move |db, phases| {
             begin_post_with_cash_observation(
                 db,
+                phases,
                 installation,
                 campaign,
                 request,
@@ -551,9 +549,12 @@ impl UnifiedFinanceHandle {
         request: NativePostRequest,
     ) -> StoreResult<NativePostDecision> {
         let installation = self.installation.clone();
-        self.submit_before(
-            Some(deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10))),
-            move |db| begin_post_reported_on_connection(db, installation, campaign, request),
+        self.submit_write_before(
+            deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+            "write.BeginPost",
+            move |db, phases| {
+                begin_post_reported_on_connection(db, phases, installation, campaign, request)
+            },
         )
         .await
     }
@@ -562,40 +563,24 @@ impl UnifiedFinanceHandle {
 // The complete synchronous owner operation: capability construction follows COMMIT.
 pub(super) fn begin_post_reported_on_connection(
     db: &mut rusqlite::Connection,
+    phases: &mut super::owner::WritePhases,
     installation: String,
     campaign: String,
     request: NativePostRequest,
 ) -> StoreResult<NativePostDecision> {
-    begin_post_with_cash_observation(db, installation, campaign, request, None)
+    begin_post_with_cash_observation(db, phases, installation, campaign, request, None)
 }
 
 fn begin_post_with_cash_observation(
     db: &mut rusqlite::Connection,
+    phases: &mut super::owner::WritePhases,
     installation: String,
     campaign: String,
     mut request: NativePostRequest,
     cash: Option<(crate::risk::CashSpotBuyInput, crate::CashSpotPlanSources)>,
 ) -> StoreResult<NativePostDecision> {
-    let started = std::time::Instant::now();
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let begin_ms = started.elapsed().as_millis();
-    let permission_started = std::time::Instant::now();
-    require_verified_live_finance_authority(&tx, &installation)?;
-    let permission_ms = permission_started.elapsed().as_millis();
-    let apply_started = std::time::Instant::now();
-    let commit = |tx: rusqlite::Transaction<'_>| -> StoreResult<()> {
-        let apply_ms = apply_started.elapsed().as_millis();
-        let commit_started = std::time::Instant::now();
-        let committed = tx.commit();
-        let commit_ms = commit_started.elapsed().as_millis();
-        if started.elapsed() >= std::time::Duration::from_millis(250) || committed.is_err() {
-            eprintln!(
-                "OKX_FINANCE_WRITE_PHASE_V1 operation=write.BeginPost begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
-                committed.is_ok()
-            );
-        }
-        committed.map_err(|_| StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"))
-    };
+    let tx = phases.begin(db)?;
+    phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
     // Identify the actual reservation with an indexed lookup. Preserve the
@@ -687,7 +672,7 @@ fn begin_post_with_cash_observation(
             )? {
                 // Preserve risk stops only under the current policy. No
                 // RiskBook or AccountStore POST transition has been attempted.
-                commit(tx)?;
+                phases.commit(tx)?;
                 return Ok(NativePostDecision::Denied { reason });
             }
         }
@@ -734,7 +719,7 @@ fn begin_post_with_cash_observation(
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            commit(tx)?;
+            phases.commit(tx)?;
             Ok(NativePostDecision::Authorized {
                 claim: CommittedVenueSend::after_commit(
                     installation,
@@ -747,7 +732,7 @@ fn begin_post_with_cash_observation(
             })
         }
         UnifiedFinanceWriteReceipt::Risk(crate::risk::UnifiedRiskDecision::Denied { reason }) => {
-            commit(tx)?;
+            phases.commit(tx)?;
             Ok(NativePostDecision::Denied { reason })
         }
         _ => Err(StoreError::Invalid("NATIVE_POST_RECEIPT_UNEXPECTED")),

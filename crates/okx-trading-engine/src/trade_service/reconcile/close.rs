@@ -23,7 +23,7 @@ impl TradeService {
             .mutation_capacity
             .try_acquire()
             .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let (state, _) = self.authority(r, governance).await?;
+        let (state, _) = self.authority(r, governance, until).await?;
         // The owner retains this explicit Close even before a sale can be
         // prepared. Status cannot rearm during the same command's handoff.
         let (owner, account) = r.execution.store.scope();

@@ -4,7 +4,7 @@ use crate::{
     AccountStore, CentralReceipt, CentralReceiptView, CommittedVenueSend, StoreError, StoreResult,
     TradeIntentLookup,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn reduction_intent(
     tx: &rusqlite::Transaction<'_>,
@@ -118,44 +118,31 @@ impl UnifiedFinanceHandle {
         receipt: CentralReceipt,
     ) -> StoreResult<Option<CommittedVenueSend>> {
         let installation = self.installation.clone();
-        self.submit_before(Some(deadline), move |db| {
-            let started = Instant::now();
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let begin_ms = started.elapsed().as_millis();
-            let permission_started = Instant::now();
-            require_verified_live_finance_authority(&tx, &installation)?;
-            let permission_ms = permission_started.elapsed().as_millis();
-            let apply_started = Instant::now();
-            let claimed = reserve_and_claim_reduction_sql(
-                &tx,
-                &installation,
-                &account,
-                &receipt,
-                super::opening_ingress::owner_now_ms()?,
-            )?;
-            if !claimed {
-                return Ok(None);
-            }
-            let apply_ms = apply_started.elapsed().as_millis();
-            let commit_started = Instant::now();
-            let committed = tx.commit();
-            let commit_ms = commit_started.elapsed().as_millis();
-            if started.elapsed() >= Duration::from_millis(250) || committed.is_err() {
-                eprintln!(
-                    "OKX_FINANCE_WRITE_PHASE_V1 operation=write.ReserveAndClaimLocalReduction begin_ms={begin_ms} permission_ms={permission_ms} apply_ms={apply_ms} commit_ms={commit_ms} success={}",
-                    committed.is_ok()
-                );
-            }
-            committed.map_err(|_| {
-                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
-            })?;
-            Ok(Some(CommittedVenueSend::after_commit(
-                installation,
-                account,
-                receipt.intent_id,
-                receipt.plan_hash,
-            )))
-        })
+        self.submit_write_before(
+            deadline,
+            "write.ReserveAndClaimLocalReduction",
+            move |db, phases| {
+                let tx = phases.begin(db)?;
+                phases.authorize(|| require_verified_live_finance_authority(&tx, &installation))?;
+                let claimed = reserve_and_claim_reduction_sql(
+                    &tx,
+                    &installation,
+                    &account,
+                    &receipt,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
+                if !claimed {
+                    return Ok(None);
+                }
+                phases.commit(tx)?;
+                Ok(Some(CommittedVenueSend::after_commit(
+                    installation,
+                    account,
+                    receipt.intent_id,
+                    receipt.plan_hash,
+                )))
+            },
+        )
         .await
     }
 

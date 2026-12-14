@@ -1106,6 +1106,7 @@ async fn risk_book_contract_fresh_owner_begin_post_commit_lost_reply_no_second_c
         // live authority, original sources, COMMIT and capability creation.
         let decision = super::native_admission::begin_post_reported_on_connection(
             db,
+            &mut super::owner::WritePhases::default(),
             INSTALLATION.into(),
             campaign(),
             original,

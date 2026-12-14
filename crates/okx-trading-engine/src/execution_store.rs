@@ -397,8 +397,9 @@ impl ExecutionStore {
     /// Durable cursor seed comes from the same account-scoped finance queue.
     pub async fn source_generation_base(&self, deadline: Instant) -> StoreResult<u64> {
         let Self { owner, account } = self;
-        let _ = deadline;
-        owner.source_generation_base(account.wire.clone()).await
+        owner
+            .source_generation_base_until(deadline, account.wire.clone())
+            .await
     }
 
     /// Durable read-only traces for both supported diagnostic projections.
@@ -693,12 +694,12 @@ impl ExecutionStore {
     }
     pub async fn record_intent_outcome(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         outcome: okx_trade_execution::IntentOutcome,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .record_intent_outcome(account.wire.clone(), outcome)
+            .record_intent_outcome_before(deadline, account.wire.clone(), outcome)
             .await
     }
     pub async fn source_capture_state(
@@ -722,11 +723,13 @@ impl ExecutionStore {
     }
     pub async fn assign_capital(
         &self,
-        _deadline: Instant,
+        deadline: Instant,
         command: okx_trade_execution::CapitalAssignmentCommand,
     ) -> StoreResult<okx_trade_execution::CapitalAssignmentResult> {
         let Self { owner, account } = self;
-        owner.assign_capital(account.wire.clone(), command).await
+        owner
+            .assign_capital_before(deadline, account.wire.clone(), command)
+            .await
     }
     /// Persist the exact public source receipt produced by the existing API
     /// client. The event identity must come from an independent source;

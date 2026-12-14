@@ -5,10 +5,13 @@ use std::sync::atomic::AtomicU64;
 #[derive(Default)]
 struct SqlTimingCounters {
     jobs: AtomicU64,
-    last_queue_wait_ms: AtomicU64,
-    last_sql_owner_ms: AtomicU64,
-    max_queue_wait_ms: AtomicU64,
-    max_sql_owner_ms: AtomicU64,
+    full: AtomicU64,
+    lost_replies: AtomicU64,
+    writes: std::sync::Mutex<WriteDiagnostics>,
+    last_queue_wait_us: AtomicU64,
+    last_sql_owner_us: AtomicU64,
+    max_queue_wait_us: AtomicU64,
+    max_sql_owner_us: AtomicU64,
     expired_before_enqueue: AtomicU64,
     expired_in_queue: AtomicU64,
 }
@@ -25,11 +28,46 @@ pub enum FinanceShutdownPhase {
     Terminated,
 }
 
-/// Diagnostic-only timings for jobs that reached this account's SQL owner.
+/// Bounded, payload-free samples from instrumented write paths.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct WriteDiagnostics {
+    pub commits: u64,
+    pub commit_errors: u64,
+    pub total_queue_us: u64,
+    pub total_begin_us: u64,
+    pub total_permission_us: u64,
+    pub total_apply_us: u64,
+    pub total_commit_us: u64,
+    pub last: Option<WriteSample>,
+    pub slowest_commit: Option<WriteSample>,
+    pub last_error: Option<WriteSample>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct WriteSample {
+    pub operation: &'static str,
+    pub queue_us: u64,
+    pub begin_us: u64,
+    pub permission_us: u64,
+    pub apply_us: u64,
+    pub commit_us: Option<u64>,
+    pub failed_at: Option<&'static str>,
+    pub sqlite_code: Option<i32>,
+}
+
+/// Installation-wide observations. A failed operation may still have
+/// committed a refusal or a verified prefix. No field grants permission.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct AccountSqlTimingV1 {
     pub schema: &'static str,
     pub observed_jobs: u64,
+    pub last_queue_wait_us: u64,
+    pub last_sql_owner_us: u64,
+    pub max_queue_wait_us: u64,
+    pub max_sql_owner_us: u64,
+    pub full: u64,
+    pub lost_replies: u64,
+    pub writes: WriteDiagnostics,
     pub last_queue_wait_ms: u64,
     pub last_sql_owner_ms: u64,
     pub max_queue_wait_ms: u64,

@@ -51,9 +51,10 @@ async fn terminal_receipt(
     store: &ExecutionStore,
     intent_id: &str,
     risk_increase: bool,
+    until: std::time::Instant,
 ) -> Result<Option<CentralReceipt>, String> {
     let id = intent_id.to_owned();
-    let receipt = store.central_receipt(deadline(), id).await.map_err(err)?;
+    let receipt = store.central_receipt(until, id).await.map_err(err)?;
     if receipt.is_none() && risk_increase {
         return Err("TERMINAL_CENTRAL_RESERVATION_UNVERIFIED".into());
     }
@@ -156,6 +157,9 @@ impl TradeService {
             Option<&okx_api::TradeOrderDetails>,
         ) -> Result<i64, String>,
     ) -> Result<(), TerminalReleaseError> {
+        // Reconciliation is independent of the expired order submission.
+        // Its own attempt has one admission budget through the release CAS.
+        let until = deadline();
         let mut stage = TerminalReleaseStage::Authority;
         let mut reservation_key = None;
         let attempt = r.terminal_release_trace.begin();
@@ -194,7 +198,7 @@ impl TradeService {
             stage = TerminalReleaseStage::Reservation;
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
             let Some(receipt) =
-                terminal_receipt(&r.execution.store, &i.intent_id, i.risk_increase).await?
+                terminal_receipt(&r.execution.store, &i.intent_id, i.risk_increase, until).await?
             else {
                 return Ok(());
             };
@@ -206,7 +210,7 @@ impl TradeService {
             let lots = r
                 .execution
                 .store
-                .active_lots(deadline(), instrument)
+                .active_lots(until, instrument)
                 .await
                 .map_err(err)?;
             let remaining_exposure = lots.iter().any(|l| {
@@ -230,7 +234,7 @@ impl TradeService {
                     let (owner, account) = r.execution.store.scope();
                     owner
                         .acknowledge_verified_partial_reduce(
-                            deadline(),
+                            until,
                             account.to_owned(),
                             okx_trade_execution::ProtectionResizeRequest {
                                 reduction_id: i.intent_id.clone(),
@@ -259,7 +263,7 @@ impl TradeService {
                         let (owner, account) = r.execution.store.scope();
                         owner
                             .record_local_close_terminal_evidence(
-                                deadline(),
+                                until,
                                 account.to_owned(),
                                 i.intent_id.clone(),
                                 venue.order_id.clone(),
@@ -278,7 +282,7 @@ impl TradeService {
             let complete = r
                 .execution
                 .store
-                .cursor(deadline(), "fills".into(), partition.into())
+                .cursor(until, "fills".into(), partition.into())
                 .await
                 .map_err(err)?
                 .ok_or("FILL_COVERAGE_MISSING")?;
@@ -298,7 +302,7 @@ impl TradeService {
                 let bills = r
                     .execution
                     .store
-                    .cursor(deadline(), "bills".into(), "account".into())
+                    .cursor(until, "bills".into(), "account".into())
                     .await
                     .map_err(err)?
                     .ok_or("BILLS_COVERAGE_MISSING")?;
@@ -338,7 +342,7 @@ impl TradeService {
 
                     owner
                         .acknowledge_local_terminal_close(
-                            deadline(),
+                            until,
                             account.to_owned(),
                             id,
                             order_id,
@@ -354,14 +358,17 @@ impl TradeService {
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
             let observed = self
                 .risk
-                .request(self.risk_command(
-                    &state,
-                    format!("inspect_{}", i.client_order_id),
-                    RiskCommandAction::Inspect {
-                        reservation_key: receipt.reservation_key.clone(),
-                        plan_sha256: i.plan_hash.clone(),
-                    },
-                ))
+                .request_until(
+                    until,
+                    self.risk_command(
+                        &state,
+                        format!("inspect_{}", i.client_order_id),
+                        RiskCommandAction::Inspect {
+                            reservation_key: receipt.reservation_key.clone(),
+                            plan_sha256: i.plan_hash.clone(),
+                        },
+                    ),
+                )
                 .await
                 .map_err(str::to_owned)?;
             facts.worker_policy_revision = observed.policy_revision;
@@ -406,7 +413,7 @@ impl TradeService {
                 let id = i.intent_id.clone();
                 if r.execution
                     .store
-                    .entry_late_pending(deadline(), id)
+                    .entry_late_pending(until, id)
                     .await
                     .map_err(err)?
                 {
@@ -419,7 +426,7 @@ impl TradeService {
 
                     owner
                         .verify_terminal_release_ack(
-                            deadline(),
+                            until,
                             account.to_owned(),
                             i.intent_id.clone(),
                             i.plan_hash.clone(),
@@ -436,7 +443,7 @@ impl TradeService {
                 let (owner, account) = r.execution.store.scope();
 
                 owner
-                    .terminal_financial_snapshot(deadline(), account.to_owned())
+                    .terminal_financial_snapshot(until, account.to_owned())
                     .await
                     .map_err(err)?
             };
@@ -483,7 +490,7 @@ impl TradeService {
                 .execution
                 .store
                 .bind_terminal_entry_settlement(
-                    deadline(),
+                    until,
                     id,
                     venue_updated_at,
                     filled,
@@ -501,19 +508,23 @@ impl TradeService {
             observe(stage, reservation_key.as_deref(), "running", None, &facts);
             let settled = self
                 .risk
-                .request(self.risk_command(
-                    &state,
-                    format!("settle_{}", i.client_order_id),
-                    RiskCommandAction::SettleEntry {
-                        reservation_key: settlement.reservation_key.clone(),
-                        plan_sha256: settlement.plan_hash.clone(),
-                        expected_risk_book_sequence:
-                            observed.risk_book_sequence.ok_or("RISK_SEQUENCE_MISSING")?,
-                        cumulative_entry_usd: exact(settlement.cumulative_entry_usd),
-                        settlement_revision: settlement.settlement_revision,
-                        source_digest: settlement.source_digest.clone(),
-                    },
-                ))
+                .request_until(
+                    until,
+                    self.risk_command(
+                        &state,
+                        format!("settle_{}", i.client_order_id),
+                        RiskCommandAction::SettleEntry {
+                            reservation_key: settlement.reservation_key.clone(),
+                            plan_sha256: settlement.plan_hash.clone(),
+                            expected_risk_book_sequence: observed
+                                .risk_book_sequence
+                                .ok_or("RISK_SEQUENCE_MISSING")?,
+                            cumulative_entry_usd: exact(settlement.cumulative_entry_usd),
+                            settlement_revision: settlement.settlement_revision,
+                            source_digest: settlement.source_digest.clone(),
+                        },
+                    ),
+                )
                 .await
                 .map_err(str::to_owned)?;
             if settled.status != RiskDecisionStatus::Updated {
@@ -535,19 +546,22 @@ impl TradeService {
             let census = self
                 .census_for_terminal_release(
                     &state,
-                    &account_key,
-                    &i.intent_id,
-                    &receipt.reservation_key,
-                    &i.plan_hash,
-                    if partition == "SPOT" && filled > Decimal::ZERO {
-                        Some(
-                            okx_trade_execution::finance::CashSpotPair::parse(&i.instrument_id)
-                                .ok_or("SPOT_TERMINAL_PAIR_INVALID")?
-                                .base,
-                        )
-                    } else {
-                        None
+                    super::census::TerminalReleaseCensusScope {
+                        account_key: &account_key,
+                        intent_id: &i.intent_id,
+                        reservation_key: &receipt.reservation_key,
+                        plan_hash: &i.plan_hash,
+                        cash_base: if partition == "SPOT" && filled > Decimal::ZERO {
+                            Some(
+                                okx_trade_execution::finance::CashSpotPair::parse(&i.instrument_id)
+                                    .ok_or("SPOT_TERMINAL_PAIR_INVALID")?
+                                    .base,
+                            )
+                        } else {
+                            None
+                        },
                     },
+                    until,
                 )
                 .await?;
             stage = TerminalReleaseStage::Release;
@@ -571,7 +585,7 @@ impl TradeService {
                     crate::native_finance_admission::reported(&census).map_err(str::to_owned)?;
                 owner
                     .resolve_terminal_status(
-                        deadline(),
+                        until,
                         account.to_owned(),
                         i.intent_id.clone(),
                         i.plan_hash.clone(),

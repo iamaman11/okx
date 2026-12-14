@@ -54,11 +54,13 @@ async fn missing_real_sql_reservation_denies_opening_but_not_reduction() {
     let store = &f._account.execution.store;
     let before = financial_rows(&f.root);
     assert_eq!(
-        terminal_receipt(store, "missing", true).await.unwrap_err(),
+        terminal_receipt(store, "missing", true, deadline())
+            .await
+            .unwrap_err(),
         "TERMINAL_CENTRAL_RESERVATION_UNVERIFIED"
     );
     assert!(
-        terminal_receipt(store, "missing", false)
+        terminal_receipt(store, "missing", false, deadline())
             .await
             .unwrap()
             .is_none()

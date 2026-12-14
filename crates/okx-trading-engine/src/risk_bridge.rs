@@ -46,7 +46,7 @@ impl NativeRiskClient {
         packet: crate::trade_service::ProducedReserve,
     ) -> Result<crate::native_finance_admission::ReserveAdmission, AdmissionFailure> {
         self.backend
-            .resolved()
+            .resolved_until(until)
             .await
             .map_err(|code| AdmissionFailure::local(AdmissionStage::ReserveResolve, code))?
             .reserve_produced(until, packet)
@@ -58,7 +58,7 @@ impl NativeRiskClient {
         packet: crate::trade_service::ProducedPost,
     ) -> Result<crate::native_finance_admission::PostAdmission, AdmissionFailure> {
         self.backend
-            .resolved()
+            .resolved_until(until)
             .await
             .map_err(|code| AdmissionFailure::local(AdmissionStage::PostResolve, code))?
             .post_produced(until, packet)
@@ -70,7 +70,7 @@ impl NativeRiskClient {
         until: std::time::Instant,
     ) -> Result<RiskResult, &'static str> {
         self.backend
-            .resolved()
+            .resolved_until(until)
             .await?
             .install_produced_opening(packet, until)
             .await
@@ -79,9 +79,10 @@ impl NativeRiskClient {
     pub async fn observe_required_governance(
         &self,
         snapshot: &CentralGovernanceSnapshot,
+        until: std::time::Instant,
     ) -> Result<NativePolicyObservation, String> {
         match self.mode {
-            FinanceMode::Active => self.backend.observe_governance(snapshot).await,
+            FinanceMode::Active => self.backend.observe_governance_until(until, snapshot).await,
             FinanceMode::Stopped => {
                 self.backend.verify_stopped_observation(snapshot).await?;
                 Ok(NativePolicyObservation::Applied)
@@ -91,17 +92,34 @@ impl NativeRiskClient {
     pub async fn apply_required_governance(
         &self,
         snapshot: &CentralGovernanceSnapshot,
+        until: std::time::Instant,
     ) -> Result<(), String> {
         match self.mode {
-            FinanceMode::Active => self.backend.apply_governance(snapshot).await,
+            FinanceMode::Active => self.backend.apply_governance_until(until, snapshot).await,
             FinanceMode::Stopped => self.backend.verify_stopped_observation(snapshot).await,
         }
     }
     pub async fn request(&self, command: RiskCommand) -> Result<RiskResult, &'static str> {
+        self.request_until(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            command,
+        )
+        .await
+    }
+
+    pub(crate) async fn request_until(
+        &self,
+        until: std::time::Instant,
+        command: RiskCommand,
+    ) -> Result<RiskResult, &'static str> {
         if !command.valid() {
             return Err("INVALID_RISK_COMMAND");
         }
-        self.backend.resolved().await?.request(command).await
+        self.backend
+            .resolved_until(until)
+            .await?
+            .request_until(until, command)
+            .await
     }
 }
 
