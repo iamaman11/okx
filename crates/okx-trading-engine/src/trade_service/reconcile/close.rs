@@ -375,4 +375,74 @@ impl TradeService {
         self.execute_inner(r, &command, governance, Some(bound_hash), strategy, None)
             .await
     }
+
+    /// Protect an already opened exact SQL intent independently of the full
+    /// financial capture. For a pending entry, cancel its own venue order once
+    /// (durable operation claim). For a filled/terminal entry, skip cancel.
+    /// In both cases, any reduce uses the SINGLE existing public Close owner,
+    /// with source-backed SQL lot quantity and signed venue position. Failure
+    /// of those source/identity checks is an explicit bounded blocker.
+    pub(super) async fn emergency_protection_before_finance(
+        &self,
+        r: &Arc<AccountResources>,
+        i: &StoredIntent,
+        signed_position: Decimal,
+    ) -> Result<status::SourceBoundCloseReadback, String> {
+        let current = r
+            .execution
+            .trade
+            .order_by_client_id(&i.instrument_id, &i.client_order_id)
+            .await
+            .map_err(err)?;
+        let mut venue_filled = verified_order_readback(i, &current)?;
+        let mut canceled = false;
+        if !matches!(
+            current.state.as_str(),
+            "filled" | "canceled" | "mmp_canceled"
+        ) {
+            if !matches!(current.state.as_str(), "live" | "partially_filled") {
+                return Err("SAFETY_CANCEL_ORDER_STATE_UNVERIFIED".into());
+            }
+            let (_, filled) = self
+                .cancel_unprotected_entry_once(r, i, verified_order_readback)
+                .await?;
+            venue_filled = filled;
+            canceled = true;
+        } else {
+            Self::confirm_safety_cancel_terminal(r, i).await?;
+        }
+        // Signed fill evidence was committed to SQL by the one financial
+        // owner. A venue fill or net-mode position by itself is NOT an
+        // attributed quantity and must not authorize a reduce.
+        let instrument = i.instrument_id.clone();
+        let intent_id = i.intent_id.clone();
+        let owned_lots = r
+            .execution
+            .store
+            .active_lots(deadline(), instrument)
+            .await
+            .map_err(err)?
+            .into_iter()
+            .filter(|lot| lot.intent_id.as_deref() == Some(&intent_id))
+            .map(|lot| (lot.side, lot.remaining_qty))
+            .collect::<Vec<_>>();
+        let owned = verified_emergency_owned_exposure(
+            i,
+            venue_filled,
+            signed_position,
+            owned_lots
+                .iter()
+                .map(|(side, quantity)| (side.as_str(), *quantity)),
+        )?;
+        let key = format!("safety_close_{}", i.client_order_id);
+        let outcome = Box::pin(self.close(r, &key, &i.intent_id, 2000, None, None)).await?;
+        Ok(status::SourceBoundCloseReadback {
+            kind: "source_bound_close",
+            intent_id: i.intent_id.clone(),
+            signed_position: exact(signed_position),
+            sql_owned_quantity: exact(owned),
+            cancel_verified: canceled,
+            outcome,
+        })
+    }
 }

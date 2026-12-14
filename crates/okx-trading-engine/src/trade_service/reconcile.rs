@@ -695,6 +695,87 @@ fn entry_cost_status(
     Ok(status)
 }
 
+impl TradeService {
+    pub(super) async fn find_intent(
+        &self,
+        r: &AccountResources,
+        reference: &str,
+    ) -> Result<StoredIntent, String> {
+        let reference = reference.to_owned();
+        r.execution
+            .store
+            .lookup_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::Reference(reference),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+            .ok_or("INTENT_NOT_FOUND".into())
+    }
+
+    /// Observe the original ordinary order and persist only a verified
+    /// readback. A known unsent rejection has no venue order to observe.
+    pub(crate) async fn observe_intent_order(
+        &self,
+        r: &Arc<AccountResources>,
+        mut i: StoredIntent,
+    ) -> Result<(StoredIntent, Option<okx_api::TradeOrderDetails>), String> {
+        if i.state == IntentState::Rejected && i.exchange_order_id.is_none() {
+            return Ok((i, None));
+        }
+        let (order, _, _) = self
+            .observe_verified_order(r, &i, |intent, read| {
+                let filled = verified_order_readback(intent, read)?;
+                let state = verified_contract_order_state(intent, read, filled)?;
+                verify_real_short_order_terms(
+                    r.configuration.account_key.environment,
+                    intent,
+                    read,
+                )?;
+                Ok((state, filled))
+            })
+            .await?;
+        i = self.find_intent(r, &i.intent_id).await?;
+        Ok((i, Some(order)))
+    }
+
+    // One ordinary order observation path for cash and contracts. Product
+    // verification precedes SQL persistence, including terminal replay.
+    // No send permission or financial completion is derived here.
+    pub(super) async fn observe_verified_order<P>(
+        &self,
+        r: &AccountResources,
+        intent: &StoredIntent<P>,
+        verify: impl FnOnce(
+            &StoredIntent<P>,
+            &okx_api::TradeOrderDetails,
+        ) -> Result<(IntentState, Decimal), String>,
+    ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
+        let read = r
+            .execution
+            .trade
+            .order_by_client_id_until(&intent.instrument_id, &intent.client_order_id, deadline())
+            .await
+            .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
+        let (state, filled) = verify(intent, &read)?;
+        r.execution
+            .store
+            .record_order_readback(
+                deadline(),
+                intent.intent_id.clone(),
+                read.order_id.clone(),
+                state,
+                filled,
+            )
+            .await
+            .map_err(err)?;
+        Ok((read, state, filled))
+    }
+}
+
 #[cfg(test)]
 #[path = "reconcile/status_tests.rs"]
 mod entry_cost_status_tests;

@@ -740,7 +740,11 @@ impl TradeService {
             .map_err(err)
     }
 
-    pub(super) fn risk_reservation_key<P>(&self, r: &AccountResources, intent: &StoredIntent<P>) -> String {
+    pub(super) fn risk_reservation_key<P>(
+        &self,
+        r: &AccountResources,
+        intent: &StoredIntent<P>,
+    ) -> String {
         [
             "okx",
             "real",

@@ -1,9 +1,5 @@
 //! Reconcile one intent from independent observations, including bounded corrective protection.
 use super::*;
-use okx_api::CancelOrderRequest;
-
-type CashOrderVerifier<P> =
-    fn(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<(IntentState, Decimal), String>;
 
 /// A durable finance witness is only complete with an independent bill-link
 /// proof.  The variants are also the unchanged public trade.status wire states.
@@ -516,72 +512,6 @@ pub(in crate::trade_service) struct SourceBoundCloseReadback {
 }
 
 impl TradeService {
-    pub(super) async fn find_intent(
-        &self,
-        r: &AccountResources,
-        reference: &str,
-    ) -> Result<StoredIntent, String> {
-        let reference = reference.to_owned();
-        r.execution
-            .store
-            .lookup_intent(
-                deadline(),
-                crate::execution_store::IntentLookup::new(
-                    okx_trade_execution::TradeIntentLookup::Reference(reference),
-                )
-                .map_err(err)?,
-            )
-            .await
-            .map_err(err)?
-            .ok_or("INTENT_NOT_FOUND".into())
-    }
-    /// Observe one original order through the real adapter and persist only a
-    /// verified readback. Does not capture finance, release risk or resend.
-    pub(crate) async fn observe_intent_order(
-        &self,
-        r: &Arc<AccountResources>,
-        mut i: StoredIntent,
-    ) -> Result<(StoredIntent, Option<okx_api::TradeOrderDetails>), String> {
-        let order = if matches!(i.state, IntentState::Rejected) && i.exchange_order_id.is_none() {
-            None
-        } else {
-            match r
-                .execution
-                .trade
-                .order_by_client_id_until(&i.instrument_id, &i.client_order_id, deadline())
-                .await
-            {
-                Ok(o) => Some(o),
-                Err(_error) => {
-                    // Test-only causal classification at the exact failure
-                    // boundary: a local admission defer, missing signed raw
-                    // GET, protocol response or deadline must never collapse
-                    // into the same test diagnosis. No public identity, raw
-                    // payload or credential is emitted. Production remains
-                    // fail-closed with the same UNKNOWN/no-resubmit result.
-
-                    return Err("ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".into());
-                }
-            }
-        };
-        if let Some(o) = &order {
-            let filled = verified_order_readback(&i, o)?;
-            let state = verified_contract_order_state(&i, o, filled)?;
-            verify_real_short_order_terms(r.configuration.account_key.environment, &i, o)?;
-            let id = i.intent_id.clone();
-            let order_id = o.order_id.clone();
-            // The original SQL owner also verifies terminal replay quantity.
-            // Exact replay is read-only and cannot reopen the reservation.
-            r.execution
-                .store
-                .record_order_readback(deadline(), id, order_id, state, filled)
-                .await
-                .map_err(err)?;
-            i = self.find_intent(r, &i.intent_id).await?;
-        }
-        Ok((i, order))
-    }
-
     pub(in crate::trade_service) async fn status_intent(
         &self,
         r: &Arc<AccountResources>,
@@ -591,36 +521,6 @@ impl TradeService {
         self.status_intent_with_recovery(r, reference, invocation)
             .await
             .map(|(wire, _recovery)| wire)
-    }
-
-    // One ordinary cash order observation path. Product-specific terms
-    // are verified before the existing SQL owner records the readback.
-    // No send permission or financial completion is derived here.
-    async fn observe_cash_order<P>(
-        &self,
-        r: &AccountResources,
-        intent: &StoredIntent<P>,
-        verify: CashOrderVerifier<P>,
-    ) -> Result<(okx_api::TradeOrderDetails, IntentState, Decimal), String> {
-        let read = r
-            .execution
-            .trade
-            .order_by_client_id_until(&intent.instrument_id, &intent.client_order_id, deadline())
-            .await
-            .map_err(|_| "ORDER_READBACK_INCOMPLETE_NO_RESUBMIT".to_owned())?;
-        let (state, filled) = verify(intent, &read)?;
-        r.execution
-            .store
-            .record_order_readback(
-                deadline(),
-                intent.intent_id.clone(),
-                read.order_id.clone(),
-                state,
-                filled,
-            )
-            .await
-            .map_err(err)?;
-        Ok((read, state, filled))
     }
 
     async fn status_cash_spot(
@@ -715,7 +615,7 @@ impl TradeService {
                     | IntentState::Cancelled
             ) {
             match self
-                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_order)
+                .observe_verified_order(r, &intent, super::super::cash_spot::verify_cash_order)
                 .await
             {
                 Ok((order, _, _)) => {
@@ -1215,7 +1115,7 @@ impl TradeService {
         } else if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved) {
             stage = CashSalePendingStage::OrderReadback;
             let observed = self
-                .observe_cash_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
+                .observe_verified_order(r, &intent, super::super::cash_spot::verify_cash_sale_order)
                 .await;
             match observed {
                 Err(cause) => reason = cause,
@@ -2310,219 +2210,6 @@ impl TradeService {
             },
         )
         .await
-    }
-    // A later independent terminal read may arrive after an ambiguous ACK,
-    // a still-live readback or a restart. Complete the original claim only;
-    // a terminal observation without a prior claim creates no cancel record.
-    async fn confirm_safety_cancel_terminal<P>(
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-    ) -> Result<(), String> {
-        let key = crate::execution_store::OperationId::new(format!(
-            "safety_cancel_{}",
-            i.client_order_id
-        ))
-        .map_err(err)?;
-        let hash = digest(&(i.intent_id.clone(), "unprotected_entry_cancel"))?;
-        let Some(prior) = r
-            .execution
-            .store
-            .operation(deadline(), key.clone())
-            .await
-            .map_err(err)?
-        else {
-            return Ok(());
-        };
-        if prior.kind != "safety_cancel" || prior.request_hash != hash {
-            return Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into());
-        }
-        match prior.result_ref.as_str() {
-            "TERMINAL_VERIFIED" => Ok(()),
-            "POSTING" => {
-                r.execution
-                    .store
-                    .operation_receipt(
-                        deadline(),
-                        key,
-                        hash,
-                        "safety_cancel".into(),
-                        "TERMINAL_VERIFIED".into(),
-                    )
-                    .await
-                    .map_err(err)?;
-                Ok(())
-            }
-            _ => Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into()),
-        }
-    }
-
-    /// One durable cancellation claim for the unfilled part of an exact
-    /// already verified entry, regardless of product. Only independently
-    /// verified terminal order evidence can complete this operation.
-    async fn cancel_unprotected_entry_once<P>(
-        &self,
-        r: &AccountResources,
-        i: &StoredIntent<P>,
-        verify: impl FnOnce(&StoredIntent<P>, &okx_api::TradeOrderDetails) -> Result<Decimal, String>,
-    ) -> Result<(okx_api::TradeOrderDetails, Decimal), String> {
-        let permit = r
-            .mutation_capacity
-            .try_acquire()
-            .map_err(|_| "ACCOUNT_MUTATION_BUSY")?;
-        let key = crate::execution_store::OperationId::new(format!(
-            "safety_cancel_{}",
-            i.client_order_id
-        ))
-        .map_err(err)?;
-        let hash = digest(&(i.intent_id.clone(), "unprotected_entry_cancel"))?;
-        if let Some(prior) = r
-            .execution
-            .store
-            .operation(deadline(), key.clone())
-            .await
-            .map_err(err)?
-        {
-            if prior.kind != "safety_cancel" || prior.request_hash != hash {
-                return Err("SAFETY_CANCEL_RECEIPT_CONFLICT".into());
-            }
-            return Err("SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-        }
-        let request = CancelOrderRequest {
-            instrument_id: i.instrument_id.clone(),
-            client_order_id: i.client_order_id.clone(),
-        };
-        // LOCAL no-send admission precedes the durable possible-POST
-        // claim. A timeout AFTER BEGIN must never authorize a retry.
-        let timing = r
-            .execution
-            .clock
-            .clock_evidence()
-            .await
-            .map_err(err)?
-            .mutation_timing(5000)
-            .map_err(err)?;
-        let rate = r
-            .execution
-            .trade
-            .admit_cancel_order(&request)
-            .map_err(err)?;
-        let fresh = r
-            .execution
-            .store
-            .begin_operation(
-                deadline(),
-                key.clone(),
-                hash.clone(),
-                "safety_cancel".into(),
-            )
-            .await
-            .map_err(err)?;
-        if !fresh {
-            return Err("SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT".into());
-        }
-        let response = r
-            .execution
-            .trade
-            .cancel_order_after_admission(&request, &timing, &rate)
-            .await
-            .map_err(|_| "SAFETY_CANCEL_OUTCOME_UNKNOWN_NO_RESUBMIT")?;
-        if !response.top_level_success() || response.data.len() != 1 || !response.data[0].accepted()
-        {
-            return Err("SAFETY_CANCEL_NOT_CONFIRMED_NO_RESUBMIT".into());
-        }
-        let read = r
-            .execution
-            .trade
-            .order_by_client_id(&i.instrument_id, &i.client_order_id)
-            .await
-            .map_err(err)?;
-        let filled = verify(i, &read)?;
-        if !matches!(read.state.as_str(), "filled" | "canceled" | "mmp_canceled") {
-            return Err("SAFETY_CANCEL_READBACK_PENDING_NO_RESUBMIT".into());
-        }
-        r.execution
-            .store
-            .operation_receipt(
-                deadline(),
-                key,
-                hash,
-                "safety_cancel".into(),
-                "TERMINAL_VERIFIED".into(),
-            )
-            .await
-            .map_err(err)?;
-        drop(permit);
-        Ok((read, filled))
-    }
-
-    /// Protect an already opened exact SQL intent independently of the full
-    /// financial capture. For a pending entry, cancel its own venue order once
-    /// (durable operation claim). For a filled/terminal entry, skip cancel.
-    /// In both cases, any reduce uses the SINGLE existing public Close owner,
-    /// with source-backed SQL lot quantity and signed venue position. Failure
-    /// of those source/identity checks is an explicit bounded blocker.
-    async fn emergency_protection_before_finance(
-        &self,
-        r: &Arc<AccountResources>,
-        i: &StoredIntent,
-        signed_position: Decimal,
-    ) -> Result<SourceBoundCloseReadback, String> {
-        let current = r
-            .execution
-            .trade
-            .order_by_client_id(&i.instrument_id, &i.client_order_id)
-            .await
-            .map_err(err)?;
-        let mut venue_filled = verified_order_readback(i, &current)?;
-        let mut canceled = false;
-        if !matches!(
-            current.state.as_str(),
-            "filled" | "canceled" | "mmp_canceled"
-        ) {
-            if !matches!(current.state.as_str(), "live" | "partially_filled") {
-                return Err("SAFETY_CANCEL_ORDER_STATE_UNVERIFIED".into());
-            }
-            let (_, filled) = self
-                .cancel_unprotected_entry_once(r, i, verified_order_readback)
-                .await?;
-            venue_filled = filled;
-            canceled = true;
-        } else {
-            Self::confirm_safety_cancel_terminal(r, i).await?;
-        }
-        // Signed fill evidence was committed to SQL by the one financial
-        // owner. A venue fill or net-mode position by itself is NOT an
-        // attributed quantity and must not authorize a reduce.
-        let instrument = i.instrument_id.clone();
-        let intent_id = i.intent_id.clone();
-        let owned_lots = r
-            .execution
-            .store
-            .active_lots(deadline(), instrument)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .filter(|lot| lot.intent_id.as_deref() == Some(&intent_id))
-            .map(|lot| (lot.side, lot.remaining_qty))
-            .collect::<Vec<_>>();
-        let owned = verified_emergency_owned_exposure(
-            i,
-            venue_filled,
-            signed_position,
-            owned_lots
-                .iter()
-                .map(|(side, quantity)| (side.as_str(), *quantity)),
-        )?;
-        let key = format!("safety_close_{}", i.client_order_id);
-        let outcome = Box::pin(self.close(r, &key, &i.intent_id, 2000, None, None)).await?;
-        Ok(SourceBoundCloseReadback {
-            kind: "source_bound_close",
-            intent_id: i.intent_id.clone(),
-            signed_position: exact(signed_position),
-            sql_owned_quantity: exact(owned),
-            cancel_verified: canceled,
-            outcome,
-        })
     }
 }
 
