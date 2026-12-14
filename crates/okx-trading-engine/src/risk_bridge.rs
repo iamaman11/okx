@@ -201,7 +201,7 @@ mod tests {
                 proof: okx_ipc_contracts::risk_authority::UnsentRiskReleaseProof {
                     reservation_key: "reservation".into(),
                     account_key,
-                    intent_id: "intent".into(),
+                    intent_id: "intent_expired_001".into(),
                     plan_hash,
                     request_hash: "d".repeat(64),
                     reason: "COMMAND_EXPIRED".into(),
