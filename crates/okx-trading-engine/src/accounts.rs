@@ -730,6 +730,18 @@ impl AccountResources {
         )
     }
 
+    /// Last nonblocking check after waiting for the market. Never combine
+    /// the login status from one socket with the generation of another.
+    pub(crate) fn try_verified_generation(&self) -> Option<u64> {
+        let state = self.private_ws.state();
+        let state = state.try_read().ok()?;
+        let generation = state.generation();
+        (generation > 0
+            && state.status().logged_in
+            && self.verified_source_generation.load(Ordering::Acquire) == generation)
+            .then_some(generation)
+    }
+
     pub async fn source_identity_ready(&self) -> bool {
         let status = self.private_ws.status().await;
         status.connection_generation > 0

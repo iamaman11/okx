@@ -832,6 +832,28 @@ fn trace_trade<'a, F: std::future::Future + Send + 'a>(
     ))
 }
 
+/// Keep timing in the trade span. An Ok reply may still carry a denied
+/// reservation or an uncertain outcome. Never log the payload or error.
+async fn measure_admission<T, E>(
+    stage: &'static str,
+    until: Instant,
+    work: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let start = Instant::now();
+    let result = work.await;
+    let end = Instant::now();
+    tracing::debug!(
+        owner = "execution.admission",
+        stage,
+        elapsed_us = end.duration_since(start).as_micros() as u64,
+        remaining_us = until.saturating_duration_since(end).as_micros() as u64,
+        expired = end >= until,
+        returned_error = result.is_err(),
+        "trade admission stage completed"
+    );
+    result
+}
+
 impl TradeService {
     /// Final reads remain fail-closed. On refusal only, collect the existing
     /// owner diagnostic; its subsequent observation never authorizes a send.
@@ -841,22 +863,28 @@ impl TradeService {
         stage: &'static str,
         until: Instant,
     ) -> Result<okx_observation::LiveMarketSnapshot, String> {
+        let shared = self.public_ws.state();
+        let state = tokio::time::timeout_at(until.into(), shared.read())
+            .await
+            .map_err(|_| "COMMAND_EXPIRED")?;
+        if Instant::now() >= until {
+            return Err("COMMAND_EXPIRED".into());
+        }
+        // Sample time after acquiring the read lock: coordinator contention
+        // must age the quote just like an HTTP or SQL wait.
         let checked_at = now() as u64;
-        let result = self
-            .public_ws
-            .risk_fresh_snapshot(
-                instrument,
-                checked_at,
-                crate::config::QUOTE_MAX_AGE_MS,
-                crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
-                Timestamp::now().to_string(),
-            )
-            .await;
+        let result = state.risk_fresh_snapshot(
+            instrument,
+            checked_at,
+            crate::config::QUOTE_MAX_AGE_MS,
+            crate::config::DERIVATIVE_CONTEXT_MAX_AGE_MS,
+            Timestamp::now().to_string(),
+        );
+        drop(state);
         if let Err(ref failure) = result {
             let observed_at = now() as u64;
             // Diagnostics must not wait on a busy coordinator or spend
             // any remaining admission deadline.
-            let shared = self.public_ws.state();
             let quality = shared.try_read().ok().and_then(|state| {
                 state
                     .risk_quality_snapshot(

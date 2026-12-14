@@ -122,6 +122,9 @@ async fn risk_book_contract_fresh_owner_queue_bounded_128_fifo_and_shutdown() {
         enqueue(job.as_mut());
         queued.push(job);
     }
+    let saturated = owner.sql_timing();
+    assert_eq!(saturated.queue_capacity, 128);
+    assert_eq!(saturated.queue_depth, 128);
     let rejected_executions = Arc::new(AtomicUsize::new(0));
     let rejected = rejected_executions.clone();
     assert!(matches!(
@@ -322,7 +325,13 @@ async fn commit_failure_is_unknown_and_records_only_numeric_sqlite_evidence() {
         error.invalid_reason(),
         Some("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
     );
-    let after = owner.sql_timing().writes;
+    let timing = owner.sql_timing();
+    assert_eq!(timing.queue_depth, 0);
+    assert_eq!(
+        timing.recent_us.commit.count,
+        (before.commits + before.commit_errors + 1) as usize
+    );
+    let after = timing.writes;
     assert_eq!(after.commits, before.commits);
     assert_eq!(after.commit_errors, before.commit_errors + 1);
     let sample = after.last_error.unwrap();

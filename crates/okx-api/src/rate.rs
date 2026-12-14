@@ -453,59 +453,88 @@ impl RateBudget {
         Self::admit_locked(&mut self.lock_state(), plan, now)
     }
 
+    /// Optimistic feasibility check only. No permits are consumed here:
+    /// each signed GET must still pass admission against the live window.
+    pub(crate) fn check_private_batch(
+        &self,
+        path: &str,
+        requests: usize,
+        deadline: Instant,
+    ) -> Result<(), Box<RateThrottleEvidence>> {
+        let plan = self.private_rest_plan(path, &[]);
+        let mut state = self.lock_state();
+        let now = Instant::now();
+        let Some((spec, delay)) = Self::constraint(&mut state, &plan, now, requests) else {
+            return Ok(());
+        };
+        if delay >= deadline.saturating_duration_since(now) {
+            return Err(Self::local_throttle(&mut state, &plan, spec, delay));
+        }
+        Ok(())
+    }
+
+    fn constraint<'a>(
+        state: &mut RateBudgetState,
+        plan: &'a RateRequestPlan,
+        now: Instant,
+        requests: usize,
+    ) -> Option<(&'a RateWindowSpec, Duration)> {
+        let mut constraining = None;
+        for spec in &plan.domains {
+            let window = state.windows.entry(spec.key.clone()).or_default();
+            prune(window, spec.window_ms, now);
+            let mut delay = window
+                .blocked_until
+                .map(|until| until.saturating_duration_since(now))
+                .unwrap_or_default();
+            // The Nth expiring attempt frees the Nth missing slot. For a
+            // batch larger than the limit, at least one full window is needed.
+            let capacity = spec.max_requests as usize;
+            let horizon = Duration::from_millis(spec.window_ms);
+            if requests > capacity {
+                delay = delay.max(horizon);
+            } else if let Some(index) = (window.attempts.len() + requests).checked_sub(capacity + 1)
+            {
+                let release = window.attempts[index] + horizon;
+                delay = delay.max(release.saturating_duration_since(now));
+            }
+            if !delay.is_zero() && constraining.is_none_or(|(_, current)| delay > current) {
+                constraining = Some((spec, delay));
+            }
+        }
+        constraining
+    }
+
+    fn local_throttle(
+        state: &mut RateBudgetState,
+        plan: &RateRequestPlan,
+        spec: &RateWindowSpec,
+        delay: Duration,
+    ) -> Box<RateThrottleEvidence> {
+        let evidence = RateThrottleEvidence {
+            schema: RATE_THROTTLE_SCHEMA_V1,
+            source: RateThrottleSource::LocalBudget,
+            exchange_code: None,
+            operation: plan.operation,
+            domain: Box::new(domain_evidence(spec)),
+            attempt_count: 1,
+            local_defer_ms: duration_ms_ceil(delay).clamp(1, MAX_LOCAL_DEFER_MS),
+            server_retry_after_ms: None,
+            request_sent: false,
+            retryable: true,
+            decision: RateDecision::Deferred,
+        };
+        state.last_throttle = Some(evidence.clone());
+        Box::new(evidence)
+    }
+
     fn admit_locked(
         state: &mut RateBudgetState,
         plan: &RateRequestPlan,
         now: Instant,
     ) -> Result<(), Box<RateThrottleEvidence>> {
-        let mut constraining: Option<(&RateWindowSpec, u64)> = None;
-
-        for spec in &plan.domains {
-            let window = state.windows.entry(spec.key.clone()).or_default();
-            prune(window, spec.window_ms, now);
-
-            if let Some(blocked_until) = window.blocked_until {
-                if blocked_until > now {
-                    let wait_ms = duration_ms_ceil(blocked_until.duration_since(now));
-                    if constraining.is_none_or(|(_, current)| wait_ms > current) {
-                        constraining = Some((spec, wait_ms));
-                    }
-                    continue;
-                }
-                window.blocked_until = None;
-            }
-
-            if window.attempts.len() >= spec.max_requests as usize
-                && let Some(oldest) = window.attempts.front().copied()
-            {
-                let release_at = oldest + Duration::from_millis(spec.window_ms);
-                let wait_ms = if release_at > now {
-                    duration_ms_ceil(release_at.duration_since(now))
-                } else {
-                    1
-                };
-                if constraining.is_none_or(|(_, current)| wait_ms > current) {
-                    constraining = Some((spec, wait_ms));
-                }
-            }
-        }
-
-        if let Some((spec, wait_ms)) = constraining {
-            let evidence = RateThrottleEvidence {
-                schema: RATE_THROTTLE_SCHEMA_V1,
-                source: RateThrottleSource::LocalBudget,
-                exchange_code: None,
-                operation: plan.operation,
-                domain: Box::new(domain_evidence(spec)),
-                attempt_count: 1,
-                local_defer_ms: wait_ms.clamp(1, MAX_LOCAL_DEFER_MS),
-                server_retry_after_ms: None,
-                request_sent: false,
-                retryable: true,
-                decision: RateDecision::Deferred,
-            };
-            state.last_throttle = Some(evidence.clone());
-            return Err(Box::new(evidence));
+        if let Some((spec, delay)) = Self::constraint(state, plan, now, 1) {
+            return Err(Self::local_throttle(state, plan, spec, delay));
         }
 
         for spec in &plan.domains {
@@ -700,6 +729,37 @@ mod tests {
             .await
             .unwrap();
         assert!(started.elapsed() >= Duration::from_millis(1_500));
+    }
+
+    #[test]
+    fn inventory_feasibility_uses_the_last_required_slot_and_exchange_cooldown() {
+        let budget = RateBudget::new();
+        let path = "/api/v5/trade/orders-algo-pending";
+        let plan = budget.private_rest_plan(path, &[]);
+        let start = Instant::now();
+        for _ in 0..8 {
+            budget.admit_at(&plan, start).unwrap();
+        }
+        for _ in 0..8 {
+            budget
+                .admit_at(&plan, start + Duration::from_millis(800))
+                .unwrap();
+        }
+        let now = start + Duration::from_millis(1000);
+        let mut state = budget.lock_state();
+        let delay = |state: &mut RateBudgetState, count| {
+            RateBudget::constraint(state, &plan, now, count).map(|(_, wait)| wait)
+        };
+        assert_eq!(delay(&mut state, 4), None);
+        assert_eq!(delay(&mut state, 8), Some(Duration::from_secs(1)));
+        assert_eq!(delay(&mut state, 16), Some(Duration::from_millis(1800)));
+        state
+            .windows
+            .get_mut(&plan.domains[0].key)
+            .unwrap()
+            .blocked_until = Some(now + Duration::from_secs(3));
+        assert_eq!(delay(&mut state, 16), Some(Duration::from_secs(3)));
+        assert_eq!(state.windows[&plan.domains[0].key].attempts.len(), 16);
     }
 
     #[tokio::test]

@@ -123,7 +123,7 @@ impl PreviewTrace {
 }
 
 #[derive(Serialize)]
-struct SourceAges {
+pub(super) struct SourceAges {
     reference_ms: i64,
     quote_receipt_ms: i64,
     quote_exchange_ms: i64,
@@ -133,7 +133,7 @@ struct SourceAges {
 }
 
 impl SourceAges {
-    fn check(sources: &CashSpotPlanSources, at: i64) -> Result<Self, String> {
+    pub(super) fn check(sources: &CashSpotPlanSources, at: i64) -> Result<Self, String> {
         let account_max = crate::config::ACCOUNT_MAX_AGE_MS;
         let quote_max = crate::config::QUOTE_MAX_AGE_MS as i64;
         Ok(Self {

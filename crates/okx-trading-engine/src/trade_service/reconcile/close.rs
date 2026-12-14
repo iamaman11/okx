@@ -127,7 +127,10 @@ impl TradeService {
             {
                 return Err("SPOT_SALE_SOURCE_CHANGED".into());
             }
-            let clock = r.execution.clock.clock_evidence().await.map_err(err)?;
+            let clock = super::super::submission::preflight_until(until, async {
+                r.execution.clock.clock_evidence().await.map_err(err)
+            })
+            .await?;
             let timing = clock
                 .mutation_timing(
                     until
@@ -144,15 +147,15 @@ impl TradeService {
                     prepared.plan_hash.clone(),
                     prepared.policy_revision,
                     current,
-                    sources,
+                    sources.clone(),
                 )
                 .await
                 .map_err(err)?
                 .ok_or("SPOT_SALE_CLAIM_UNPROVEN")?;
-            Ok::<_, String>((claim, timing))
+            Ok::<_, String>((claim, timing, sources))
         }
         .await;
-        let (claim, timing) = match authorization {
+        let (claim, timing, sources) = match authorization {
             Ok(authorized) => authorized,
             Err(reason) => {
                 // A proven HELD reservation is rejected and released by the
@@ -206,8 +209,19 @@ impl TradeService {
             .await
             .and(Err("SPOT_SALE_POST_SOURCE_CHANGED".into()))
         } else {
-            self.send_claimed_order(r, &prepared, (&venue).into(), &timing, until, claim)
-                .await
+            self.send_claimed_order(
+                r,
+                &prepared,
+                (&venue).into(),
+                &timing,
+                until,
+                claim,
+                super::super::submission::SendSources::Cash {
+                    generation,
+                    sources: &sources,
+                },
+            )
+            .await
         };
         match result {
             Ok(response) => {

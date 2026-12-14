@@ -247,6 +247,18 @@ capacity refusals. `lost_replies` counts completed jobs with no receiver.
 operation, the slowest commit and the last error. These are bounded observations
 shared by accounts. They carry no account identifiers, arguments or SQL text.
 
+`queue_depth` samples occupied FIFO slots at read time. It excludes the
+job already executing. Compare with `queue_capacity` and the cumulative
+refusal and expiry counters. `recent_us` keeps the last 1,024 completed
+jobs (queue, owner) and the last 1,024 instrumented writes (begin, permission,
+apply, commit) in independent rolling windows. Each phase reports `count`,
+`p50`, `p95`, `p99`, `p99_9` and `max` using nearest rank in microseconds.
+Commit includes failed attempts and excludes skipped commits. Empty windows
+report null durations. Inspect counts before interpreting the tail. Fewer
+than 1,000 observations make p99.9 equal to the maximum. Sorting runs on
+the diagnostic reader after releasing the history lock. These installation
+statistics cannot identify a particular intent or be summed across phases.
+
 For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
 `OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
 application and COMMIT separately. `apply_us` includes local receipt work and
@@ -269,6 +281,22 @@ durations and identify reuse of a selected witness. Rate snapshots count
 completed local waits, cumulative wait microseconds and late wakeups across
 the shared rate backend. Concurrent waits overlap.
 
+For contract Execute, debug events under `execution.admission` identify
+planning, preparation, quote binding, census, conversion snapshot, reserve,
+post-HELD observations, BEGIN_POST, sequence inspection, local claims and
+venue submission in the trade span. Each completed call reports elapsed
+and remaining microseconds, expiry and whether it returned an error. Read
+the durable outcome to distinguish a denial or unknown result from success.
+A cancelled future can lack a completion event.
+
+The pending-algo inventory checks the earliest possible admission of its
+last required GET against the original deadline. An impossible batch returns
+local rate evidence before consuming slots. A feasible batch still competes
+for each slot. The same deadline bounds HTTP reads. Neither a partial
+inventory nor a pre-HELD snapshot supplies post-HELD authorization. A guard
+timeout before consuming the send claim follows durable unsent resolution.
+Once transport starts, a timeout can leave the outcome unknown.
+
 Run `cargo run --locked -p okx-native-finance-check -- --known --samples 2`
 on a clean tree with the repository's Node dependencies installed. Inspect
 each sample's `owner_workload.transfer_totals_us` alongside the raw 64
@@ -277,3 +305,12 @@ Queue totals across callers overlap. The debug workload has a 240 s ceiling
 and a 180 s target. Known-witness runs report PARTIAL. Full resource acceptance
 requires the supported direct-process counters. Two runs cannot establish
 a whole-suite p95 or a live trading latency guarantee.
+
+For three consecutive full attempts on Windows use
+`cargo run --locked -p okx-native-finance-check -- --samples 3`.
+Save stdout outside the repository. The collector binds all attempts to
+one clean HEAD and tree, requires the complete roster and resource limits
+on each attempt and stops on the first failure. Inspect `requested_samples`,
+`samples` and `overall` together. An earlier successful sample cannot replace
+a later failed attempt. The median excludes builds. A three-run report
+does not estimate whole-suite p95.

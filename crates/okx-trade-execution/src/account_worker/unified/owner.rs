@@ -10,13 +10,10 @@ use super::{apply_original_unified_finance_transaction, require_verified_live_fi
 use crate::{AccountStore, StoreError, StoreResult};
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        mpsc::{SyncSender, sync_channel},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 mod queue;
 mod write;
 pub(super) use write::WritePhases;
@@ -24,7 +21,7 @@ pub(super) use write::WritePhases;
 type FinanceJob = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 
 pub(super) struct FinanceWorkerOwner {
-    sender: SyncSender<FinanceJob>,
+    sender: mpsc::Sender<FinanceJob>,
     terminated: watch::Receiver<bool>,
     shutdown_phase: watch::Receiver<crate::account_worker::FinanceShutdownPhase>,
     timings: Arc<super::super::SqlTimingCounters>,
@@ -100,7 +97,7 @@ impl UnifiedFinanceHandle {
         if !runtime_root.is_absolute() || installation.is_empty() {
             return Err(StoreError::Invalid("UNIFIED_FINANCE_OWNER_SCOPE_INVALID"));
         }
-        let (sender, receiver) = sync_channel::<FinanceJob>(128);
+        let (sender, mut receiver) = mpsc::channel::<FinanceJob>(128);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (terminated_tx, terminated_rx) = watch::channel(false);
         use crate::account_worker::FinanceShutdownPhase;
@@ -123,7 +120,7 @@ impl UnifiedFinanceHandle {
                     }
                 };
                 let _ = ready_tx.send(Ok(()));
-                while let Ok(job) = receiver.recv() {
+                while let Some(job) = receiver.blocking_recv() {
                     job(&mut db);
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
@@ -1107,7 +1104,7 @@ impl UnifiedFinanceHandle {
 mod unified_finance_queue_contract_tests {
     use super::*;
 
-    fn offline_owner(sender: SyncSender<FinanceJob>) -> UnifiedFinanceHandle {
+    fn offline_owner(sender: mpsc::Sender<FinanceJob>) -> UnifiedFinanceHandle {
         let (_, terminated) = watch::channel(false);
         let (_, shutdown_phase) =
             watch::channel(crate::account_worker::FinanceShutdownPhase::ReceivingJobs);
@@ -1124,7 +1121,7 @@ mod unified_finance_queue_contract_tests {
 
     #[tokio::test]
     async fn expired_before_enqueue_never_enters_writer() {
-        let (sender, receiver) = sync_channel::<FinanceJob>(1);
+        let (sender, mut receiver) = mpsc::channel::<FinanceJob>(1);
         let owner = offline_owner(sender);
         let error = owner
             .submit_before(
@@ -1139,13 +1136,13 @@ mod unified_finance_queue_contract_tests {
         ));
         assert!(matches!(
             receiver.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
+            Err(mpsc::error::TryRecvError::Empty)
         ));
     }
 
     #[tokio::test]
     async fn full_and_disconnected_queue_are_definite_pre_acceptance_failures() {
-        let (sender, receiver) = sync_channel::<FinanceJob>(1);
+        let (sender, receiver) = mpsc::channel::<FinanceJob>(1);
         let owner = offline_owner(sender.clone());
         assert!(sender.try_send(Box::new(|_| {})).is_ok());
         assert!(matches!(
@@ -1165,9 +1162,9 @@ mod unified_finance_queue_contract_tests {
 
     #[tokio::test]
     async fn accepted_then_lost_sql_reply_is_unknown_not_a_retry_permission() {
-        let (sender, receiver) = sync_channel::<FinanceJob>(1);
+        let (sender, mut receiver) = mpsc::channel::<FinanceJob>(1);
         let worker = std::thread::spawn(move || {
-            let accepted = receiver.recv().expect("queued job");
+            let accepted = receiver.blocking_recv().expect("queued job");
             // Emulate worker termination after admission but before a result.
             // A caller cannot infer whether a prior COMMIT took place.
             drop(accepted);
@@ -1186,12 +1183,12 @@ mod unified_finance_queue_contract_tests {
 
     #[tokio::test]
     async fn one_sql_fifo_preserves_interleaved_account_order() {
-        let (sender, receiver) = sync_channel::<FinanceJob>(2);
+        let (sender, mut receiver) = mpsc::channel::<FinanceJob>(2);
         let worker = std::thread::spawn(move || {
             let mut db = rusqlite::Connection::open_in_memory().unwrap();
             db.execute_batch("CREATE TABLE observed(account TEXT NOT NULL)")
                 .unwrap();
-            while let Ok(job) = receiver.recv() {
+            while let Some(job) = receiver.blocking_recv() {
                 job(&mut db);
             }
             db.query_row(
