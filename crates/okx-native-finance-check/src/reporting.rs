@@ -1,7 +1,7 @@
 //! Failure reporting only: observations here can never grant full acceptance.
 use super::{CONTRACTS, Witnesses};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 pub(super) fn record_verified(report: &mut Value, verified: &Witnesses) {
     report["observed_witnesses"] = json!(
@@ -340,9 +340,7 @@ fn known_teardown_owner_phase(phase: &str) -> Option<&'static str> {
 fn teardown_owner_phase(section: &str) -> Option<&'static str> {
     let mut phases = section
         .lines()
-        .filter_map(|line| {
-            line.strip_prefix("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) ")
-        })
+        .filter_map(|line| line.strip_prefix("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) "))
         .map(|marker| {
             let (_, phase) = marker.rsplit_once(" owner_phase=")?;
             known_teardown_owner_phase(phase)
@@ -781,7 +779,6 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                 site["column"].as_u64(),
             ) && valid_panic_coordinates(line, column)
             {
-                use std::fmt::Write as _;
                 let _ = write!(diagnostic, " site={file}:{line}:{column}");
                 if file == "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
                     && let Some(reason) = failed["opening_reason"]
