@@ -229,7 +229,8 @@ pub(super) fn open(
         }
         // Keep SQLite's normal WAL allocation reuse during active writes.
         // A zero limit here truncates on the first commit after a WAL reset,
-        // forcing later growth. Only the shutdown owner requests truncation.
+        // forcing later growth. The shutdown owner verifies a final explicit
+        // TRUNCATE checkpoint after the queue is drained.
         db.pragma_update(None, "journal_size_limit", -1_i64)?;
     }
     Ok((db, writer, mode_lease))

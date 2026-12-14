@@ -17,6 +17,8 @@ struct SqlTimingCounters {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceShutdownPhase {
     ReceivingJobs,
+    CheckpointingWal,
+    ConfiguringSqliteClose,
     ClosingSqlite,
     ReleasingWriterLease,
     ReleasingAuthorityLease,

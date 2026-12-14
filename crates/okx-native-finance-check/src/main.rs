@@ -850,10 +850,7 @@ mod timing_tests {
             CLOCK_SENSITIVE_AGENT_WITNESSES.len()
         );
         for name in CLOCK_SENSITIVE_AGENT_WITNESSES {
-            assert_eq!(
-                actual[2].names.contains(name),
-                contended_owner_family(name)
-            );
+            assert_eq!(actual[2].names.contains(name), contended_owner_family(name));
             assert_ne!(
                 actual[1].names.contains(name),
                 actual[2].names.contains(name)

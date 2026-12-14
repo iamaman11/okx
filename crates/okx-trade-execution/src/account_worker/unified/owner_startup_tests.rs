@@ -134,6 +134,49 @@ async fn risk_book_contract_new_owner_exact_replay_reopen_and_no_trade_permissio
 }
 
 #[tokio::test]
+async fn native_final_checkpoint_refuses_an_active_sqlite_reader() {
+    let root = fresh_root();
+    let owner = UnifiedFinanceHandle::initialize_new(root.clone(), request())
+        .await
+        .unwrap();
+    let path = root.join("finance/finance.sqlite");
+    assert!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let reader = rusqlite::Connection::open_with_flags(path, flags).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let count: i64 = reader
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+        .unwrap();
+    assert!(count > 0);
+    let refused = owner.submit(|db| super::owner::checkpoint_native_wal(db)).await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_BUSY"))
+    ));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    close(owner).await;
+    assert_eq!(
+        std::fs::metadata(root.join("finance/finance.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    let current = UnifiedFinanceHandle::open_native(root.clone(), request().installation_id)
+        .await
+        .unwrap();
+    let receipt = current.installation_receipt(deadline()).await.unwrap();
+    assert_eq!(receipt.installation_id, request().installation_id);
+    close(current).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn risk_book_contract_new_owner_refuses_unknown_file_and_old_state_without_reset() {
     let root = fresh_root();
     std::fs::create_dir(root.join("finance")).unwrap();

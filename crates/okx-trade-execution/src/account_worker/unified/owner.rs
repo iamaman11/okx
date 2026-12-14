@@ -26,6 +26,22 @@ pub(super) struct FinanceWorkerOwner {
     timings: Arc<super::super::SqlTimingCounters>,
 }
 
+/// Complete the final Native checkpoint under the original writer lease.
+/// SQLite returns BUSY in the result row even when the SQL statement succeeds.
+pub(super) fn checkpoint_native_wal(db: &rusqlite::Connection) -> StoreResult<()> {
+    let (busy, log, checkpointed): (i64, i64, i64) =
+        db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_BUSY"));
+    }
+    if log != 0 || checkpointed != 0 {
+        return Err(StoreError::Invalid("FINANCE_FINAL_CHECKPOINT_UNVERIFIED"));
+    }
+    Ok(())
+}
+
 impl UnifiedFinanceHandle {
     pub async fn open_stopped_import(
         runtime_root: PathBuf,
@@ -108,16 +124,41 @@ impl UnifiedFinanceHandle {
                 }
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
-                phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
                 let close_started = Instant::now();
-                // Only shutdown needs to shrink a successfully checkpointed
-                // persistent WAL. Keep the existing FULL durability and
-                // SQLite's own last-close checkpoint; never force-delete.
-                if native && let Err(error) = db.pragma_update(None, "journal_size_limit", 0_i64) {
-                    eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=journal_size_limit error={error}");
-                    return;
+                let mut checkpoint_time = Duration::ZERO;
+                let mut configure_time = Duration::ZERO;
+                if native {
+                    // Drain already completed. Preserve FULL durability and
+                    // the persistent WAL files; require SQLite's own explicit
+                    // successful truncate before claiming a clean shutdown.
+                    phase_tx.send_replace(FinanceShutdownPhase::CheckpointingWal);
+                    let started = Instant::now();
+                    let checkpoint = checkpoint_native_wal(&db);
+                    checkpoint_time = started.elapsed();
+                    if let Err(error) = checkpoint {
+                        eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=checkpoint elapsed_ms={} error={error}", checkpoint_time.as_millis());
+                        return;
+                    }
+                    // No more writes can occur. Do not repeat a checkpoint
+                    // inside sqlite3_close after its verified completion.
+                    phase_tx.send_replace(FinanceShutdownPhase::ConfiguringSqliteClose);
+                    let started = Instant::now();
+                    use rusqlite::config::DbConfig;
+                    match db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error=FINANCE_CLOSE_CONFIG_UNVERIFIED");
+                            return;
+                        }
+                        Err(error) => {
+                            eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close_config error={error}");
+                            return;
+                        }
+                    }
+                    configure_time = started.elapsed();
                 }
-                let configured = close_started.elapsed();
+                phase_tx.send_replace(FinanceShutdownPhase::ClosingSqlite);
+                let started = Instant::now();
                 if let Err((connection, error)) = db.close() {
                     eprintln!("OKX_NATIVE_SQL_CLOSE_V1 status=FAILED stage=close error={error}");
                     drop(connection);
@@ -126,10 +167,11 @@ impl UnifiedFinanceHandle {
                 let elapsed = close_started.elapsed();
                 if elapsed >= Duration::from_millis(250) {
                     eprintln!(
-                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={}",
-                        configured.as_millis(),
-                        elapsed.saturating_sub(configured).as_millis(),
-                        elapsed.as_millis()
+                        "OKX_NATIVE_SQL_CLOSE_V1 status=COMPLETED configure_ms={} close_ms={} total_ms={} checkpoint_ms={}",
+                        configure_time.as_millis(),
+                        started.elapsed().as_millis(),
+                        elapsed.as_millis(),
+                        checkpoint_time.as_millis()
                     );
                 }
                 phase_tx.send_replace(FinanceShutdownPhase::ReleasingWriterLease);

@@ -453,6 +453,8 @@ fn immediate_panic_site(
 fn known_teardown_owner_phase(phase: &str) -> Option<&'static str> {
     [
         "ReceivingJobs",
+        "CheckpointingWal",
+        "ConfiguringSqliteClose",
         "ClosingSqlite",
         "ReleasingWriterLease",
         "ReleasingAuthorityLease",
@@ -462,14 +464,30 @@ fn known_teardown_owner_phase(phase: &str) -> Option<&'static str> {
     .find(|known| *known == phase)
 }
 
+fn teardown_marker(marker: &str) -> Option<&'static str> {
+    let marker = marker.strip_prefix("stage=")?;
+    let (stage, marker) = marker.split_once(" elapsed_ms=")?;
+    if stage.is_empty()
+        || stage.len() > 64
+        || !stage.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
+        return None;
+    }
+    let (elapsed, phase) = marker.split_once(" owner_phase=")?;
+    if elapsed.is_empty()
+        || !elapsed.bytes().all(|b| b.is_ascii_digit())
+        || elapsed.parse::<u64>().ok()? > 3_600_000
+    {
+        return None;
+    }
+    known_teardown_owner_phase(phase)
+}
+
 fn teardown_owner_phase(section: &str) -> Option<&'static str> {
     let mut phases = section
         .lines()
         .filter_map(|line| line.strip_prefix("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) "))
-        .map(|marker| {
-            let (_, phase) = marker.rsplit_once(" owner_phase=")?;
-            known_teardown_owner_phase(phase)
-        });
+        .map(teardown_marker);
     let phase = phases.next()??;
     phases.all(|other| other == Some(phase)).then_some(phase)
 }
@@ -819,6 +837,14 @@ fn timeout_phase(section: &str) -> TimeoutPhase {
             }
             "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())"
             | "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())" => {
+                TimeoutPhase::Teardown
+            }
+            marker
+                if marker
+                    .strip_prefix("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) ")
+                    .and_then(teardown_marker)
+                    .is_some() =>
+            {
                 TimeoutPhase::Teardown
             }
             _ => continue,
@@ -1453,6 +1479,14 @@ mod tests {
             (
                 "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())",
                 "TEST_TEARDOWN_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) stage=reserve_recovery_reopen elapsed_ms=3016 owner_phase=CheckpointingWal",
+                "TEST_TEARDOWN_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) stage=fixture elapsed_ms=-1 owner_phase=ClosingSqlite",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
             ),
             (
                 "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())",
