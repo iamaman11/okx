@@ -85,6 +85,15 @@ async fn risk_book_contract_native_public_b_status_and_cancel_leave_blocked_a_he
                 entered.expect("actual account fee read must block only after its original HELD");
             }
             result = &mut caller => {
+                let reason = match &result {
+                    Ok(Ok(wire)) => wire["data"]["primary_reason"]
+                        .as_str()
+                        .or_else(|| wire["reason_code"].as_str()),
+                    Ok(Err(reason)) => Some(reason.as_str()),
+                    Err(_) => None,
+                }
+                .unwrap_or("FAIRNESS_RESULT_REASON_MISSING");
+                eprintln!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}");
                 panic!("account {label} returned before its original HELD fee gate: {result:?}");
             }
         }

@@ -46,6 +46,10 @@ pub(super) fn record_failures(
             if !queue.is_empty() {
                 row["sql_queue_events"] = json!(queue);
             }
+            let phases = write_phase_evidence(section);
+            if !phases.is_empty() {
+                row["sql_write_phases"] = json!(phases);
+            }
         }
         if let Some((file, line, column)) = panic_site(text, test) {
             row["panic_site"] = json!({"file":file,"line":line,"column":column});
@@ -72,6 +76,8 @@ pub(super) fn record_failures(
                 "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs"
                     | "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs"
                     | "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs"
+                    | "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs"
             ) && let Some(reason) = lifecycle_failure_reason(text, test)
             {
                 row["lifecycle_reason"] = json!(reason);
@@ -222,6 +228,45 @@ fn queue_evidence(section: &str) -> Vec<Value> {
     events.into_iter().collect()
 }
 
+// The owner already measures each write phase, including physical COMMIT.
+// Keep exact bounded numeric fields; never publish an unrecognized payload.
+fn write_phase_event(line: &str) -> Option<Value> {
+    let mut fields = line
+        .strip_prefix("OKX_FINANCE_WRITE_PHASE_V1 operation=")?
+        .split(' ');
+    let operation = match fields.next()? {
+        "refresh_campaign_entry_readiness" => "refresh_campaign_entry_readiness",
+        "seal_captured_campaign_baseline" => "seal_captured_campaign_baseline",
+        name if name.starts_with("write.") => queue_operation(name)?,
+        _ => return None,
+    };
+    let begin = queue_ms(fields.next()?, "begin_ms=")?;
+    let permission = queue_ms(fields.next()?, "permission_ms=")?;
+    let apply = queue_ms(fields.next()?, "apply_ms=")?;
+    let commit = queue_ms(fields.next()?, "commit_ms=")?;
+    let success = match fields.next()? {
+        "success=true" => true,
+        "success=false" => false,
+        _ => return None,
+    };
+    fields.next().is_none().then_some(json!({
+        "operation":operation,"begin_ms":begin,"permission_ms":permission,
+        "apply_ms":apply,"commit_ms":commit,"success":success
+    }))
+}
+
+fn write_phase_evidence(section: &str) -> Vec<Value> {
+    const MAX_EVENTS: usize = 16;
+    let mut events = std::collections::VecDeque::with_capacity(MAX_EVENTS);
+    for event in section.lines().filter_map(write_phase_event) {
+        if events.len() == MAX_EVENTS {
+            events.pop_front();
+        }
+        events.push_back(event);
+    }
+    events.into_iter().collect()
+}
+
 /// A killed libtest group may never print the failed witness's captured
 /// section. Preserve the observed group-wide stderr events separately;
 /// never attribute them to a particular witness or grant partial PASS.
@@ -274,6 +319,7 @@ pub(super) fn record_group_failure_evidence(
         "quality":"GROUP_OBSERVATION_NOT_WITNESS_ATTRIBUTION_OR_PASS",
         "witnesses_without_terminal_line":incomplete,
         "sql_queue_events":events,
+        "sql_write_phases":write_phase_evidence(stderr),
     });
 }
 
@@ -588,6 +634,7 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
         "INTENT_EXPOSURE_REMAINS",
         "UNIFIED_FINANCE_QUEUE_DEADLINE",
         "UNIFIED_FINANCE_QUEUE_FULL",
+        "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
         "COMMAND_EXPIRED",
         "EXCHANGE_POST_OUTCOME_UNKNOWN",
     ];
@@ -1064,6 +1111,47 @@ mod tests {
         assert_eq!(rows[14]["previous_owner_ms"], 3330);
         assert_eq!(rows[15]["phase"], "BEFORE_ENQUEUE");
         assert_eq!(rows[15]["operation"], "configured_campaign");
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        assert_eq!(report["overall"], "FAIL");
+    }
+
+    #[test]
+    fn write_phases_preserve_commit_latency_without_raw_output() {
+        let test = "native::write_phase_failure";
+        let mut output = format!("test {test} ... FAILED\n---- {test} stdout ----\n");
+        let nav = "OKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=1 permission_ms=2 apply_ms=4 commit_ms=2176 success=true";
+        let readiness = "OKX_FINANCE_WRITE_PHASE_V1 operation=refresh_campaign_entry_readiness begin_ms=0 permission_ms=0 apply_ms=3 commit_ms=1520 success=false";
+        for _ in 0..20 {
+            output.push_str(nav);
+            output.push('\n');
+        }
+        output.push_str(readiness);
+        output.push('\n');
+        for malformed in [
+            nav.replace("write.ProjectAccountNav", "write.SECRET_ACCOUNT"),
+            nav.replace("commit_ms=2176", "commit_ms=-1"),
+            nav.replace("commit_ms=2176", "commit_ms=3600001"),
+            format!("{nav} secret=SECRET_ACCOUNT"),
+        ] {
+            output.push_str(&malformed);
+            output.push('\n');
+        }
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        let rows = report["failed_witnesses"][0]["sql_write_phases"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 16);
+        assert_eq!(rows[14]["operation"], "write.ProjectAccountNav");
+        assert_eq!(rows[14]["commit_ms"], 2176);
+        assert_eq!(rows[15]["operation"], "refresh_campaign_entry_readiness");
+        assert_eq!(rows[15]["apply_ms"], 3);
+        assert_eq!(rows[15]["success"], false);
         assert!(!report.to_string().contains("SECRET_ACCOUNT"));
         assert_eq!(report["overall"], "FAIL");
     }

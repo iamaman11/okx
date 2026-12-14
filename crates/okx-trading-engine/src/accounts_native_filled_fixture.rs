@@ -338,7 +338,7 @@ pub(super) async fn opened_market_with_public_client(
         .trade
         .update_governance(&fixture.authority)
         .await
-        .unwrap();
+        .unwrap_or_else(|reason| panic!("NATIVE_FINANCE_ENTRY_FAILED reason={reason}"));
     (stop, task, socket, public)
 }
 

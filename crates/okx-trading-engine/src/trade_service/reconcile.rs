@@ -226,14 +226,12 @@ async fn read_entry_fill_evidence(
                             .intent_fee_bill_evidence(deadline(), bill_id, through)
                             .await
                         {
-                            Ok(billed) => {
-                                EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
-                                    scope: "USDT_fee_bill_source_link_only",
-                                    final_bill_and_margin_debit_proven: false,
-                                    all_in_entry_cost_proven: false,
-                                    source: billed,
-                                }
-                            }
+                            Ok(billed) => EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+                                scope: "USDT_fee_bill_source_link_only",
+                                final_bill_and_margin_debit_proven: false,
+                                all_in_entry_cost_proven: false,
+                                source: billed,
+                            },
                             Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
                                 scope: "USDT_fill_notional_and_fee_only",
                                 all_in_entry_cost_proven: false,
