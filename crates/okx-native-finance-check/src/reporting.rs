@@ -272,6 +272,45 @@ fn write_phase_evidence(section: &str) -> Vec<Value> {
     events.into_iter().collect()
 }
 
+/// Only called with the exact successfully verified capture section.
+/// Counts and maxima cover all recognized slow events, while the original
+/// last-16 records bound the size of the public evidence for each witness.
+pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<String>) -> Value {
+    let mut rows = Vec::new();
+    for test in verified {
+        let heading = format!("---- {test} stdout ----");
+        let section = captured
+            .lines()
+            .skip_while(|line| *line != heading)
+            .skip(1)
+            .take_while(|line| !line.starts_with("---- "));
+        let queue: Vec<_> = section.clone().filter_map(queue_event).collect();
+        let phases: Vec<_> = section.filter_map(write_phase_event).collect();
+        if queue.is_empty() && phases.is_empty() {
+            continue;
+        }
+        let max_field = |events: &[Value], field: &str| {
+            events.iter().filter_map(|row| row[field].as_u64()).max()
+        };
+        rows.push(json!({
+            "test":test,
+            "queue_event_count":queue.len(),
+            "write_phase_event_count":phases.len(),
+            "max_queue_ms":max_field(&queue,"queue_ms"),
+            "max_owner_ms":max_field(&queue,"owner_ms"),
+            "max_commit_ms":max_field(&phases,"commit_ms"),
+            "sql_queue_events":&queue[queue.len().saturating_sub(16)..],
+            "sql_write_phases":&phases[phases.len().saturating_sub(16)..]
+        }));
+    }
+    json!({
+        "quality":"VERIFIED_LIBTEST_SUCCESS_SLOW_EVENT_OBSERVATIONS_ONLY",
+        "slow_event_threshold_ms":250,
+        "verified_witness_count":verified.len(),
+        "witnesses_with_recognized_events":rows
+    })
+}
+
 /// A killed libtest group may never print the failed witness's captured
 /// section. Preserve the observed group-wide stderr events separately;
 /// never attribute them to a particular witness or grant partial PASS.
@@ -1119,6 +1158,28 @@ mod tests {
         assert_eq!(rows[15]["operation"], "configured_campaign");
         assert!(!report.to_string().contains("SECRET_ACCOUNT"));
         assert_eq!(report["overall"], "FAIL");
+    }
+
+    #[test]
+    fn successful_observations_preserve_maximum_before_bounded_event_tail() {
+        let test = "native::ok";
+        let mut captured = format!("---- {test} stdout ----\n");
+        captured.push_str("OKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=0 permission_ms=0 apply_ms=1 commit_ms=2300 success=true\n");
+        for _ in 0..20 {
+            captured.push_str("OKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=0 permission_ms=0 apply_ms=1 commit_ms=300 success=true\n");
+        }
+        captured.push_str("SECRET_ACCOUNT\n---- foreign::test stdout ----\nOKX_FINANCE_WRITE_PHASE_V1 operation=write.ProjectAccountNav begin_ms=0 permission_ms=0 apply_ms=1 commit_ms=9999 success=true\n");
+        let verified = BTreeSet::from([test.to_owned(), "native::quiet".into()]);
+        let report = successful_sql_observations(&captured, &verified);
+        assert_eq!(report["verified_witness_count"], 2);
+        let rows = report["witnesses_with_recognized_events"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["test"], test);
+        assert_eq!(rows[0]["max_commit_ms"], 2300);
+        assert_eq!(rows[0]["write_phase_event_count"], 21);
+        assert_eq!(rows[0]["sql_write_phases"].as_array().unwrap().len(), 16);
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        assert!(!report.to_string().contains("foreign::test"));
     }
 
     #[test]

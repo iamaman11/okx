@@ -20,7 +20,7 @@ use std::{
 use tokio::process::Command;
 use verify::{
     absent_umbrellas, artifacts, collector_sources_match, incomplete, manifest_json, selected,
-    verify_output,
+    verify_captured_success_output, verify_output,
 };
 
 const PACKAGES: [&str; 4] = [
@@ -386,6 +386,11 @@ async fn execute(
                         &thread_count,
                     ])
                     .args(&group.names);
+                if group.label == "clock_sensitive" {
+                    // Capture successful slow SQL phases without changing
+                    // the witness schedule, deadlines or original proof.
+                    cmd.arg("--show-output");
+                }
                 cmd.env(
                     "OKX_NATIVE_ACCEPTANCE_RUN_ID",
                     report["run_id"].as_str().unwrap(),
@@ -444,7 +449,18 @@ async fn execute(
                 if !out.success {
                     return Err(out.failure.unwrap_or("LIBTEST_PROCESS_FAILED"));
                 }
-                let verified = verify_output(&out.stdout, &group.names).inspect_err(|code| {
+                let verified = if group.label == "clock_sensitive" {
+                    verify_captured_success_output(&out.stdout, &group.names).map(
+                        |(verified, captured)| {
+                            report["clock_sensitive_sql_observations"] =
+                                reporting::successful_sql_observations(captured, &verified);
+                            verified
+                        },
+                    )
+                } else {
+                    verify_output(&out.stdout, &group.names)
+                }
+                .inspect_err(|code| {
                     failure(
                         report,
                         "libtest_output_verification",
@@ -597,6 +613,7 @@ async fn main() {
             report["stages"] = json!([]);
             report["dependency_fetch_ms"] = Value::Null;
             report["clock_sensitive_phase_timings"] = json!([]);
+            report["clock_sensitive_sql_observations"] = Value::Null;
             report["observed_witnesses"] = json!([]);
             report["failed_witnesses"] = json!([]);
             report["failure"] = Value::Null;
@@ -609,6 +626,7 @@ async fn main() {
                 "runtime_setup_to_teardown_ms":report["runtime_setup_to_teardown_ms"],
                 "stages":report["stages"],"clock_sensitive_phase_timings":report["clock_sensitive_phase_timings"],
                 "owner_workload":report["owner_workload"],
+                "clock_sensitive_sql_observations":report["clock_sensitive_sql_observations"],
                 "resource_budgets":report["resource_budgets"],"executed_witnesses":observed.len()}));
             report["samples"] = json!(measurements);
         }

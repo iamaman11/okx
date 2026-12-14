@@ -596,13 +596,7 @@ async fn cohort_readiness_preserves_completed_account_on_later_scope_refusal() {
         .unwrap();
     assert!(
         owner
-            .verify_campaign_cohort_readiness(
-                deadline(),
-                vec![foreign],
-                campaign(),
-                from,
-                target,
-            )
+            .verify_campaign_cohort_readiness(deadline(), vec![foreign], campaign(), from, target,)
             .await
             .is_err()
     );
