@@ -208,8 +208,8 @@ mod tests {
 
         let mut databases: Vec<_> = (0..OWNERS)
             .map(|index| {
-                let db = Connection::open(root.join(format!("independent-{index}.sqlite")))
-                    .unwrap();
+                let db =
+                    Connection::open(root.join(format!("independent-{index}.sqlite"))).unwrap();
                 db.execute_batch(
                     "PRAGMA journal_mode=WAL;
                      PRAGMA synchronous=FULL;
