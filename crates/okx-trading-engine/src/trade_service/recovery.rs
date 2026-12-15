@@ -2,6 +2,105 @@ use super::*;
 use crate::execution_store::ExecutionStore;
 use std::str::FromStr;
 
+#[derive(Default)]
+pub(super) struct RecoverySchedule {
+    pages: HashMap<String, usize>,
+    attempts: HashMap<(String, String), RecoveryAttempt>,
+}
+struct RecoveryAttempt {
+    count: u8,
+    due: Instant,
+    incident_emitted: bool,
+}
+pub(super) const RECOVERY_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+// One maintenance turn reads at most 16 native intents per account.
+// The SQL API itself supports bounded pages up to 100, without full scans.
+pub(super) const RECOVERY_BATCH: usize = 16;
+impl RecoverySchedule {
+    pub(super) fn page(&self, account: &str) -> usize {
+        *self.pages.get(account).unwrap_or(&0)
+    }
+
+    pub(super) fn advance_page(&mut self, account: &str, offset: usize, len: usize) {
+        self.pages.insert(
+            account.to_owned(),
+            if len == RECOVERY_BATCH && offset < 100_000 - RECOVERY_BATCH {
+                offset + RECOVERY_BATCH
+            } else {
+                0
+            },
+        );
+    }
+
+    pub(super) fn due(&mut self, account: &str, intent: &str, clock: Instant) -> bool {
+        let key = (account.to_owned(), intent.to_owned());
+        // Scheduling metadata is bounded; a pruned entry only causes an
+        // earlier safe readback, never another risk grant or venue POST.
+        if self.attempts.len() >= 16_384 && !self.attempts.contains_key(&key) {
+            self.attempts.retain(|_, value| value.due > clock);
+            if self.attempts.len() >= 16_384 {
+                self.attempts.clear();
+            }
+        }
+        let attempt = self.attempts.entry(key).or_insert(RecoveryAttempt {
+            count: 0,
+            due: clock,
+            incident_emitted: false,
+        });
+        if clock < attempt.due {
+            return false;
+        }
+        let seconds = RECOVERY_DELAYS_SECONDS[usize::from(attempt.count.min(5))];
+        // Stable bounded jitter distributes same-second account recovery
+        // across workers without requiring a new RNG or a persistence layer.
+        let key_digest = Sha256::digest(format!("{account}:{intent}").as_bytes());
+        let jitter_ms = u64::from(key_digest[0]) % 251;
+        attempt.due = clock + Duration::from_millis(seconds * 1_000 + jitter_ms);
+        attempt.count = attempt.count.saturating_add(1);
+        true
+    }
+
+    pub(super) fn observe_campaign_opening(&mut self, campaign: &str, result: &Result<(), String>) {
+        // The next original source capture may complete a normal pending
+        // window. Exponential backoff is for failures, not a moving frontier.
+        // This changes scheduling only: every turn must prove fresh SQL
+        // coverage and identity before it can install or refresh readiness.
+        if result.is_ok()
+            || matches!(result, Err(reason) if reason == "ENTRY_BASELINE_CAPTURE_PENDING")
+        {
+            self.finish("campaign-opening", campaign);
+        }
+    }
+
+    pub(super) fn finish(&mut self, account: &str, intent: &str) {
+        self.attempts
+            .remove(&(account.to_owned(), intent.to_owned()));
+    }
+
+    pub(super) fn overdue_incident(
+        &mut self,
+        account: &str,
+        intent: &str,
+        deadline_ms: i64,
+        now_ms: i64,
+    ) -> bool {
+        if now_ms.saturating_sub(deadline_ms) < 30_000 {
+            return false;
+        }
+        let Some(attempt) = self
+            .attempts
+            .get_mut(&(account.to_owned(), intent.to_owned()))
+        else {
+            return false;
+        };
+        if attempt.incident_emitted {
+            return false;
+        }
+        attempt.incident_emitted = true;
+        true
+    }
+}
+
 // Conservative bound for OKX's short-lived canceled/unfilled order
 // history. An expired archive cannot establish absence of lost POSTs.
 fn verify_recovery_order_history_window(backup: i64, observed: i64) -> Result<(), String> {
@@ -316,6 +415,152 @@ fn commit_recovery(
     store.mark_storage_reconciled(observed, exchange, evidence)
 }
 impl TradeService {
+    pub(super) async fn recovery_turn(&self) {
+        // One existing maintenance owner. The recovery scheduler provides
+        // bounded retry spacing for the campaign, while independent account
+        // capture keeps advancing cursors every two seconds. No archive
+        // history is downloaded from trade.execute or from a new daemon.
+        let observed = self.governance.read().await.snapshot().cloned();
+        if let Some(authority) = observed
+            && authority.state.campaign_entry_limit_usd.is_some()
+        {
+            let due = self.recovery_schedule.lock().await.due(
+                "campaign-opening",
+                &authority.state.campaign_id,
+                Instant::now(),
+            );
+            if due {
+                let until = Instant::now() + Duration::from_secs(4);
+                let result = tokio::time::timeout(Duration::from_secs(4), async {
+                    // After authenticated account connection, the original
+                    // retained policy may now have a complete SQL roster.
+
+                    let applied = self.require_applied_governance(deadline()).await?;
+                    if applied.state != authority.state {
+                        return Err("POLICY_CHANGED".into());
+                    }
+                    self.install_captured_empty_campaign_opening(&applied, until)
+                        .await
+                })
+                .await;
+                match result {
+                    Ok(result) => {
+                        self.recovery_schedule
+                            .lock()
+                            .await
+                            .observe_campaign_opening(&authority.state.campaign_id, &result);
+                        if let Err(reason) = result {
+                            eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason={reason}");
+                        }
+                    }
+                    Err(_) => {
+                        eprintln!("OKX_ENTRY_BASELINE_V1 state=PENDING reason=TIMEOUT");
+                    }
+                }
+            }
+        }
+        use futures_util::{StreamExt, stream};
+        stream::iter(self.accounts.list().await)
+            .for_each_concurrent(4, |config| async move {
+
+                let Some(r) = self.accounts.resolve(&config.alias).await else {
+                    return;
+                };
+                let _ = self.reconcile_restored(&r).await;
+
+                let account = config.account_key.wire();
+                let mut offset = self.recovery_schedule.lock().await.page(&account);
+                let mut result = r
+                    .execution
+                    .store
+                    .recovery_candidates(deadline(), RECOVERY_BATCH, offset)
+                    .await;
+                if result.as_ref().is_ok_and(Vec::is_empty) && offset != 0 {
+                    // The candidate set shrank after successful recovery.
+                    // Wrap rather than starving fresh lower-index entries.
+                    offset = 0;
+                    result = r
+                        .execution
+                        .store
+                        .recovery_candidates(deadline(), RECOVERY_BATCH, 0)
+                        .await;
+                }
+                match result {
+                    Ok(intents) => {
+                        self.recovery_schedule
+                            .lock()
+                            .await
+                            .advance_page(&account, offset, intents.len());
+                        stream::iter(intents)
+                            .for_each_concurrent(2, |intent| {
+                                let r = &r;
+                                let account = account.clone();
+                                async move {
+                                    let scheduled = self
+                                        .recovery_schedule
+                                        .lock()
+                                        .await
+                                        .due(&account, &intent.intent_id, Instant::now());
+                                    if !scheduled {
+                                        return;
+                                    }
+
+                                    // The status owner may reconcile durable SQL and venue
+                                    // facts here. Its typed recovery outcome, not the public
+                                    // JSON projection, decides whether the retry is settled.
+                                    let result = self
+                                        .status_intent_with_recovery(r, &intent.intent_id, None)
+                                        .await;
+
+                                    let settled = result
+                                        .as_ref()
+                                        .is_ok_and(|(_, recovery)| recovery.is_settled());
+                                    let incident = {
+                                        let mut schedule = self.recovery_schedule.lock().await;
+                                        if settled {
+                                            schedule.finish(&account, &intent.intent_id);
+                                            false
+                                        } else {
+                                            schedule.overdue_incident(
+                                                &account,
+                                                &intent.intent_id,
+                                                intent.deadline,
+                                                now(),
+                                            )
+                                        }
+                                    };
+                                    if incident {
+                                        let reason = match &result {
+                                            Ok((_, recovery)) => recovery
+                                                .reason_code()
+                                                .unwrap_or("RECONCILIATION_NOT_TERMINAL"),
+                                            Err(_) => "RECONCILIATION_READBACK_FAILED",
+                                        };
+                                        eprintln!(
+                                            "OKX_RECOVERY_INCIDENT_V1 account={} intent={} reason={} state=UNRESOLVED_OVER_30S",
+                                            account, intent.intent_id, reason
+                                        );
+                                    }
+                                }
+                            })
+                            .await;
+                    }
+                    Err(_) => {
+                        eprintln!(
+                            "OKX_RECOVERY_SCAN_ERROR_V1 account={} state=SQL_READ_FAILED",
+                            account
+                        );
+                    }
+                }
+            })
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn recorded_recovery_turn(&self) {
+        self.recovery_turn().await;
+    }
+
     async fn recovery_central(
         &self,
         state: &CentralGovernanceSnapshot,

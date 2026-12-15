@@ -73,6 +73,7 @@ mod protection_cleanup;
 mod protection_resize;
 mod reconcile;
 mod recovery;
+use recovery::RecoverySchedule;
 mod strategies;
 pub(crate) use strategies::StrategyResult;
 mod strategy_plan;
@@ -134,107 +135,12 @@ struct StrategyTurnObservation {
     next_log_at: Instant,
 }
 
-#[derive(Default)]
-struct RecoverySchedule {
-    pages: HashMap<String, usize>,
-    attempts: HashMap<(String, String), RecoveryAttempt>,
-}
-struct RecoveryAttempt {
-    count: u8,
-    due: Instant,
-    incident_emitted: bool,
-}
-const RECOVERY_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
-// One maintenance turn reads at most 16 native intents per account.
-// The SQL API itself supports bounded pages up to 100, without full scans.
-const RECOVERY_BATCH: usize = 16;
-impl RecoverySchedule {
-    fn page(&self, account: &str) -> usize {
-        *self.pages.get(account).unwrap_or(&0)
-    }
-
-    fn advance_page(&mut self, account: &str, offset: usize, len: usize) {
-        self.pages.insert(
-            account.to_owned(),
-            if len == RECOVERY_BATCH && offset < 100_000 - RECOVERY_BATCH {
-                offset + RECOVERY_BATCH
-            } else {
-                0
-            },
-        );
-    }
-
-    fn due(&mut self, account: &str, intent: &str, clock: Instant) -> bool {
-        let key = (account.to_owned(), intent.to_owned());
-        // Scheduling metadata is bounded; a pruned entry only causes an
-        // earlier safe readback, never another risk grant or venue POST.
-        if self.attempts.len() >= 16_384 && !self.attempts.contains_key(&key) {
-            self.attempts.retain(|_, value| value.due > clock);
-            if self.attempts.len() >= 16_384 {
-                self.attempts.clear();
-            }
-        }
-        let attempt = self.attempts.entry(key).or_insert(RecoveryAttempt {
-            count: 0,
-            due: clock,
-            incident_emitted: false,
-        });
-        if clock < attempt.due {
-            return false;
-        }
-        let seconds = RECOVERY_DELAYS_SECONDS[usize::from(attempt.count.min(5))];
-        // Stable bounded jitter distributes same-second account recovery
-        // across workers without requiring a new RNG or a persistence layer.
-        let key_digest = Sha256::digest(format!("{account}:{intent}").as_bytes());
-        let jitter_ms = u64::from(key_digest[0]) % 251;
-        attempt.due = clock + Duration::from_millis(seconds * 1_000 + jitter_ms);
-        attempt.count = attempt.count.saturating_add(1);
-        true
-    }
-
-    fn observe_campaign_opening(&mut self, campaign: &str, result: &Result<(), String>) {
-        // The next original source capture may complete a normal pending
-        // window. Exponential backoff is for failures, not a moving frontier.
-        // This changes scheduling only: every turn must prove fresh SQL
-        // coverage and identity before it can install or refresh readiness.
-        if result.is_ok()
-            || matches!(result, Err(reason) if reason == "ENTRY_BASELINE_CAPTURE_PENDING")
-        {
-            self.finish("campaign-opening", campaign);
-        }
-    }
-
-    fn finish(&mut self, account: &str, intent: &str) {
-        self.attempts
-            .remove(&(account.to_owned(), intent.to_owned()));
-    }
-
-    fn overdue_incident(
-        &mut self,
-        account: &str,
-        intent: &str,
-        deadline_ms: i64,
-        now_ms: i64,
-    ) -> bool {
-        if now_ms.saturating_sub(deadline_ms) < 30_000 {
-            return false;
-        }
-        let Some(attempt) = self
-            .attempts
-            .get_mut(&(account.to_owned(), intent.to_owned()))
-        else {
-            return false;
-        };
-        if attempt.incident_emitted {
-            return false;
-        }
-        attempt.incident_emitted = true;
-        true
-    }
-}
 #[cfg(test)]
 mod recovery_schedule_tests {
-    use super::*;
+    use super::{
+        recovery::{RECOVERY_BATCH, RECOVERY_DELAYS_SECONDS},
+        *,
+    };
     #[test]
     fn pending_campaign_capture_keeps_next_turn_due_but_failures_back_off() {
         let mut schedule = RecoverySchedule::default();
