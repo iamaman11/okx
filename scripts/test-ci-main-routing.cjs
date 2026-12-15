@@ -22,7 +22,7 @@ const trustedCargoFreshness = fs.readFileSync(path.join(root, '..', '..', 'scrip
 const ipcProcess = fs.readFileSync(path.join(root, '..', '..', 'crates',
   'okx-research-service', 'tests', 'ipc_process.rs'), 'utf8').replaceAll('\r\n', '\n');
 const mainCacheWriter = "${{ github.ref == 'refs/heads/main' }}";
-const warmPrefix = "${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v2-research-sccache' || 'v1-rust' }}";
+const warmPrefix = "${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
 const warmSharedKey = "${{ matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}";
 // Mixed Research+Host must keep its live transport witnesses in the owner
 // runner; Research-only executes them in the separately required IPC runner.
@@ -262,10 +262,10 @@ const nativeCacheJobs = [
   ['trading_engine_isolation_windows', 'v2-rust', 'trading-engine-tests-windows', 'false'],
   ['trading_engine_regressions_windows', 'v2-rust', 'trading-engine-tests-windows', 'false'],
   ['trading_engine_build_windows', 'v1-rust', 'trading-engine-release-windows', 'false'],
-  ['research_ipc_windows', 'v2-research-sccache', 'research-service-windows', 'false'],
-  ['research_clippy_windows', 'v2-research-sccache', 'research-service-windows', 'false'],
-  ['research_service_tests_windows', 'v2-research-sccache', 'research-service-windows', 'false'],
-  ['research_component_release_windows', 'v2-research-sccache', 'research-service-windows', 'false'],
+  ['research_ipc_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
+  ['research_clippy_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
+  ['research_service_tests_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
+  ['research_component_release_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
   ['trusted_main_cache_prime', warmPrefix, warmSharedKey, mainCacheWriter],
 ];
 
@@ -652,9 +652,19 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const researchComponent = job('research_component_release_windows');
   assert.match(audit, /node scripts\/test-research-trusted-cargo-freshness\.cjs/,
     'TRUSTED_CARGO_FRESHNESS_NEGATIVE_FIXTURES_REQUIRED');
-  assert.match(trustedCargoFreshness,
-    /const TRUSTED_MAIN_SEED = 'c95acdbd9fe426f064414661293452e48d2690e1';/,
-    'CARGO_MTIME_TRUST_ANCHOR_MUST_MATCH_ACCEPTED_SEED');
+  assert.doesNotMatch(trustedCargoFreshness, /TRUSTED_MAIN_SEED/,
+    'CARGO_MTIME_MUST_NOT_USE_STALE_HARDCODED_SEED');
+  assert.match(trustedCargoFreshness, /const provenance = readProvenance\(root\)/);
+  assert.match(trustedCargoFreshness, /RESEARCH_CACHE_PROVENANCE_TREE_MISMATCH/);
+  assert.match(trustedCargoFreshness, /RESEARCH_CACHE_PROVENANCE_TRACKED/);
+  assert.match(trustedCargoFreshness, /CACHE_SOURCE_PROVENANCE_MISSING/);
+  const sourceWriter = namedStep('trusted_main_cache_prime',
+    'Bind new Research Cargo cache to exact trusted source');
+  assert.match(sourceWriter, /^        if: matrix\.profile == 'research' && steps\.prime-cache\.outputs\.cache-hit != 'true'$/m);
+  assert.ok(sourceWriter.includes('node scripts/research-trusted-cargo-freshness.cjs record "head=${{ github.sha }}"'));
+  assert.ok(job('trusted_main_cache_prime').indexOf('Bind new Research Cargo cache to exact trusted source') >
+    job('trusted_main_cache_prime').indexOf('RESEARCH_CACHE_SEED_RELEASE_BUILD_FAILED'));
+  assert.ok(job('trusted_main_cache_prime').includes("cache-directories: ${{ matrix.profile == 'research' && '.okx-research-cache-provenance' || '' }}"));
   assert.match(trustedCargoFreshness, /target', profile, 'build', name/,
     'CARGO100_UNIT_FINGERPRINTS_REQUIRED');
   assert.match(trustedCargoFreshness, /checkoutBlobMatches\(fs\.readFileSync\(abs\), info\.sha\)/,
@@ -672,6 +682,8 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     ['research_component_release_windows', 'research-release-cache', 'release', 'release', 'Build self-contained Research-only Windows component'],
   ]) {
     const block = job(id);
+    assert.match(block, /^          cache-directories: \.okx-research-cache-provenance$/m,
+      'RESEARCH_CACHE_SOURCE_MUST_TRAVEL_IN_SAME_ARCHIVE:' + id);
     const marker = `      - name: Retain only byte-identical Research ${label} Cargo fingerprints`;
     const start = block.indexOf(marker);
     const cache = block.indexOf('uses: Swatinem/rust-cache@');
@@ -690,6 +702,10 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   }
   for (const [id, block] of map) {
     if (['research_ipc_windows', 'research_clippy_windows', 'research_service_tests_windows', 'research_component_release_windows'].includes(id)) continue;
+    if (id === 'trusted_main_cache_prime') {
+      assert.equal((block.match(/node scripts\/research-trusted-cargo-freshness\.cjs record/g) || []).length, 1);
+      continue;
+    }
     assert.doesNotMatch(block, /node scripts\/research-trusted-cargo-freshness\.cjs/,
       `TRUSTED_MTIME_FORBIDDEN_IN_UNRELATED_JOB:${id}`);
   }
@@ -789,7 +805,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     if (['research_ipc_windows', 'research_clippy_windows', 'research_service_tests_windows', 'research_component_release_windows'].includes(id)) continue;
     assert.doesNotMatch(job(id), /CARGO_LOG/, `FINGERPRINT_MUST_NOT_SCOPE_TO_OTHER_NATIVE_JOB:${id}`);
   }
-  assert.match(research, /prefix-key: v2-research-sccache/);
+  assert.match(research, /prefix-key: v3-research-sccache/);
   assert.match(research, /shared-key: research-service-windows/);
   assert.match(research, /save-if: false/,
     'PR_RESEARCH_CANNOT_WRITE_REUSABLE_ACCEPTED_MAIN_CACHE');
