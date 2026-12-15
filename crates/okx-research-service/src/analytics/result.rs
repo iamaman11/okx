@@ -3153,7 +3153,7 @@ impl AnalyticsService {
             kind: "market",
             result_artifact: &leaf_artifact,
             total_rows: root.total_rows,
-            sources: &root.sources,
+            sources: root.sources(),
             read_data_via: &["trades"],
         };
         let metadata = MarketResultMetadata {

@@ -1109,6 +1109,10 @@ pub(in crate::analytics) struct MarketPages {
 }
 
 impl MarketPages {
+    pub(in crate::analytics) fn sources(&self) -> &[okx_analysis::query_plan::Source] {
+        &self.sources
+    }
+
     pub(in crate::analytics) fn validate_row(&self, row: &MarketRow) -> Result<(), String> {
         row.validate_for_sources(&self.sources)
     }
