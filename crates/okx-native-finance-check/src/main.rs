@@ -137,6 +137,18 @@ impl LibtestGroup {
 }
 
 fn contended_owner_family(name: &str) -> bool {
+    // Ready 49450463966 and 49453363799: the long multi-origin Reduce
+    // scenario refused its positive Add before POST. The latter original
+    // SQL snapshot measured NAV age 5092ms (unchanged 5000ms limit).
+    // All four multi-origin directions share the same multi-entry fixture,
+    // with independent durable capture/readiness/reserve transactions.
+    // Isolate this family from unrelated four-way fixture writers without
+    // changing any in-witness concurrency or shared acceptance deadline.
+    if name.split("::").nth(2) == Some("native_add")
+        && name.ends_with("_reduce_across_two_original_orders")
+    {
+        return true;
+    }
     matches!(
         name.split("::").nth(2),
         Some(
@@ -904,6 +916,22 @@ mod timing_tests {
         let public_add = "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment";
         assert!(!actual[0].names.contains(public_add));
         assert!(actual[1].names.contains(public_add));
+        // All four multi-origin variants must run with bounded independent
+        // writer contention; none may disappear or move to the ordinary group.
+        let multi_origin: Vec<_> = CLOCK_SENSITIVE_AGENT_WITNESSES
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.split("::").nth(2) == Some("native_add")
+                    && name.ends_with("_reduce_across_two_original_orders")
+            })
+            .collect();
+        assert_eq!(multi_origin.len(), 4);
+        for name in multi_origin {
+            assert!(actual[2].names.contains(name));
+            assert!(!actual[1].names.contains(name));
+            assert!(!actual[0].names.contains(name));
+        }
         let public_b = "accounts::native_trade_contracts::native_public_cohort::risk_book_contract_native_public_b_uses_remaining_budget_after_a_settlement";
         assert!(!actual[0].names.contains(public_b));
         assert!(actual[2].names.contains(public_b));
