@@ -179,8 +179,7 @@ impl BenchmarkRoot {
         match (speedup, s.median_speedup_4_vs_1) {
             (None, None) => {}
             (Some(expected), Some(actual))
-                if actual.is_finite()
-                    && (expected - actual).abs() <= expected.abs() * 1e-12 => {}
+                if actual.is_finite() && (expected - actual).abs() <= expected.abs() * 1e-12 => {}
             _ => return Err(BAD.into()),
         }
         Ok(())
@@ -310,10 +309,7 @@ pub(super) async fn run(
     let mut expected_hashes: Option<Vec<String>> = None;
     let mut measured = before;
     let mut peak_working_set_bytes = before.peak_resident_bytes;
-    for requested_workers in PROFILES
-        .into_iter()
-        .filter(|count| *count <= cpu_workers)
-    {
+    for requested_workers in PROFILES.into_iter().filter(|count| *count <= cpu_workers) {
         let mut raw_ms = Vec::with_capacity(SAMPLES);
         for iteration in 0..(WARMUPS + SAMPLES) {
             if cancel.load(Ordering::Acquire) {
@@ -530,12 +526,17 @@ mod tests {
             .unwrap();
         service
             .jobs
-            .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+            .update(
+                &job.id,
+                jobs::State::Completed,
+                Some(artifact.clone()),
+                None,
+            )
             .unwrap();
         drop(service);
         let source = crate::independent_source::test_support::RecordedGet::new(Vec::new());
-        let service = super::super::AnalyticsService::new(directory.clone(), source.client())
-            .unwrap();
+        let service =
+            super::super::AnalyticsService::new(directory.clone(), source.client()).unwrap();
         for view in [ResearchResultView::Summary, ResearchResultView::Export] {
             let page = service
                 .research(ResearchRequest::Result {
@@ -590,7 +591,9 @@ mod tests {
         root.summary.profiles_not_evaluated.clear();
         assert_eq!(root.validate().unwrap_err(), BAD);
         let mut root = fixture();
-        root.summary.process_memory_observation.hard_process_rss_limit_enforced = true;
+        root.summary
+            .process_memory_observation
+            .hard_process_rss_limit_enforced = true;
         assert_eq!(root.validate().unwrap_err(), BAD);
         let mut root = fixture();
         root.summary.median_speedup_4_vs_1 = Some(8.0);
