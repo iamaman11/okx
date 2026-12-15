@@ -379,12 +379,14 @@ pub(crate) async fn install_fixture_opening(fixture: &NativeFixture) {
     // a newer moving frontier, or assume account A certifies account B.
     let mut source_turns = Vec::new();
     for control in &fixture.authority.state.accounts {
-        if control.environment
-            != okx_ipc_contracts::account_governance::AccountEnvironment::Real
-        {
+        if control.environment != okx_ipc_contracts::account_governance::AccountEnvironment::Real {
             continue;
         }
-        let account = fixture.registry.resolve(&control.account_key).await.unwrap();
+        let account = fixture
+            .registry
+            .resolve(&control.account_key)
+            .await
+            .unwrap();
         source_turns.push(account.recorded_capture_completed.subscribe());
     }
     assert!(!source_turns.is_empty());
