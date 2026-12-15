@@ -144,7 +144,9 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
                 "exchange-explicit-rejection",
                 8,
             ),
-            Err(StoreError::Invalid("ORDER_REJECTION_CONFLICTS_WITH_SIGNED_FILL"))
+            Err(StoreError::Invalid(
+                "ORDER_REJECTION_CONFLICTS_WITH_SIGNED_FILL"
+            ))
         ));
         assert_eq!(
             tx.total_changes(),

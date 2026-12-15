@@ -218,6 +218,68 @@ fn risk_book_contract_trade_identity_lookup_and_lots_are_scoped_read_only() {
         before,
         "lookups cannot create facts or advance financial state"
     );
+    // The scoped production SQL rule must preserve the same terminal
+    // invariants as the original single-account rule. A sibling can have
+    // identical client/order IDs without sharing A's terminal state.
+    let scope = Some(("installation", "trade-read-A"));
+    assert!(
+        AccountStore::record_order_readback_sql(
+            &tx,
+            scope,
+            "intent",
+            "venue-order",
+            IntentState::Filled,
+            Decimal::ONE,
+            11,
+        )
+        .unwrap()
+    );
+    let before = tx.total_changes();
+    let terminal = AccountStore::operation_sql(&tx, scope, "terminal:intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.kind, "TERMINAL");
+    assert_eq!(terminal.result_ref, "authenticated-order-readback");
+    assert!(
+        !AccountStore::record_order_readback_sql(
+            &tx,
+            scope,
+            "intent",
+            "venue-order",
+            IntentState::Filled,
+            Decimal::ONE,
+            12,
+        )
+        .unwrap()
+    );
+    for (state, quantity) in [
+        (IntentState::Cancelled, Decimal::ONE),
+        (IntentState::Filled, Decimal::ZERO),
+    ] {
+        assert!(matches!(
+            AccountStore::record_order_readback_sql(
+                &tx,
+                scope,
+                "intent",
+                "venue-order",
+                state,
+                quantity,
+                13,
+            ),
+            Err(StoreError::Invalid("ORDER_READBACK_TERMINAL_CONFLICT"))
+        ));
+    }
+    assert_eq!(tx.total_changes(), before, "terminal replay is read-only");
+    let sibling = AccountStore::find_intent_sql(
+        &tx,
+        Some(("installation", "trade-read-B")),
+        "intent_id",
+        "intent",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(sibling.state, IntentState::Acknowledged);
+
     tx.commit().unwrap();
     drop(db);
     let db = Connection::open(file).unwrap();
