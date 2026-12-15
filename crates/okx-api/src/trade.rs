@@ -600,6 +600,10 @@ fn normalize_account_algo_risk_inventory(
             "one or more account pending algo categories are missing".to_owned(),
         ));
     }
+    // Concurrent scope completion and venue row order are not economic
+    // changes. Recovery compares two independent inventories; canonicalize
+    // only after validation of every row and uniqueness of every algo ID.
+    samples.sort_by(|a, b| a.algo_order_id.cmp(&b.algo_order_id));
     Ok(PendingAccountAlgoRiskInventory {
         schema: "okx.pending-account-risk-algos/v1",
         instrument_types: "SPOT,MARGIN,SWAP,FUTURES",
@@ -1692,6 +1696,43 @@ mod tests {
         assert_eq!(inv.received_at_ms, 1000);
         all.pop();
         assert!(normalize_account_algo_risk_inventory(all).is_err());
+    }
+
+    #[test]
+    fn account_risk_inventory_is_independent_of_response_and_row_order() {
+        let mut batches = DERIVATIVE_ALGO_TYPES
+            .iter()
+            .map(|kind| ((*kind).to_owned(), Vec::new(), 1000_u64))
+            .collect::<Vec<_>>();
+        batches[0].1 = vec![
+            pending_algo("stop-b", "conditional", "SWAP"),
+            pending_algo("stop-a", "conditional", "FUTURES"),
+        ];
+        batches[1].1 = vec![pending_algo("stop-c", "oco", "SPOT")];
+        let first = normalize_account_algo_risk_inventory(batches.clone()).unwrap();
+        batches.reverse();
+        for (_, rows, _) in &mut batches {
+            rows.reverse();
+        }
+        let second = normalize_account_algo_risk_inventory(batches.clone()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            first
+                .samples
+                .iter()
+                .map(|row| row.algo_order_id.as_str())
+                .collect::<Vec<_>>(),
+            ["stop-a", "stop-b", "stop-c"]
+        );
+        // A genuine change remains distinguishable from response reordering.
+        let changed = batches
+            .iter_mut()
+            .flat_map(|(_, rows, _)| rows)
+            .find(|row| row.algo_order_id == "stop-a")
+            .unwrap();
+        changed.state = "pause".into();
+        let changed = normalize_account_algo_risk_inventory(batches).unwrap();
+        assert_ne!(first.samples, changed.samples);
     }
 
     #[test]
