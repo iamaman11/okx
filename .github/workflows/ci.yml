@@ -1464,6 +1464,10 @@ jobs:
           )
           foreach ($package in $packages) {
             $testArgs = @('--skip','accounts::native_trade_contracts::native_engine_research::engine_maintenance_and_stop_remain_independent_of_heavy_research_and_disconnect','--skip','accounts::native_trade_contracts::native_engine_research::mcp_http_durable_object_wss_native_finance_stays_readable_under_heavy_research','--skip','trade_service::protection_cleanup::protection_cleanup_direct_tests::','--test-threads','2')
+            if ($package -eq 'okx-trade-execution') {
+              # The measurement has its own exact, evidence-checked invocation below.
+              $testArgs += @('--skip','account_worker::unified::owner::write::tests::native_wal_commit_checkpoint_and_flush_diagnostic')
+            }
             # OS-kill is checked exclusively in the finance/isolated job.
             if ($package -eq 'okx-trading-engine') {
               $testArgs += @('--skip','accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once')
@@ -1517,6 +1521,23 @@ jobs:
             if (@($passedByTarget | Where-Object { $_ -gt 0 }).Count -eq 0) {
               throw "NATIVE_REGRESSION_PACKAGE_ZERO_EXECUTED_TESTS_$package"
             }
+          }
+          if ($packages -contains 'okx-trade-execution') {
+            # Isolated same-runner measurement; not part of the 131 financial
+            # witnesses or their runtime budget. Reuse the compiled lib test.
+            $testName = 'account_worker::unified::owner::write::tests::native_wal_commit_checkpoint_and_flush_diagnostic'
+            $output = & cargo test --locked -p okx-trade-execution --lib $testName -- --exact --show-output --test-threads 1 2>&1
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { $output | Out-Host; exit $code }
+            $lines = @($output | ForEach-Object { "$_" })
+            $evidence = @($lines | Where-Object { $_ -cmatch '^OKX_SQLITE_WAL_DIAGNOSTIC_V1 samples=64 commit_us=[0-9]+:[0-9]+:[0-9]+ probed_commit_us=[0-9]+:[0-9]+:[0-9]+ noop_us=[0-9]+:[0-9]+:[0-9]+ auto_commit_us=[0-9]+:[0-9]+:[0-9]+ file_sync_us=[0-9]+:[0-9]+:[0-9]+ checkpoint_us=[0-9]+ pending_frames=[0-9]+ auto_checkpoint_commits=[0-9]+$' })
+            if ($evidence.Count -ne 1 -or ($lines -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed;') {
+              throw 'NATIVE_WAL_DIAGNOSTIC_EVIDENCE_MISSING'
+            }
+            $evidence[0] | Out-Host
+            $contention = @($lines | Where-Object { $_ -cmatch '^OKX_SQLITE_WAL_CONTENTION_V1 samples=64 owners=4 serial_commit_us=[0-9]+:[0-9]+:[0-9]+ concurrent_commit_us=[0-9]+:[0-9]+:[0-9]+ serial_wall_us=[0-9]+ concurrent_wall_us=[0-9]+$' })
+            if ($contention.Count -ne 1) { throw 'NATIVE_WAL_CONTENTION_EVIDENCE_MISSING' }
+            $contention[0] | Out-Host
           }
           if ($packages -contains 'okx-trading-engine') {
             foreach ($testName in $serialLifecycle) {

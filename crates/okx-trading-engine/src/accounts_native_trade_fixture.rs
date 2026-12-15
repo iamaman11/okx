@@ -530,11 +530,138 @@ pub(super) fn record_cash_config_and_empty_inventory(feed: &RecordedAccountHttp)
     }
 }
 
+// libtest buffers panic details until the whole child exits. A group
+// watchdog can kill it after FAILED but before that buffered output.
+// For native trade fixtures, preserve static panic coordinates
+// immediately on the real libtest thread, without disabling capture.
+fn native_witness_panic_reason(message: &str) -> &'static str {
+    // assert_eq! puts the actual operand on the left. Otherwise use only
+    // the final Result::expect/unwrap error operand. Never scan expected
+    // operands, embedded JSON or arbitrary free text for a reason.
+    let actual = if let Some(left) = message
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("left: "))
+    {
+        left
+    } else {
+        message.rsplit_once(": ").map_or("", |(_, value)| value)
+    };
+    if actual == "Elapsed(())" {
+        return "ELAPSED";
+    }
+    let code = actual
+        .strip_prefix("Invalid(")
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or(actual);
+    let Some(code) = code
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+    else {
+        return "UNCLASSIFIED";
+    };
+    const KNOWN: &[&str] = &[
+        "ENTRY_FEE_SOURCE_STALE",
+        "ENTRY_FEE_EXCHANGE_TIME_STALE",
+        "PRICE_FRESHNESS_DEADLINE",
+        "ACCOUNT_EVIDENCE_EXPIRED_DURING_PLAN",
+        "COMMAND_EXPIRED",
+        "ENTRY_REFERENCE_SOURCE_STALE",
+        "ENTRY_CENSUS_SOURCE_DEADLINE",
+        "ENTRY_BASELINE_CAPTURE_PENDING",
+        "ENTRY_OPENING_LIVE_CENSUS_INCOMPLETE",
+        "NATIVE_RUNTIME_FINANCE_ROUTE_MISMATCH",
+        "ENTRY_OPENING_COHORT_INVALID",
+        "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
+        "COHORT_ACCOUNT_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_STALE",
+        "COHORT_FINANCIAL_SOURCE_INCOMPLETE",
+        "COHORT_EVIDENCE_STALE",
+        "COHORT_EVIDENCE_INCOMPLETE",
+        "COHORT_ALGO_SOURCE_STALE",
+        "COHORT_SOURCE_GENERATION_UNVERIFIED",
+        "COHORT_SOURCE_GENERATION_CHANGED",
+        "COMPLETE_ACCOUNT_CENSUS_UNPROVEN",
+        "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        "UNIFIED_FINANCE_QUEUE_FULL",
+        "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+        "ACCOUNT_API_UNAVAILABLE",
+        "ACCOUNT_STORAGE_UNAVAILABLE",
+        "ACCOUNT_SOURCE_DEADLINE_EXCEEDED",
+        "FINANCIAL_SOURCE_INCOMPLETE_OR_STALE",
+        "FINANCIAL_COVERAGE_INCOMPLETE",
+        "EXCHANGE_POST_OUTCOME_UNKNOWN",
+        "INSTRUMENT_NOT_ALLOWED",
+        "QUANTITY_NOT_ON_VENUE_LOT",
+        "ENTRY_BUDGET_BELOW_VENUE_MINIMUM",
+    ];
+    KNOWN
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("UNCLASSIFIED")
+}
+
+fn install_native_witness_panic_observation() {
+    if std::env::var_os("OKX_NATIVE_ACCEPTANCE_RUN_ID").is_none() {
+        return;
+    }
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            if let Some(test) = thread.name()
+                && test.starts_with("accounts::native_trade_contracts::")
+                && let Some(location) = info.location()
+            {
+                let path = location.file().replace('\\', "/");
+                const FILES: &[&str] = &[
+                    "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_reserve_recovery_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_source_diagnostic_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_trade_fixture.rs",
+                    "crates/okx-trading-engine/src/accounts_native_trade_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_changed_source_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs",
+                    "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_execute_safety_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_observation_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_add_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_partial_protection_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_crash_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_second_instrument_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs",
+                    "crates/okx-trading-engine/src/accounts_native_multiaccount_reserve_contract_tests.rs",
+                ];
+                let file = FILES.iter().copied().find(|file| *file == path);
+                if let Some(file) = file {
+                    use std::io::Write;
+                    // Direct stderr bypasses libtest's thread-local capture.
+                    // Never emit original payloads, runtime IDs or paths.
+                    let message = info.payload().downcast_ref::<String>().map(String::as_str)
+                        .or_else(|| info.payload().downcast_ref::<&str>().copied())
+                        .unwrap_or("");
+                    let reason = native_witness_panic_reason(message);
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "OKX_NATIVE_WITNESS_PANIC_V1 test={test} file={file} line={} column={} reason={reason}",
+                        location.line(), location.column()
+                    );
+                }
+            }
+            previous(info);
+        }));
+    });
+}
+
 async fn fixture_for_product(
     labels: &[&str],
     cash: bool,
     external_cash_algo: Option<Value>,
 ) -> NativeFixture {
+    install_native_witness_panic_observation();
     assert_eq!(labels.first(), Some(&"a"));
     assert_eq!(
         labels

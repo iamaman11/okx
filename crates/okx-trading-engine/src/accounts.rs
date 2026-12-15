@@ -96,6 +96,10 @@ pub struct AccountResources {
     // policy, SQL state, freshness or a live production build.
     #[cfg(test)]
     pub(crate) recorded_capture_gate: tokio::sync::RwLock<()>,
+    // Tests wait on the original successful source turn, not SQL polling.
+    // The event never certifies readiness or changes production scheduling.
+    #[cfg(test)]
+    pub(crate) recorded_capture_completed: watch::Sender<u64>,
 }
 
 impl Drop for AccountResources {
@@ -551,6 +555,8 @@ impl AccountRuntimeRegistry {
             source_tasks: Mutex::new(Vec::new()),
             #[cfg(test)]
             recorded_capture_gate: tokio::sync::RwLock::new(()),
+            #[cfg(test)]
+            recorded_capture_completed: watch::channel(0).0,
         });
         start_sources(&resources, coordinator, receiver);
         Ok(resources)
@@ -813,6 +819,8 @@ impl AccountResources {
                 snapshot_age_ms,
                 failure_code: None,
             });
+        #[cfg(test)]
+        self.recorded_capture_completed.send_replace(cycle_id);
     }
 }
 

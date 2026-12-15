@@ -259,6 +259,38 @@ than 1,000 observations make p99.9 equal to the maximum. Sorting runs on
 the diagnostic reader after releasing the history lock. These installation
 statistics cannot identify a particular intent or be summed across phases.
 
+Slow V2 events may also report `wal_before` and `wal_after` as logical
+WAL log/checkpointed frame counts (`none` for busy/unavailable; no after
+sample for an absent or failed COMMIT). SQLite NOOP observes but does not
+perform a checkpoint. The before probe precedes the timed transaction;
+the after probe is collected only for slow/error events. `wal_probe_us`
+reports their combined measured cost, outside the write-phase timings.
+A frontier change can establish observed checkpoint progress, not the time
+spent in checkpoint or physical disk flushes; frame counts can reset when
+the WAL is reused. Do not treat unavailable data as zero or infer OS cause.
+
+The isolated Windows regression diagnostic `OKX_SQLITE_WAL_DIAGNOSTIC_V1`
+uses a scratch file-backed FULL/WAL database with 64 samples per variant.
+It compares interleaved durable commits with/without a NOOP observation,
+the observation itself, direct file sync on the same volume, explicit
+checkpoint, and commits under a small test-only auto-checkpoint threshold.
+Triples are p50:p95:max microseconds. The threshold is never applied to
+the installation. Direct file sync is an OS/storage comparison, not a
+measurement of SQLite's actual flush call. The test asserts semantic
+outcomes, not latency thresholds, and is outside the financial matrix.
+
+The same diagnostic emits `OKX_SQLITE_WAL_CONTENTION_V1` for four independent
+scratch databases on the same volume. Each arm performs 64 changed FULL
+commits (four owners, eight commits per owner in each of two rounds).
+The serial arm runs one owner at a time; the concurrent arm starts four
+threads at a barrier and does not synchronize individual writes. Reverse
+the arm order in the second round. Both arms use the same databases with
+automatic checkpoints disabled only in the scratch fixture. Verify the
+durable values and zero checkpoint progress. Report p50:p95:max and total
+elapsed microseconds separately for each arm. This tests shared-resource
+contention without modifying the financial roster, production concurrency,
+or deadlines; a result is not a physical attribution of a historical stall.
+
 For an instrumented transaction lasting at least 250 ms or a failed COMMIT,
 `OKX_FINANCE_WRITE_PHASE_V2` records queue wait, BEGIN, authority check, local
 application and COMMIT separately. `apply_us` includes local receipt work and

@@ -297,16 +297,43 @@ fn write_phase_v2(line: &str) -> Option<Value> {
         return None;
     }
     let observed = stamp.parse::<u64>().ok()?;
-    if fields.next().is_some() || code > 65535 || (code != 0 && failure.is_none()) {
+    if code > 65535 || (code != 0 && failure.is_none()) {
         return None;
     }
-    Some(json!({
+    let frontier = |field: &str, prefix: &str| {
+        let value = field.strip_prefix(prefix)?;
+        if value == "none" {
+            return Some(Value::Null);
+        }
+        let (log, done) = value.split_once(':')?;
+        let log = number(log, "")?;
+        let done = number(done, "")?;
+        (done <= log).then(|| json!({"log_frames":log,"checkpointed_frames":done}))
+    };
+    let wal = if let Some(first) = fields.next() {
+        let before = frontier(first, "wal_before=")?;
+        let after = frontier(fields.next()?, "wal_after=")?;
+        let probe_us = number(fields.next()?, "wal_probe_us=")?;
+        if fields.next().is_some()
+            || ((commit.is_none() || failure == Some("commit")) && !after.is_null())
+        {
+            return None;
+        }
+        Some(json!({"before":before,"after":after,"probe_us":probe_us}))
+    } else {
+        None
+    };
+    let mut event = json!({
         "operation":operation, "queue_us":queue, "begin_us":begin, "permission_us":permission,
         "apply_us":apply, "commit_us":commit, "commit_ms":commit.map(|v| v/1000),
         "failed_at":failure, "sqlite_code":(code!=0).then_some(code),
         "pid":pid, "observed_unix_us":(observed!=0).then_some(observed),
         "success":commit.map(|_|failure!=Some("commit"))
-    }))
+    });
+    if let Some(wal) = wal {
+        event["wal"] = wal;
+    }
+    Some(event)
 }
 
 fn write_phase_event(line: &str) -> Option<Value> {
@@ -484,9 +511,7 @@ fn immediate_panic_site(
     stderr: &str,
     test: &str,
 ) -> Option<(&'static str, u64, u64, &'static str)> {
-    if !test.starts_with(
-        "accounts::native_trade_contracts::native_second_instrument::risk_book_contract_native_",
-    ) {
+    if !test.starts_with("accounts::native_trade_contracts::") {
         return None;
     }
     let mut site = None;
@@ -616,6 +641,8 @@ fn known_opening_reason(reason: &str) -> Option<&'static str> {
         "ENTRY_OPENING_SOURCE_INVALID",
         "ENTRY_OPENING_IDENTITY_UNVERIFIED",
         "ENTRY_OPENING_LIVE_CENSUS_INCOMPLETE",
+        "NATIVE_RUNTIME_FINANCE_ROUTE_MISMATCH",
+        "ENTRY_OPENING_COHORT_INVALID",
         "ENTRY_OPENING_FINANCE_PROVENANCE_UNSEALED",
         "ENTRY_OPENING_CENTRAL_SUMMARY_UNAVAILABLE",
         "ENTRY_OPENING_CENTRAL_BUDGET_MISSING",
@@ -1247,6 +1274,49 @@ mod tests {
     }
 
     #[test]
+    fn immediate_panic_covers_owner_pair_without_granting_success() {
+        let test = "accounts::native_trade_contracts::native_multiaccount::risk_book_contract_native_two_accounts_share_budget_and_isolate_public_capital_receipts";
+        let other = "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_dated_long_reduce_resizes_stop_once_after_signed_readback";
+        let path = "crates/okx-trading-engine/src/accounts_native_multiaccount_contract_tests.rs";
+        let expected = BTreeSet::from([test.to_owned(), other.to_owned()]);
+        let stdout = format!("test {test} ... FAILED\n");
+        let event = format!(
+            "OKX_NATIVE_WITNESS_PANIC_V1 test={test} file={path} line=198 column=5 reason=ACCOUNT_SOURCE_DEADLINE_EXCEEDED"
+        );
+        let other_event = event.replace(test, other);
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            stdout.as_bytes(),
+            &expected,
+        );
+        record_group_failure_evidence(
+            &mut report,
+            "okx-trading-engine",
+            "clock_owner_pair",
+            stdout.as_bytes(),
+            format!("{event}\n{other_event}\n").as_bytes(),
+            &expected,
+        );
+        let rows = report["failed_witnesses"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["panic_site"],
+            json!({"file":path,"line":198,"column":5})
+        );
+        assert_eq!(
+            rows[0]["immediate_panic_actual_operand"],
+            "ACCOUNT_SOURCE_DEADLINE_EXCEEDED"
+        );
+        assert_eq!(
+            report["failed_group_evidence"]["witnesses_without_terminal_line"],
+            json!([other])
+        );
+        assert_eq!(report["overall"], "FAIL");
+    }
+
+    #[test]
     fn killed_group_reports_unfinished_witnesses_without_inventing_attribution() {
         let expected = BTreeSet::from([
             "native::ok".to_owned(),
@@ -1399,7 +1469,24 @@ mod tests {
             .replace("failed_at=commit", "failed_at=permission")
             .replace("787", "0");
         assert!(write_phase_event(&refused).unwrap()["commit_us"].is_null());
+        let with_wal = format!("{line} wal_before=17:4 wal_after=none wal_probe_us=9");
+        let event = write_phase_event(&with_wal).unwrap();
+        assert_eq!(event["wal"]["before"]["log_frames"], 17);
+        assert_eq!(event["wal"]["before"]["checkpointed_frames"], 4);
+        assert!(event["wal"]["after"].is_null());
+        assert_eq!(event["wal"]["probe_us"], 9);
+        let successful = with_wal
+            .replace("failed_at=commit", "failed_at=none")
+            .replace("sqlite_code=787", "sqlite_code=0")
+            .replace("wal_after=none", "wal_after=18:18");
+        assert_eq!(
+            write_phase_event(&successful).unwrap()["wal"]["after"]["checkpointed_frames"],
+            18
+        );
         for malformed in [
+            with_wal.replace("17:4", "4:17"),
+            with_wal.replace("wal_after=none", "wal_after=18:18"),
+            with_wal.replace("wal_probe_us=9", "wal_probe_us=SECRET"),
             line.replace("314159", "none"),
             line.replace("314159", "-1"),
             line.replace("BeginPost", "SECRET"),

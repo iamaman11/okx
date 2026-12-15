@@ -119,6 +119,147 @@ async fn close(root: PathBuf, owner: UnifiedFinanceHandle) {
 }
 
 #[tokio::test]
+async fn native_campaign_cohort_baseline_seals_once_and_refuses_incomplete_member() {
+    let (root, owner) = setup().await;
+    let p = policy();
+    owner
+        .apply_campaign_policy(deadline(), p.clone())
+        .await
+        .unwrap();
+    let from = i64::try_from(
+        owner
+            .campaign_summary(p.campaign_id.clone())
+            .await
+            .unwrap()
+            .campaign_started_at_ms
+            .unwrap(),
+    )
+    .unwrap();
+    let through = from + 1;
+    let accounts = vec![key('a'), key('b')];
+    let account_a = accounts[0].clone();
+    let account_b = accounts[1].clone();
+    // Scope both independently captured streams on the real schema. Deliberately
+    // omit B's SWAP cursor so A cannot lend its source completeness to B.
+    let a = account_a.clone();
+    let b = account_b.clone();
+    owner
+        .submit(move |db| {
+            for account in [&a, &b] {
+                for (source, partition) in [
+                    ("fills", "SPOT"),
+                    ("fills", "MARGIN"),
+                    ("fills", "SWAP"),
+                    ("fills", "FUTURES"),
+                    ("fills", "OPTION"),
+                    ("bills", "account"),
+                ] {
+                    if account == &b && partition == "SWAP" {
+                        continue;
+                    }
+                    db.execute(
+                        "INSERT INTO source_cursors VALUES(?1,?2,?3,?4,'',?5,1,'')",
+                        rusqlite::params![
+                            "installation_native",
+                            account,
+                            source,
+                            partition,
+                            through
+                        ],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = owner.sql_timing().writes.commits;
+    assert!(matches!(
+        owner
+            .seal_captured_campaign_cohort_baseline(
+                deadline(),
+                accounts.clone(),
+                p.campaign_id.clone(),
+                from,
+                through,
+            )
+            .await,
+        Err(StoreError::Invalid("ENTRY_BASELINE_CAPTURE_PENDING"))
+    ));
+    assert_eq!(owner.sql_timing().writes.commits, before + 1);
+    owner
+        .verify_campaign_cohort_readiness(
+            deadline(),
+            vec![account_a.clone()],
+            p.campaign_id.clone(),
+            from,
+            through,
+        )
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .verify_campaign_cohort_readiness(
+                deadline(),
+                vec![account_b.clone()],
+                p.campaign_id.clone(),
+                from,
+                through,
+            )
+            .await
+            .is_err()
+    );
+    let b = account_b.clone();
+    owner
+        .submit(move |db| {
+            db.execute(
+                "INSERT INTO source_cursors VALUES(?1,?2,'fills','SWAP','',?3,1,'')",
+                rusqlite::params!["installation_native", b, through],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = owner.sql_timing().writes.commits;
+    let sealed = owner
+        .seal_captured_campaign_cohort_baseline(
+            deadline(),
+            accounts.clone(),
+            p.campaign_id.clone(),
+            from,
+            through,
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner.sql_timing().writes.commits, before + 1);
+    assert_eq!(sealed.len(), 2);
+    for ((account, spent, digest), expected) in sealed.iter().zip(&accounts) {
+        assert_eq!(account, expected);
+        assert_eq!(*spent, Decimal::ZERO);
+        assert_eq!(digest.len(), 64);
+    }
+    owner
+        .verify_campaign_cohort_readiness(
+            deadline(),
+            accounts,
+            p.campaign_id.clone(),
+            from,
+            through,
+        )
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .campaign_summary(p.campaign_id)
+            .await
+            .unwrap()
+            .opening
+            .is_none()
+    );
+    close(root, owner).await;
+}
+
+#[tokio::test]
 async fn risk_book_contract_native_campaign_policy_two_accounts_replay_and_no_opening_grant() {
     let (root, owner) = setup().await;
     let p = policy();
