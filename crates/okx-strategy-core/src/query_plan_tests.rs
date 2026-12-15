@@ -239,10 +239,11 @@ fn t02_t04_t07_native_volume_is_composable_but_never_an_implicit_price_or_contra
 fn t02_native_volume_static_mismatch_and_source_shadowing_fail_before_io() {
     let build = |input: &str, other: &str| {
         serde_json::from_value::<CompositionRequest>(serde_json::json!({
-        "version":COMPOSITION_VERSION,
-        "steps":[{"id":"comparison","op":"greater_than_series","input":input,"other":other}],
-        "result_steps":["comparison"]
-    })).unwrap()
+            "version":COMPOSITION_VERSION,
+            "steps":[{"id":"comparison","op":"greater_than_series","input":input,"other":other}],
+            "result_steps":["comparison"]
+        }))
+        .unwrap()
     };
     assert_eq!(
         CheckedComposition::compile(build("volume", "close"), 5).unwrap_err(),
