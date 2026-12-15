@@ -30,7 +30,8 @@ pub(super) fn capabilities() -> Value {
         "horizon_bars":{"min":1,"max":1000},
         "max_bars":10000,
         "cohorts":["events","non_events","all_known_condition_baseline"],
-        "frequency_denominator":"confirmed_outcomes",
+        "event_frequency_denominator":"known_conditions",
+        "positive_frequency_denominator":"confirmed_outcomes",
         "quantile":"type_7",
         "result_views":["summary","export"],
         "summary_rows":"authenticated_cursor",
@@ -392,6 +393,13 @@ mod tests {
         assert_eq!(page["summary"]["events"]["positive"], 29);
         assert_eq!(page["summary"]["non_events"]["negative"], 29);
         assert_eq!(page["summary"]["baseline"]["positive_frequency"], 0.5);
+        assert_eq!(page["summary"]["event_frequency"], json!(30.0 / 59.0));
+        let contract = capabilities();
+        assert_eq!(contract["event_frequency_denominator"], "known_conditions");
+        assert_eq!(
+            contract["positive_frequency_denominator"],
+            "confirmed_outcomes"
+        );
         let next = service
             .research(ResearchRequest::Result {
                 job_id: job.clone(),
