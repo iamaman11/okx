@@ -894,7 +894,7 @@ export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagn
  if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action',
   {enum:branches.flatMap(schema=>schema.properties.action.enum??[schema.properties.action.const])});
  return firstSchemaIssue(branch,args,'',0)||
-  (name==='research'?pinDatasetIssue(args):null)||
+  (name==='research'?(pinDatasetIssue(args)||graphSignalObservationIssue(args)):null)||
   diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
 }
 function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
@@ -970,23 +970,44 @@ function validNamedGraphRecipe(spec:unknown,snapshot:unknown):boolean{
  return validNodes(spec.graph.nodes)&&
   snapshot.definitions.every(definition=>isObject(definition)&&validNodes(definition.body));
 }
-function validGraphSignalObservation(args:Record<string,unknown>):boolean {
- if(args.action!=='evaluate_graph_signal')return true;
- if(!validCausalSignal(args.spec)||!Array.isArray(args.bars)||
-    args.bars.length<1||args.bars.length>256)return false;
+// The same predicate supplies admission and its first safe causal refusal.
+function graphSignalObservationIssue(args:Record<string,unknown>):InvalidToolDiagnostic|null {
+ if(args.action!=='evaluate_graph_signal')return null;
+ if(!validCausalSignal(args.spec))
+  return diagnostic('INCOMPATIBLE_FIELDS','spec','causal graph with declared result signal');
+ if(!Array.isArray(args.bars)||args.bars.length<1||args.bars.length>256)
+  return diagnostic('INVALID_FIELD_VALUE','bars','array length 1..256');
  let previous=0;
- for(const raw of args.bars){
-  if(!isObject(raw)||typeof raw.time_ms!=='number'||
-     !Number.isSafeInteger(raw.time_ms)||raw.time_ms<=previous)return false;
+ for(let i=0;i<args.bars.length;i++){
+  const raw=args.bars[i],path=`bars[${i}]`;
+  if(!isObject(raw))
+   return diagnostic('INVALID_FIELD_TYPE',path,'OHLCV observation object');
+  if(typeof raw.time_ms!=='number'||!Number.isSafeInteger(raw.time_ms)||raw.time_ms<=0)
+   return diagnostic('INVALID_FIELD_VALUE',`${path}.time_ms`,'positive safe integer timestamp');
+  if(raw.time_ms<=previous)
+   return diagnostic('INCOMPATIBLE_FIELDS',`${path}.time_ms`,'strictly increasing unique timestamps');
   previous=raw.time_ms;
   const o=raw.open,h=raw.high,l=raw.low,c=raw.close,v=raw.volume;
-  if([o,h,l,c].some(n=>n!==null&&(typeof n!=='number'||!Number.isFinite(n)||n<=0))||
-     (v!==null&&(typeof v!=='number'||!Number.isFinite(v)||v<0)))return false;
-  if(typeof h==='number'&&([o,l,c].some(n=>typeof n==='number'&&h<n))||
-     typeof l==='number'&&([o,h,c].some(n=>typeof n==='number'&&l>n)))return false;
+  for(const field of ['open','high','low','close'] as const){
+   const n=raw[field];
+   if(n!==null&&(typeof n!=='number'||!Number.isFinite(n)||n<=0))
+    return diagnostic('INVALID_FIELD_VALUE',`${path}.${field}`,'positive finite price or null');
+  }
+  if(v!==null&&(typeof v!=='number'||!Number.isFinite(v)||v<0))
+   return diagnostic('INVALID_FIELD_VALUE',`${path}.volume`,'nonnegative finite volume or null');
+  if(typeof h==='number'&&[o,l,c].some(n=>typeof n==='number'&&h<n))
+   return diagnostic('INCOMPATIBLE_FIELDS',`${path}.high`,'not below observed open, low or close');
+  if(typeof l==='number'&&[o,h,c].some(n=>typeof n==='number'&&l>n))
+   return diagnostic('INCOMPATIBLE_FIELDS',`${path}.low`,'not above observed open, high or close');
  }
- return typeof args.available_at_ms==='number'&&
-   previous<args.available_at_ms&&args.available_at_ms<=Date.now();
+ if(typeof args.available_at_ms!=='number'||previous>=args.available_at_ms)
+  return diagnostic('INCOMPATIBLE_FIELDS','available_at_ms','after last observation timestamp');
+ if(!(args.available_at_ms<=Date.now()))
+  return diagnostic('INVALID_FIELD_VALUE','available_at_ms','not later than current time');
+ return null;
+}
+function validGraphSignalObservation(args:Record<string,unknown>):boolean {
+ return graphSignalObservationIssue(args)===null;
 }
 function validResearchGraph(args:Record<string,unknown>):boolean {
  if(args.action==='graph_grid_oos_multi_period_robustness'){
