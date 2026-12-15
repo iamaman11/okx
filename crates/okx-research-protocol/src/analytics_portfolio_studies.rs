@@ -75,14 +75,7 @@ impl LinearStudySpec {
                 || leg.maintenance_margin_bps == 0
                 || leg.maintenance_margin_bps > leg.initial_margin_bps
                 || leg.initial_margin_bps > 10_000
-                || leg.graph.version != "okx.market.composition/v1"
-                || !(1..=32).contains(&leg.graph.steps.len())
-                || leg.graph.result_steps.len() != 1
-                || leg
-                    .graph
-                    .steps
-                    .iter()
-                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+                || !leg.graph.valid_causal_study_shape(1)
             {
                 return Err("LINEAR_STUDY_LEG_INVALID".into());
             }
@@ -170,14 +163,7 @@ impl MixedStudySpec {
                     .all(|value| value.as_str() == "0" || is_positive_decimal(value))
                 || !is_positive_decimal(&leg.base_lot)
                 || !is_positive_decimal(&leg.min_notional_quote)
-                || leg.graph.version != "okx.market.composition/v1"
-                || !(1..=32).contains(&leg.graph.steps.len())
-                || leg.graph.result_steps.len() != 1
-                || leg
-                    .graph
-                    .steps
-                    .iter()
-                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+                || !leg.graph.valid_causal_study_shape(1)
             {
                 return Err("MIXED_SPOT_LEG_INVALID".into());
             }
@@ -276,15 +262,6 @@ impl DatedStudySpec {
         if !(10..=MAX_BASKET_BARS).contains(&count) {
             return Err("DATED_STUDY_RANGE_INVALID".into());
         }
-        let graph_valid = |graph: &CompositionRequest| {
-            graph.version == "okx.market.composition/v1"
-                && (1..=32).contains(&graph.steps.len())
-                && graph.result_steps.len() == 1
-                && graph
-                    .steps
-                    .iter()
-                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
-        };
         let signed = |value: &str| {
             value == "0" || is_positive_decimal(value.strip_prefix('-').unwrap_or(value))
         };
@@ -313,7 +290,7 @@ impl DatedStudySpec {
                     .all(|value| value.as_str() == "0" || is_positive_decimal(value))
                 || !is_positive_decimal(&leg.base_lot)
                 || !is_positive_decimal(&leg.min_notional_quote)
-                || !graph_valid(&leg.graph)
+                || !leg.graph.valid_causal_study_shape(1)
             {
                 return Err("DATED_SPOT_LEG_INVALID".into());
             }
@@ -347,7 +324,7 @@ impl DatedStudySpec {
                 || leg.maintenance_margin_bps > leg.initial_margin_bps
                 || leg.initial_margin_bps > 10_000
                 || leg.settlement_fee_bps > 10_000
-                || !graph_valid(&leg.graph)
+                || !leg.graph.valid_causal_study_shape(1)
             {
                 return Err("DATED_STUDY_LEG_INVALID".into());
             }
@@ -431,15 +408,7 @@ impl BasketStudySpec {
                 return Err(format!("{SCOPE}.{path}:INVALID_EXECUTION_RULE"));
             }
             max_weight += u32::from(asset.weights.on_true_bps.max(asset.weights.on_false_bps));
-            if asset.graph.version != "okx.market.composition/v1"
-                || !(1..=32).contains(&asset.graph.steps.len())
-                || asset.graph.result_steps.len() != 1
-                || asset
-                    .graph
-                    .steps
-                    .iter()
-                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
-            {
+            if !asset.graph.valid_causal_study_shape(1) {
                 return Err(format!("{SCOPE}.{path}.graph:INVALID_CAUSAL_SHAPE"));
             }
         }

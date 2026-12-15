@@ -94,16 +94,7 @@ impl MultivariateStudySpec {
         if !(1..=MAX_MULTIVARIATE_PORTS).contains(&self.ports.len()) {
             return Err("research.multivariate_study.study.ports:COUNT_LIMIT".into());
         }
-        let valid_graph = |graph: &CompositionRequest, projections: usize| {
-            graph.version == "okx.market.composition/v1"
-                && (1..=32).contains(&graph.steps.len())
-                && (1..=projections).contains(&graph.result_steps.len())
-                && graph
-                    .steps
-                    .iter()
-                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
-        };
-        if !valid_graph(&self.graph, 14) {
+        if !self.graph.valid_causal_study_shape(14) {
             return Err("research.multivariate_study.study.graph:INVALID_SHAPE".into());
         }
         let mut names = std::collections::BTreeSet::new();
@@ -120,7 +111,7 @@ impl MultivariateStudySpec {
                 return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
             }
             port.validate_aggregation()?;
-            if !valid_graph(&port.graph, 1) {
+            if !port.graph.valid_causal_study_shape(1) {
                 return Err("research.multivariate_study.study.ports.graph:INVALID_SHAPE".into());
             }
             if let JointJoinPolicy::LastCompleted { max_age_ms } = port.join

@@ -49,20 +49,11 @@ impl HypothesisStudySpec {
             return Err("research.hypothesis_study.outcome_dataset:RESOURCE_LIMIT".into());
         }
         let grid = (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms);
-        let valid_graph = |graph: &CompositionRequest| {
-            graph.version == "okx.market.composition/v1"
-                && (1..=32).contains(&graph.steps.len())
-                && graph.result_steps.len() == 1
-                && graph
-                    .steps
-                    .iter()
-                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
-        };
         match &self.condition {
             HypothesisConditionSpec::Native { dataset, graph } => {
                 dataset.validate_analytical("hypothesis_study", "condition.dataset")?;
                 if (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms) != grid
-                    || !valid_graph(graph)
+                    || !graph.valid_causal_study_shape(1)
                 {
                     return Err("research.hypothesis_study.condition:INVALID_GRID_OR_GRAPH".into());
                 }
@@ -74,7 +65,7 @@ impl HypothesisStudySpec {
                     study.decision_end_ms,
                     study.decision_timeframe_ms,
                 ) != grid
-                    || !valid_graph(&study.graph)
+                    || !study.graph.valid_causal_study_shape(1)
                 {
                     return Err("research.hypothesis_study.condition:INVALID_GRID_OR_GRAPH".into());
                 }
