@@ -715,7 +715,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     }
     fixture.feed.expect_get(RecordedGet {
         access_key: "fixture-executor-a".into(),
-        path: "/api/v5/account/bills-archive".into(),
+        path: "/api/v5/account/bills".into(),
         required_query: vec![],
         raw_response: envelope(json!([{
             "billId":"cash-buy-bill-001","instType":"SPOT","instId":"BTC-USDT",
@@ -1043,7 +1043,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             }
             fixture.feed.expect_get(RecordedGet {
                 access_key: "fixture-executor-a".into(),
-                path: "/api/v5/account/bills-archive".into(),
+                path: "/api/v5/account/bills".into(),
                 required_query: vec![],
                 raw_response: envelope(json!(bills)),
             });
@@ -1500,7 +1500,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         }
         fixture.feed.expect_get(RecordedGet {
             access_key: "fixture-executor-a".into(),
-            path: "/api/v5/account/bills-archive".into(),
+            path: "/api/v5/account/bills".into(),
             required_query: vec![],
             raw_response: envelope(bills),
         });

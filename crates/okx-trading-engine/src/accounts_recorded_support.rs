@@ -4136,6 +4136,7 @@ impl HttpTransport for RecordedAccountHttp {
                     path,
                     "/api/v5/trade/fills"
                         | "/api/v5/trade/fills-history"
+                        | "/api/v5/account/bills"
                         | "/api/v5/account/bills-archive"
                 ) {
                     bind_recorded_history_ids(
@@ -4268,6 +4269,7 @@ impl HttpTransport for RecordedAccountHttp {
                 }]),
                 "/api/v5/trade/fills"
                 | "/api/v5/trade/fills-history"
+                | "/api/v5/account/bills"
                 | "/api/v5/account/bills-archive" => {
                     serde_json::json!([])
                 }
@@ -4313,6 +4315,7 @@ impl HttpTransport for RecordedAccountHttp {
                 | "/api/v5/trade/orders-algo-pending"
                 | "/api/v5/trade/fills"
                 | "/api/v5/trade/fills-history"
+                | "/api/v5/account/bills"
                 | "/api/v5/account/bills-archive" => {
                     // Only the explicitly opt-in long integration chain
                     // has extra finite raw observations. This is NOT an

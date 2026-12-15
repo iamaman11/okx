@@ -20,31 +20,53 @@ const CAMPAIGN_RETENTION_SAFETY_MS: i64 = 60 * 1_000;
 const RECENT_ORDER_HISTORY_PATH: &str = "/api/v5/trade/orders-history";
 const ARCHIVE_ORDER_HISTORY_PATH: &str = "/api/v5/trade/orders-history-archive";
 const RECENT_FILL_WINDOW_MS: i64 = 2 * 86_400_000;
+const RECENT_BILL_WINDOW_MS: i64 = 6 * 86_400_000;
 
 #[derive(Clone, Copy)]
-enum FillHistorySource {
-    Recent,
-    Archive,
+enum MoneyHistorySource<'a> {
+    Fills(&'a str),
+    Bills,
 }
 
-impl FillHistorySource {
-    fn path(self) -> &'static str {
+impl MoneyHistorySource<'_> {
+    fn endpoints(self) -> (&'static str, &'static str, i64) {
         match self {
-            Self::Recent => "/api/v5/trade/fills",
-            Self::Archive => "/api/v5/trade/fills-history",
+            Self::Fills(_) => (
+                "/api/v5/trade/fills",
+                "/api/v5/trade/fills-history",
+                RECENT_FILL_WINDOW_MS,
+            ),
+            Self::Bills => (
+                "/api/v5/account/bills",
+                "/api/v5/account/bills-archive",
+                RECENT_BILL_WINDOW_MS,
+            ),
+        }
+    }
+
+    fn conflict(self) -> &'static str {
+        match self {
+            Self::Fills(_) => "FILL_HISTORY_SOURCE_CONFLICT",
+            Self::Bills => "BILL_HISTORY_SOURCE_CONFLICT",
         }
     }
 }
 
-// OKX retains recent fills for three days. Keep a full day of safety
+// Recent fills retain three days, bills seven. Leave a full day of safety
 // margin and never apply a previously persisted archive pagination cursor
 // to the recent endpoint.
-fn recent_fill_window(begin: i64, end: i64, after: Option<&str>, observed: i64) -> bool {
+fn recent_history_window(
+    begin: i64,
+    end: i64,
+    after: Option<&str>,
+    observed: i64,
+    max_age_ms: i64,
+) -> bool {
     after.is_none()
         && begin > 0
         && begin <= end
         && end <= observed
-        && begin >= observed.saturating_sub(RECENT_FILL_WINDOW_MS)
+        && begin >= observed.saturating_sub(max_age_ms)
 }
 
 #[derive(Debug, Clone)]
@@ -226,7 +248,7 @@ pub struct FillHistory {
     pub fill_time_ms: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AccountBill {
     #[serde(rename = "billId", default)]
     pub bill_id: String,
@@ -278,7 +300,7 @@ pub struct AccountHistoryApi {
 }
 
 impl AccountHistoryApi {
-    /// One immutable history window page for the native post-T0 cursor owner.
+    /// One immutable archive window page for explicit financial history.
     pub async fn fills_history_page(
         &self,
         instrument_type: &str,
@@ -286,9 +308,8 @@ impl AccountHistoryApi {
         end: i64,
         after: Option<&str>,
     ) -> Result<Vec<FillHistory>, OkxError> {
-        self.fills_history_page_bound(
-            FillHistorySource::Archive,
-            instrument_type,
+        self.money_history_page(
+            MoneyHistorySource::Fills(instrument_type),
             begin,
             end,
             after,
@@ -297,9 +318,8 @@ impl AccountHistoryApi {
         .await
     }
 
-    /// Financial capture waits only for an authenticated user's LOCAL
-    /// no-send GET capacity. No exchange retry, cached page or new cursor
-    /// owner; every page still traverses the production signed REST parser.
+    /// The bounded capture uses the original signed parser and local
+    /// per-user admission budget. No exchange retry or cached page.
     pub async fn fills_history_page_until(
         &self,
         instrument_type: &str,
@@ -308,50 +328,8 @@ impl AccountHistoryApi {
         after: Option<&str>,
         until: Instant,
     ) -> Result<Vec<FillHistory>, OkxError> {
-        if recent_fill_window(begin, end, after, Timestamp::now().as_millisecond()) {
-            let recent = self
-                .fills_history_page_bound(
-                    FillHistorySource::Recent,
-                    instrument_type,
-                    begin,
-                    end,
-                    None,
-                    Some(until),
-                )
-                .await?;
-            if !recent_fill_window(begin, end, after, Timestamp::now().as_millisecond()) {
-                return Err(OkxError::Response(
-                    "HISTORY_RECENT_WINDOW_NO_LONGER_PROVEN".into(),
-                ));
-            }
-            if recent.len() < HISTORY_PAGE_LIMIT {
-                return Ok(recent);
-            }
-            // A full recent page cannot establish completeness. The durable
-            // cursor remains the original archive cursor: restart that page
-            // at the same fixed bounds and require matching typed facts.
-            // Never mix pages, truncate a response, or fall back on an error.
-            if recent.len() > HISTORY_PAGE_LIMIT {
-                return Err(OkxError::Response("HISTORY_PAGE_LIMIT_EXCEEDED".into()));
-            }
-            let archive = self
-                .fills_history_page_bound(
-                    FillHistorySource::Archive,
-                    instrument_type,
-                    begin,
-                    end,
-                    None,
-                    Some(until),
-                )
-                .await?;
-            if archive != recent {
-                return Err(OkxError::Response("FILL_HISTORY_SOURCE_CONFLICT".into()));
-            }
-            return Ok(archive);
-        }
-        self.fills_history_page_bound(
-            FillHistorySource::Archive,
-            instrument_type,
+        self.money_history_page(
+            MoneyHistorySource::Fills(instrument_type),
             begin,
             end,
             after,
@@ -360,23 +338,71 @@ impl AccountHistoryApi {
         .await
     }
 
-    async fn fills_history_page_bound(
+    async fn money_history_page<T: DeserializeOwned + PartialEq>(
         &self,
-        source: FillHistorySource,
-        instrument_type: &str,
+        source: MoneyHistorySource<'_>,
         begin: i64,
         end: i64,
         after: Option<&str>,
         until: Option<Instant>,
-    ) -> Result<Vec<FillHistory>, OkxError> {
-        if !matches!(
-            instrument_type,
-            "SPOT" | "MARGIN" | "SWAP" | "FUTURES" | "OPTION"
-        ) {
-            return Err(OkxError::Config("invalid history instrument type".into()));
-        }
+    ) -> Result<Vec<T>, OkxError> {
         let mut params = history_window_params(begin, end, after)?;
-        params.push(("instType", instrument_type.into()));
+        if let MoneyHistorySource::Fills(instrument_type) = source {
+            if !matches!(
+                instrument_type,
+                "SPOT" | "MARGIN" | "SWAP" | "FUTURES" | "OPTION"
+            ) {
+                return Err(OkxError::Config("invalid history instrument type".into()));
+            }
+            params.push(("instType", instrument_type.into()));
+        }
+        let (recent_path, archive_path, max_age_ms) = source.endpoints();
+        let recent_window = || {
+            recent_history_window(
+                begin,
+                end,
+                after,
+                Timestamp::now().as_millisecond(),
+                max_age_ms,
+            )
+        };
+        if until.is_some() && recent_window() {
+            let recent: Vec<T> = self
+                .read_money_history_page(recent_path, &params, until)
+                .await?;
+            if !recent_window() {
+                return Err(OkxError::Response(
+                    "HISTORY_RECENT_WINDOW_NO_LONGER_PROVEN".into(),
+                ));
+            }
+            if recent.len() < HISTORY_PAGE_LIMIT {
+                return Ok(recent);
+            }
+            // A full recent page cannot establish completeness. The durable
+            // cursor remains the original archive cursor: restart the same
+            // fixed bounds and require matching typed facts. Never mix pages,
+            // truncate a response, or fall back on an error.
+            if recent.len() > HISTORY_PAGE_LIMIT {
+                return Err(OkxError::Response("HISTORY_PAGE_LIMIT_EXCEEDED".into()));
+            }
+            let archive = self
+                .read_money_history_page(archive_path, &params, until)
+                .await?;
+            if archive != recent {
+                return Err(OkxError::Response(source.conflict().into()));
+            }
+            return Ok(archive);
+        }
+        self.read_money_history_page(archive_path, &params, until)
+            .await
+    }
+
+    async fn read_money_history_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[(&str, String)],
+        until: Option<Instant>,
+    ) -> Result<Vec<T>, OkxError> {
         match until {
             Some(until) => {
                 if Instant::now() >= until {
@@ -385,17 +411,18 @@ impl AccountHistoryApi {
                 tokio::time::timeout_at(
                     until.into(),
                     self.client.private_get_wait(
-                        source.path(),
-                        &params,
+                        path,
+                        params,
                         until.saturating_duration_since(Instant::now()),
                     ),
                 )
                 .await
                 .map_err(|_| OkxError::Response("HISTORY_READ_DEADLINE_EXCEEDED".into()))?
             }
-            None => self.client.private_get(source.path(), &params).await,
+            None => self.client.private_get(path, params).await,
         }
     }
+
     /// A complete opening campaign requires BOTH independent order sources:
     /// recent orders include canceled/unfilled cases which the archived
     /// endpoint may omit, while archived orders cover the longer history.
@@ -666,7 +693,8 @@ impl AccountHistoryApi {
         end: i64,
         after: Option<&str>,
     ) -> Result<Vec<AccountBill>, OkxError> {
-        self.bills_history_page_bound(begin, end, after, None).await
+        self.money_history_page(MoneyHistorySource::Bills, begin, end, after, None)
+            .await
     }
 
     pub async fn bills_history_page_until(
@@ -676,41 +704,10 @@ impl AccountHistoryApi {
         after: Option<&str>,
         until: Instant,
     ) -> Result<Vec<AccountBill>, OkxError> {
-        self.bills_history_page_bound(begin, end, after, Some(until))
+        self.money_history_page(MoneyHistorySource::Bills, begin, end, after, Some(until))
             .await
     }
 
-    async fn bills_history_page_bound(
-        &self,
-        begin: i64,
-        end: i64,
-        after: Option<&str>,
-        until: Option<Instant>,
-    ) -> Result<Vec<AccountBill>, OkxError> {
-        let params = history_window_params(begin, end, after)?;
-        match until {
-            Some(until) => {
-                if Instant::now() >= until {
-                    return Err(OkxError::Response("HISTORY_READ_DEADLINE_EXCEEDED".into()));
-                }
-                tokio::time::timeout_at(
-                    until.into(),
-                    self.client.private_get_wait(
-                        "/api/v5/account/bills-archive",
-                        &params,
-                        until.saturating_duration_since(Instant::now()),
-                    ),
-                )
-                .await
-                .map_err(|_| OkxError::Response("HISTORY_READ_DEADLINE_EXCEEDED".into()))?
-            }
-            None => {
-                self.client
-                    .private_get("/api/v5/account/bills-archive", &params)
-                    .await
-            }
-        }
-    }
     pub fn new(client: OkxRestClient) -> Self {
         Self { client }
     }
@@ -1330,15 +1327,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_fill_window_requires_fixed_bounds_and_no_archive_cursor() {
+    fn recent_money_window_requires_fixed_bounds_and_no_archive_cursor() {
         let now = 1_800_000_000_000;
-        let floor = now - RECENT_FILL_WINDOW_MS;
-        assert!(recent_fill_window(floor, now, None, now));
-        assert!(!recent_fill_window(floor - 1, now, None, now));
-        assert!(!recent_fill_window(floor, now, Some("123"), now));
-        assert!(!recent_fill_window(floor, now + 1, None, now));
-        assert!(!recent_fill_window(now, floor, None, now));
-        assert!(!recent_fill_window(0, now, None, now));
+        for age in [RECENT_FILL_WINDOW_MS, RECENT_BILL_WINDOW_MS] {
+            let floor = now - age;
+            assert!(recent_history_window(floor, now, None, now, age));
+            assert!(!recent_history_window(floor - 1, now, None, now, age));
+            assert!(!recent_history_window(floor, now, Some("123"), now, age));
+            assert!(!recent_history_window(floor, now + 1, None, now, age));
+            assert!(!recent_history_window(now, floor, None, now, age));
+            assert!(!recent_history_window(0, now, None, now, age));
+        }
     }
 
     #[tokio::test]

@@ -345,7 +345,7 @@ fn adjustment(feed: &RecordedAccountHttp, bill: &str, at: i64, fee: &str) {
     get(
         feed,
         "fixture-executor-a",
-        "/api/v5/account/bills-archive",
+        "/api/v5/account/bills",
         vec![],
         json!([{"billId":bill,"instType":"SWAP","instId":INSTRUMENT,
             "ordId":OPEN_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__",

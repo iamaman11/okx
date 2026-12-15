@@ -731,7 +731,7 @@ fn history_amount_sources(
     get(
         feed,
         "fixture-executor-a",
-        "/api/v5/account/bills-archive",
+        "/api/v5/account/bills",
         vec![],
         bills,
     );
