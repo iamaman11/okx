@@ -501,24 +501,22 @@ pub async fn deploy_research(
     let jobs = ReleaseGitHub::new(github)
         .workflow_run_attempt_jobs(run_id, run.run_attempt)
         .await?;
-    if !valid_hex(expected_source_tree, 40)
-        || ReleaseGitHub::new(github)
-            .repository_commit_tree(&run.head_sha)
-            .await?
-            != expected_source_tree
-        || ReleaseGitHub::new(github)
-            .repository_commit_tree("main")
-            .await?
-            != expected_source_tree
-    {
-        return Err(HostControlError::ArtifactSourceTreeMismatch);
-    }
-    let zip_bytes = ReleaseGitHub::new(github)
-        .download_artifact_zip(artifact_id)
+    validate_research_ready_jobs(&run, &artifact, &jobs)?;
+    let source = ReleaseGitHub::new(github);
+    let accepted_main = source
+        .accepted_research_main(&run.head_sha, expected_source_tree)
         .await?;
+    let zip_bytes = source.download_artifact_zip(artifact_id).await?;
     let archive_ready = Instant::now();
     let (record, worker) =
         verify_research_ready_archive(&run, &artifact, &jobs, &zip_bytes, expected_source_tree)?;
+    if source
+        .accepted_research_main(&run.head_sha, expected_source_tree)
+        .await?
+        != accepted_main
+    {
+        return Err(HostControlError::ArtifactSourceTreeMismatch);
+    }
     verify_active_control_identity()?;
     let verified = Instant::now();
     let (status, image_cleanup, staged) =

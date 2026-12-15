@@ -158,6 +158,50 @@ impl<'a> ReleaseGitHub<'a> {
         Ok(main)
     }
 
+    /// Research retains its own immutable accepted source after unrelated
+    /// CI/CONTROL edits. Require the exact merged PR tree and a complete,
+    /// bounded descendant proof; never relabel the archive as current main.
+    pub(super) async fn accepted_research_main(
+        &self,
+        head: &str,
+        tree: &str,
+    ) -> HostControlResult<String> {
+        if !is_commit_sha(head) || !is_commit_sha(tree) {
+            return Err(untrusted_run());
+        }
+        let main = self.main_sha().await?;
+        let pulls: Vec<AcceptedNativePull> = self
+            .get_json(
+                &["commits", head, "pulls"],
+                &[("per_page", "100")],
+                "research_component_accepted_pull",
+            )
+            .await?;
+        let merged = accepted_native_merge(head, &pulls)
+            .ok_or(HostControlError::ArtifactSourceTreeMismatch)?;
+        if self.repository_commit_tree(head).await? != tree
+            || self.repository_commit_tree(merged).await? != tree
+        {
+            return Err(HostControlError::ArtifactSourceTreeMismatch);
+        }
+        if merged != main {
+            let comparison: RepositoryComparison = self
+                .get_json(
+                    &["compare", &format!("{merged}...{main}")],
+                    &[],
+                    "research_component_main_comparison",
+                )
+                .await?;
+            if !bounded_descendant(merged, &comparison, safe_research_component_delta)
+                || comparison.commits.last().map(|commit| commit.sha.as_str())
+                    != Some(main.as_str())
+            {
+                return Err(HostControlError::ArtifactSourceTreeMismatch);
+            }
+        }
+        Ok(main)
+    }
+
     pub(super) async fn published_engine_release(
         &self,
         accepted_main: &str,
@@ -644,20 +688,27 @@ struct RepositoryChangedFile {
 /// Narrower than the CI Research classifier: changes to Worker IPC, entry
 /// point, dependency manifests or shared Native contracts require a new full
 /// Native base, even if their PR selected a Research-only workflow.
-fn safe_research_delta(path: &str) -> bool {
-    if path.len() > 512
-        || path.contains('\\')
-        || path.split('/').any(|part| {
-            part.is_empty()
-                || matches!(part, "." | "..")
-                || !part
+fn safe_delta_path(path: &str) -> bool {
+    path.len() <= 512
+        && !path.contains('\\')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && part
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
-    {
+}
+
+fn documentation_delta(path: &str) -> bool {
+    path == "README.md" || (path.starts_with("docs/") && path.ends_with(".md"))
+}
+
+fn safe_research_delta(path: &str) -> bool {
+    if !safe_delta_path(path) {
         return false;
     }
-    if path == "README.md" || (path.starts_with("docs/") && path.ends_with(".md")) {
+    if documentation_delta(path) {
         return true;
     }
     if !path.ends_with(".rs") {
@@ -674,7 +725,34 @@ fn safe_research_delta(path: &str) -> bool {
         && !path.starts_with("crates/okx-research-service/src/ipc/")
 }
 
+// The Research shipping Cargo closure has no CONTROL implementation
+// dependency. Manifests, shared protocols, build scripts and unknown paths
+// are deliberately excluded. Only the named CI cache infrastructure is
+// independent of an already accepted Research executable.
+fn safe_research_component_delta(path: &str) -> bool {
+    safe_delta_path(path)
+        && (documentation_delta(path)
+            || (path.starts_with("crates/okx-host-controller/src/")
+                && path.ends_with(".rs")
+                && !path.ends_with("/build.rs"))
+            || matches!(
+                path,
+                ".github/workflows/ci.yml"
+                    | "scripts/research-trusted-cargo-freshness.cjs"
+                    | "scripts/test-research-trusted-cargo-freshness.cjs"
+                    | "scripts/test-ci-main-routing.cjs"
+            ))
+}
+
 fn research_only_descendant(head: &str, c: &RepositoryComparison) -> bool {
+    bounded_descendant(head, c, safe_research_delta)
+}
+
+fn bounded_descendant(
+    head: &str,
+    c: &RepositoryComparison,
+    allowed_path: fn(&str) -> bool,
+) -> bool {
     if !is_commit_sha(head)
         || c.status != "ahead"
         || c.base_commit.sha != head
@@ -694,7 +772,7 @@ fn research_only_descendant(head: &str, c: &RepositoryComparison) -> bool {
     c.files.iter().all(|file| {
         matches!(file.status.as_str(), "added" | "modified" | "removed")
             && file.previous_filename.is_none()
-            && safe_research_delta(&file.filename)
+            && allowed_path(&file.filename)
             && paths.insert(&file.filename)
     })
 }
@@ -1094,6 +1172,65 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(!accepts(truncated));
+    }
+
+    #[test]
+    fn accepted_research_source_allows_only_verified_unrelated_deltas() {
+        let head = "a".repeat(40);
+        let valid = serde_json::json!({
+            "status": "ahead", "ahead_by": 1, "behind_by": 0,
+            "total_commits": 1,
+            "base_commit": {"sha": head},
+            "merge_base_commit": {"sha": head},
+            "commits": [{"sha": "b".repeat(40)}],
+            "files": [
+                {"filename": ".github/workflows/ci.yml", "status": "modified"},
+                {"filename": "scripts/research-trusted-cargo-freshness.cjs", "status": "modified"},
+                {"filename": "scripts/test-research-trusted-cargo-freshness.cjs", "status": "modified"},
+                {"filename": "scripts/test-ci-main-routing.cjs", "status": "modified"},
+                {"filename": "crates/okx-host-controller/src/artifact/release_github.rs", "status": "modified"}
+            ]
+        });
+        let accepts = |value| {
+            bounded_descendant(
+                &head,
+                &serde_json::from_value::<RepositoryComparison>(value).unwrap(),
+                safe_research_component_delta,
+            )
+        };
+        assert!(accepts(valid.clone()));
+        for path in [
+            "crates/okx-research-service/src/analytics/benchmark.rs",
+            "crates/okx-research-domain/src/lib.rs",
+            "crates/okx-research-protocol/src/lib.rs",
+            "crates/okx-strategy-core/src/lib.rs",
+            "crates/okx-analysis/src/lib.rs",
+            "crates/okx-research/src/lib.rs",
+            "crates/okx-host-protocol/src/lib.rs",
+            "crates/okx-host-controller/Cargo.toml",
+            "crates/okx-host-controller/src/build.rs",
+            "Cargo.lock",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "scripts/prepare-research-release.ps1",
+            "scripts/unknown.cjs",
+            "crates/okx-host-controller/src/../Cargo.toml",
+        ] {
+            let mut changed = valid.clone();
+            changed["files"][0]["filename"] = serde_json::json!(path);
+            assert!(!accepts(changed), "unexpected accepted delta: {path}");
+        }
+        let mut diverged = valid.clone();
+        diverged["behind_by"] = serde_json::json!(1);
+        assert!(!accepts(diverged));
+        let mut incomplete = valid.clone();
+        incomplete["total_commits"] = serde_json::json!(2);
+        assert!(!accepts(incomplete));
+        let mut renamed = valid;
+        renamed["files"][0]["status"] = serde_json::json!("renamed");
+        renamed["files"][0]["previous_filename"] = serde_json::json!("Cargo.lock");
+        assert!(!accepts(renamed));
     }
 
     /// One local HTTP response, no credentials/network dependencies or daemon.
