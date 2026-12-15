@@ -776,6 +776,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: host-release-cache
         with:
@@ -898,6 +901,9 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy, rustfmt
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: host-test-cache
         with:
@@ -971,6 +977,9 @@ jobs:
           toolchain: 1.100.0
           components: clippy
 
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: finance-test-cache
         with:
@@ -1164,6 +1173,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: isolation-test-cache
         with:
@@ -1366,6 +1378,9 @@ jobs:
         with:
           toolchain: 1.100.0
           components: ${{ (matrix.suite == 'host' || (matrix.suite == 'engine' && needs.component_impact.outputs.component_scope == 'engine')) && 'clippy' || '' }}
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           # Separate runners restore the same accepted-main compiler cache.
@@ -1785,6 +1800,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-ipc-cache
         with:
@@ -1915,6 +1933,9 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-cache
         with:
@@ -2022,6 +2043,9 @@ jobs:
         with:
           toolchain: 1.100.0
           components: clippy
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-cache
         with:
@@ -2248,6 +2272,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-release-cache
         with:
@@ -2560,6 +2587,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
         with:
           toolchain: 1.100.0
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: release-cache
         with:
@@ -2829,6 +2859,9 @@ jobs:
         with:
           toolchain: 1.100.0
           components: ${{ matrix.profile != 'release' && 'clippy' || '' }}
+      - name: Pin Windows compiler cache toolchain inventory
+        shell: pwsh
+        run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: prime-cache
         with:

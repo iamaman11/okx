@@ -165,7 +165,17 @@ test cache (`v2-rust`); `control-build` restores the release cache
 seed. Both set `save-if: false`, preventing PR cache poisoning.
 The producer builds only two Host release binaries from the changed source
 and never compiles Engine. A cache hit is not guaranteed after lockfile,
-toolchain or fingerprint changes; a hit also does not prove that an edited
+toolchain or fingerprint changes. The pinned rust-cache action hashes every
+installed rustup toolchain, not just the selected compiler. All Windows
+cache readers and the existing trusted-main prime now invoke the same
+`ci-pin-windows-rust.ps1` on GitHub-hosted disposable runners before restore:
+verify the repository-pinned Rust release and host, remove only other
+installed toolchains, and verify that the active compiler identity is
+unchanged. This keeps automatic runner-image Rust updates from changing
+the toolchain inventory; actual compiler, manifests, flags and cache
+authority still participate in the original cache key. It neither restores
+evicted cache objects nor changes the manual seed policy. A hit also does
+not prove that an edited
 Host crate avoided compilation. Real Ready measurements must distinguish
 cache restore, release build, wall time and aggregate Windows runner-minutes.
 Splitting the jobs can increase runner-minutes even when wall time improves.

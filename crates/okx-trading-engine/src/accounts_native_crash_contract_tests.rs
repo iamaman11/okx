@@ -197,12 +197,10 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
         !root.join("accounts").exists(),
         "only the original financial SQLite exists"
     );
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    await_owner_termination(closed, phase, Duration::from_secs(3), "crash_reopen").await;
 
     // Restore the actual account route from its durable catalog. Status must
     // observe the original client ID through a new signed GET, never Create.
@@ -309,14 +307,12 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
         "Status cannot replay Create"
     );
     registry.shutdown().await;
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    await_owner_termination(closed, phase, Duration::from_secs(3), "crash_status").await;
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()
@@ -475,12 +471,10 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     );
     assert_eq!(fence(&root), retained_fence);
     assert!(!root.join("accounts").exists());
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    await_owner_termination(closed, phase, Duration::from_secs(3), "spot_reopen").await;
     // The original owner is gone. Reconnect from the durable catalog,
     // start a new TradeService with no in-memory recovery schedule and
     // invoke its existing automatic recovery turn (not a user Status).
@@ -618,14 +612,12 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     drop(lease);
     drop(resource);
     registry.shutdown().await;
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
+    let phase = owner.shutdown_phase();
     drop(service);
     drop(registry);
     drop(owner);
-    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
-        .await
-        .unwrap()
-        .unwrap();
+    await_owner_termination(closed, phase, Duration::from_secs(10), "spot_auto_recover").await;
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -809,20 +801,10 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
         "projection replay must not duplicate or alter the signed fee"
     );
     drop(db);
-    let mut closed = owner.termination_signal();
+    let closed = owner.termination_signal();
     let phase = owner.shutdown_phase();
     drop(owner);
-    let shutdown = tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v)).await;
-    if shutdown.is_err() {
-        eprintln!("NATIVE_FINANCE_SHUTDOWN_PHASE={:?}", *phase.borrow());
-    }
-    shutdown
-        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
-        .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
-    assert_eq!(
-        *phase.borrow(),
-        okx_trade_execution::account_worker::FinanceShutdownPhase::Terminated
-    );
+    await_owner_termination(closed, phase, Duration::from_secs(3), "fill_reopen").await;
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()

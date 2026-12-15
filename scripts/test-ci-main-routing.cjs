@@ -333,6 +333,12 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     assert.equal(starts.length, 1, `EXACTLY_ONE_NATIVE_RUST_CACHE:${id}`);
     const end = block.indexOf('\n      - ', starts[0].index + starts[0][0].length);
     const step = block.slice(starts[0].index, end < 0 ? undefined : end);
+    const pin = '      - name: Pin Windows compiler cache toolchain inventory\n' +
+      '        shell: pwsh\n        run: ./scripts/ci-pin-windows-rust.ps1\n';
+    assert.equal(block.split(pin).length, 2, `SINGLE_WINDOWS_TOOLCHAIN_PIN:${id}`);
+    assert.ok(block.slice(0, starts[0].index).endsWith(pin), `PIN_BEFORE_NATIVE_CACHE:${id}`);
+    assert.ok(block.indexOf('toolchain: 1.100.0') < block.indexOf(pin),
+      `PIN_AFTER_TOOLCHAIN_INSTALL:${id}`);
     assert.ok(step.split('\n').includes(`          prefix-key: ${prefix}`), `NATIVE_CACHE_GENERATION:${id}`);
     assert.match(step, /^          cache-workspace-crates: true$/m, `NATIVE_WORKSPACE_CACHE:${id}`);
     assert.ok(step.split('\n').includes(`          shared-key: ${shared}`), `NATIVE_CACHE_PROFILE:${id}`);
