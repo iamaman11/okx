@@ -310,10 +310,35 @@ fn write_phase_v2(line: &str) -> Option<Value> {
         let done = number(done, "")?;
         (done <= log).then(|| json!({"log_frames":log,"checkpointed_frames":done}))
     };
+    let mut commit_interval = None;
     let wal = if let Some(first) = fields.next() {
         let before = frontier(first, "wal_before=")?;
         let after = frontier(fields.next()?, "wal_after=")?;
         let probe_us = number(fields.next()?, "wal_probe_us=")?;
+        if let Some(field) = fields.next() {
+            let value = field.strip_prefix("commit_interval_us=")?;
+            if value == "none" {
+                if commit.is_some() {
+                    return None;
+                }
+            } else {
+                let (start, end) = value.split_once(':')?;
+                let monotonic = |digits: &str| {
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    digits.parse::<u64>().ok()
+                };
+                let start = monotonic(start)?;
+                let end = monotonic(end)?;
+                let elapsed = end.checked_sub(start)?;
+                // Independent microsecond rounding can differ by one.
+                if elapsed.abs_diff(commit?) > 1 {
+                    return None;
+                }
+                commit_interval = Some(json!({"start_us":start,"end_us":end}));
+            }
+        }
         if fields.next().is_some()
             || ((commit.is_none() || failure == Some("commit")) && !after.is_null())
         {
@@ -332,6 +357,9 @@ fn write_phase_v2(line: &str) -> Option<Value> {
     });
     if let Some(wal) = wal {
         event["wal"] = wal;
+    }
+    if let Some(interval) = commit_interval {
+        event["commit_interval_us"] = interval;
     }
     Some(event)
 }
@@ -377,11 +405,42 @@ fn write_phase_evidence(section: &str) -> Vec<Value> {
     events.into_iter().collect()
 }
 
+// Payload-free counters from an already drained fixture. A missing record
+// is not zero; several fixtures in one witness may contribute separate rows.
+fn fixture_totals(line: &str) -> Option<Value> {
+    let mut fields = line
+        .strip_prefix("OKX_FINANCE_FIXTURE_TOTALS_V1 ")?
+        .split(' ');
+    let mut totals = serde_json::Map::new();
+    for key in [
+        "rate_wait_us",
+        "rate_wait_count",
+        "rate_late_wakeups",
+        "sql_jobs",
+        "commits",
+        "commit_errors",
+        "commit_us",
+        "apply_us",
+        "queue_us",
+    ] {
+        let (name, value) = fields.next()?.split_once('=')?;
+        if name != key || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        totals.insert(key.into(), json!(value.parse::<u64>().ok()?));
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(Value::Object(totals))
+}
+
 /// Only called with the exact successfully verified capture section.
 /// Counts and maxima cover all recognized slow events, while the original
 /// last-16 records bound the size of the public evidence for each witness.
 pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<String>) -> Value {
     let mut rows = Vec::new();
+    let mut fixture_rows = Vec::new();
     for test in verified {
         let heading = format!("---- {test} stdout ----");
         let section = captured
@@ -390,6 +449,14 @@ pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<St
             .skip(1)
             .take_while(|line| !line.starts_with("---- "));
         let queue: Vec<_> = section.clone().filter_map(queue_event).collect();
+        let totals: Vec<_> = section.clone().filter_map(fixture_totals).collect();
+        if !totals.is_empty() {
+            fixture_rows.push(json!({
+                "test":test,
+                "fixture_count":totals.len(),
+                "fixtures":&totals[totals.len().saturating_sub(16)..]
+            }));
+        }
         let phases: Vec<_> = section.filter_map(write_phase_event).collect();
         if queue.is_empty() && phases.is_empty() {
             continue;
@@ -413,7 +480,8 @@ pub(super) fn successful_sql_observations(captured: &str, verified: &BTreeSet<St
         "quality":"VERIFIED_LIBTEST_SUCCESS_SLOW_EVENT_OBSERVATIONS_ONLY",
         "slow_event_threshold_ms":250,
         "verified_witness_count":verified.len(),
-        "witnesses_with_recognized_events":rows
+        "witnesses_with_recognized_events":rows,
+        "fixture_totals":fixture_rows
     })
 }
 
@@ -434,6 +502,7 @@ pub(super) fn record_clock_sql_observations(
             "slow_event_threshold_ms":observation["slow_event_threshold_ms"],
             "verified_witness_count":0,
             "witnesses_with_recognized_events":[],
+            "fixture_totals":[],
             "groups":[]
         });
     }
@@ -449,6 +518,10 @@ pub(super) fn record_clock_sql_observations(
         .as_array_mut()
         .unwrap()
         .append(rows);
+    aggregate["fixture_totals"]
+        .as_array_mut()
+        .unwrap()
+        .append(observation["fixture_totals"].as_array_mut().unwrap());
 }
 
 /// A killed libtest group may never print the failed witness's captured
@@ -1453,6 +1526,39 @@ mod tests {
     }
 
     #[test]
+    fn fixture_totals_preserve_fast_witnesses_without_raw_payload() {
+        let line = "OKX_FINANCE_FIXTURE_TOTALS_V1 rate_wait_us=2000000 rate_wait_count=2 rate_late_wakeups=0 sql_jobs=10 commits=8 commit_errors=0 commit_us=400000 apply_us=2000 queue_us=1000";
+        let value = fixture_totals(line).unwrap();
+        assert_eq!(value["rate_wait_us"], 2000000);
+        assert_eq!(value["commit_us"], 400000);
+        for malformed in [
+            format!("{line} extra=SECRET"),
+            line.replace("rate_wait_count=2", "rate_wait_count=-2"),
+            line.replace("commit_us=400000", "commit_us=SECRET"),
+        ] {
+            assert!(fixture_totals(&malformed).is_none());
+        }
+        let captured =
+            format!("---- native::a stdout ----\n{line}\n---- foreign::b stdout ----\n{line}\n");
+        let verified = BTreeSet::from(["native::a".into()]);
+        let observation = successful_sql_observations(&captured, &verified);
+        assert!(
+            observation["witnesses_with_recognized_events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(observation["fixture_totals"].as_array().unwrap().len(), 1);
+        assert_eq!(observation["fixture_totals"][0]["test"], "native::a");
+        let mut report = json!({});
+        record_clock_sql_observations(&mut report, "clock_sensitive", 4, &captured, &verified);
+        assert_eq!(
+            report["clock_sensitive_sql_observations"]["fixture_totals"][0]["fixtures"][0]["commits"],
+            8
+        );
+    }
+
+    #[test]
     fn microsecond_events_distinguish_wait_failure_and_missing_commit() {
         let wait = "OKX_FINANCE_QUEUE_V1 operation=write.Prepare phase=WAIT_EXPIRED outcome=UNIFIED_FINANCE_QUEUE_DEADLINE queue_ms=79";
         assert_eq!(queue_event(wait).unwrap()["queue_ms"], 79);
@@ -1483,6 +1589,22 @@ mod tests {
             write_phase_event(&successful).unwrap()["wal"]["after"]["checkpointed_frames"],
             18
         );
+        let exact = format!("{successful} commit_interval_us=1000000:1314159");
+        let event = write_phase_event(&exact).unwrap();
+        assert_eq!(event["commit_interval_us"]["start_us"], 1000000);
+        assert_eq!(event["commit_interval_us"]["end_us"], 1314159);
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:1314160"))
+                .is_some()
+        );
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:1314161"))
+                .is_none()
+        );
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:999999")).is_none()
+        );
+        assert!(write_phase_event(&format!("{successful} commit_interval_us=none")).is_none());
         for malformed in [
             with_wal.replace("17:4", "4:17"),
             with_wal.replace("wal_after=none", "wal_after=18:18"),

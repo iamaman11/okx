@@ -7,13 +7,17 @@ use crate::{
     account_worker::{WriteDiagnostics, WriteSample},
 };
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use std::time::{Duration, Instant};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(in crate::account_worker::unified) struct WritePhases {
     begin: Duration,
     permission: Duration,
     commit: Option<Duration>,
+    commit_interval_us: Option<(u64, u64)>,
     failure: Option<&'static str>,
     sqlite_code: Option<i32>,
 }
@@ -69,9 +73,18 @@ impl WritePhases {
         &mut self,
         tx: Transaction<'_>,
     ) -> StoreResult<()> {
+        // One monotonic origin for all SQLite owners in this process.
+        // Capture the interval at the actual COMMIT boundary, not at logging.
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        let origin = *ORIGIN.get_or_init(Instant::now);
         let start = Instant::now();
         let result = tx.commit();
-        self.commit = Some(start.elapsed());
+        let end = Instant::now();
+        self.commit = Some(end.duration_since(start));
+        self.commit_interval_us = Some((
+            micros(start.duration_since(origin)),
+            micros(end.duration_since(origin)),
+        ));
         result.map_err(|error| {
             self.failure = Some("commit");
             self.sqlite_code = error.sqlite_error().map(|e| e.extended_code);
@@ -143,6 +156,7 @@ impl UnifiedFinanceHandle {
             let mut phases = WritePhases::default();
             let result = operation(db, &mut phases);
             let elapsed = started.elapsed();
+            let interval = phases.commit_interval_us;
             let sample = phases.sample(name, elapsed, wait, result.as_ref().err());
             // Copy-only critical section, after transaction release. No SQL,
             // logging, serialization or async suspension while locked.
@@ -159,8 +173,9 @@ impl UnifiedFinanceHandle {
                     None
                 };
                 let probe_us = before_probe_us.saturating_add(micros(probe_started.elapsed()));
+                let commit_interval = interval.map_or_else(|| "none".into(), |(start, end)| format!("{start}:{end}"));
                 eprintln!(
-                    "OKX_FINANCE_WRITE_PHASE_V2 operation={name} queue_us={} begin_us={} permission_us={} apply_us={} commit_us={} failed_at={} sqlite_code={} pid={} observed_unix_us={observed} wal_before={} wal_after={} wal_probe_us={probe_us}",
+                    "OKX_FINANCE_WRITE_PHASE_V2 operation={name} queue_us={} begin_us={} permission_us={} apply_us={} commit_us={} failed_at={} sqlite_code={} pid={} observed_unix_us={observed} wal_before={} wal_after={} wal_probe_us={probe_us} commit_interval_us={commit_interval}",
                     sample.queue_us, sample.begin_us, sample.permission_us, sample.apply_us,
                     sample.commit_us.map_or_else(|| "none".into(), |v| v.to_string()),
                     sample.failed_at.unwrap_or("none"), sample.sqlite_code.unwrap_or(0), std::process::id(),
