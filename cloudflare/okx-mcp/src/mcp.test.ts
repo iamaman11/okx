@@ -388,6 +388,16 @@ if(wrongEnum.error?.code!==-32602||wrongEnum.error?.data?.reason_code!=='INVALID
  JSON.stringify(wrongEnum).includes('PRIVATE_ACCESS_TOKEN')||
  JSON.stringify(wrongEnum.error.data).length>512)
  throw Error('bounded allowed-values schema hint was missing or echoed caller input');
+const portfolioScopeFixture=payloadFixtures.find(x=>x.tool==='portfolio'&&x.action==='summary')!.positive;
+for(const action of ['summary','history']){
+ const response:any=await(await schemaError({name:'portfolio',arguments:{
+  ...portfolioScopeFixture,action,accounts:[]
+ }},forbiddenDispatch)).json();
+ if(response.error?.code!==-32602||response.error?.data?.reason_code!=='INVALID_FIELD_VALUE'||
+  response.error?.data?.field_path!=='accounts'||response.error?.data?.expected!=='array length 1..32')
+  throw Error('empty portfolio account scope must be rejected before native dispatch: '+action);
+}
+console.log('mcp_empty_portfolio_scope_fail_closed PASS');
 console.log('mcp_safe_actionable_schema_errors_and_prototype_fail_closed PASS');
 console.log(`tools_list_actual_serialized PASS ${publishedNames.length} tools in five pages ${pageBytes.join('/')} bytes`);
 

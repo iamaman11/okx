@@ -7194,7 +7194,15 @@
                 ]
               },
               "accounts": {
-                "$ref": "#/$defs/w"
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "maxItems": 32,
+                "uniqueItems": true,
+                "minItems": 1
               },
               "start_ms": {
                 "type": "integer",
@@ -7207,7 +7215,14 @@
                 "maximum": 9007199254740991
               },
               "strategies": {
-                "$ref": "#/$defs/w"
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "maxItems": 32,
+                "uniqueItems": true
               },
               "currencies": {
                 "type": "array",
@@ -7341,16 +7356,6 @@
             "type": "string",
             "pattern": "^(?!\\d{29})(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
             "maxLength": 29
-          },
-          "w": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "maxItems": 32,
-            "uniqueItems": true
           },
           "Q": {
             "type": "integer",
