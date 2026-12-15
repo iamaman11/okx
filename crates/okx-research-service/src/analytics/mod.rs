@@ -1853,6 +1853,7 @@ fn research_capabilities() -> Value {
         "resource_proof":{"memory_admission":"shared_estimated_mib_permit_lease_through_terminal_sql_attempt",
             "cancel_while_waiting":"both_heavy_and_memory_permits_released",
             "benchmark_process_memory":"windows_psapi_or_linux_procfs_rss_high_watermark",
+            "benchmark_result_views":["summary","export"],
             "memory_measurement_scope":"whole_process_not_per_job_and_not_hard_enforcement",
             "other_platform_measurement":"not_evaluated",
             "stop_under_load":"two_actual_causal_grids_with_cooperative_cancel",
