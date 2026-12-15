@@ -894,7 +894,7 @@ export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagn
  if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action',
   {enum:branches.flatMap(schema=>schema.properties.action.enum??[schema.properties.action.const])});
  return firstSchemaIssue(branch,args,'',0)||
-  (name==='research'?(pinDatasetIssue(args)||graphSignalObservationIssue(args)):null)||
+  (name==='research'?(pinDatasetIssue(args)||graphSignalObservationIssue(args)||researchStrategyIssue(args)):null)||
   diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
 }
 function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
@@ -936,12 +936,33 @@ function validCompositionStep(s:unknown):boolean {
  }else if('when'in s)return false;
  return true;
 }
-function validResearchStrategy(args:Record<string,unknown>):boolean {
- if(!['validate','backtest','grid'].includes(String(args.action)))return true;
+// Mirror the typed Research parameter contract; one predicate owns Edge
+// admission and the diagnostic. Rust remains the authoritative validator.
+function researchStrategyIssue(args:Record<string,unknown>):InvalidToolDiagnostic|null {
+ if(!['validate','backtest','grid'].includes(String(args.action)))return null;
  const breakout=args.strategy_id==='close_breakout_v1';
- const parameters=args.action==='grid'?args.variants:[args.parameters];
- return Array.isArray(parameters)&&parameters.every(p=>isObject(p)&&
-   (breakout?'lookback'in p:'fast'in p&&'slow'in p));
+ const grid=args.action==='grid';
+ const parameters=grid?args.variants:[args.parameters];
+ if(!Array.isArray(parameters))
+  return diagnostic('INVALID_FIELD_TYPE','variants','array of strategy parameters');
+ for(let i=0;i<parameters.length;i++){
+  const p=parameters[i],path=grid?`variants[${i}]`:'parameters';
+  if(!isObject(p))
+   return diagnostic('INVALID_FIELD_TYPE',path,'strategy parameter object');
+  if(breakout){
+   if(!('lookback'in p))
+    return diagnostic('INCOMPATIBLE_FIELDS',path,'lookback for close_breakout_v1');
+  }else{
+   if(!('fast'in p)||!('slow'in p))
+    return diagnostic('INCOMPATIBLE_FIELDS',path,'fast and slow EMA periods');
+   if(typeof p.fast==='number'&&typeof p.slow==='number'&&p.fast>=p.slow)
+    return diagnostic('INCOMPATIBLE_FIELDS',`${path}.fast`,'1 <= fast < slow <= 1000');
+  }
+ }
+ return null;
+}
+function validResearchStrategy(args:Record<string,unknown>):boolean {
+ return researchStrategyIssue(args)===null;
 }
 function validCausalSignal(spec:unknown):boolean {
  if(!isObject(spec)||!isObject(spec.graph)||!Array.isArray(spec.graph.steps)||

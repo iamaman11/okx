@@ -2541,6 +2541,26 @@ for(const action of ['backtest','grid','validate']){
  payloadFixtures.push({tool:'research',action:action+'_period_bounds',positive,negative});
 }
 
+// The Native EmaParameters validator requires fast < slow for both EMA strategies.
+for(const action of ['validate','backtest','grid']){
+ const base=payloadFixtures.find(x=>x.tool==='research'&&x.action===action)!.positive;
+ for(const strategy_id of ['ema_cross_v1','ema_momentum_confirm_v1']){
+  for(const [fast,slow] of [[8,3],[8,8],[1,1]]){
+   const request=action==='grid'?{...base,strategy_id,variants:[{fast:1,slow:2},{fast,slow}]}:
+    {...base,strategy_id,parameters:{fast,slow}};
+   const issue=invalidToolDiagnostic('research',request);
+   fail(!validTool('research',request)&&issue?.reason_code==='INCOMPATIBLE_FIELDS'&&
+    issue.field_path===(action==='grid'?'variants[1].fast':'parameters.fast')&&
+    issue.expected==='1 <= fast < slow <= 1000',`EMA relation diagnosed for ${action}: ${JSON.stringify(issue)}`);
+  }
+  const valid=action==='grid'?{...base,strategy_id,variants:[{fast:1,slow:2},{fast:999,slow:1000}]}:
+   {...base,strategy_id,parameters:{fast:999,slow:1000}};
+  fail(validTool('research',valid)&&invalidToolDiagnostic('research',valid)===null,
+   `valid EMA boundary remains admitted for ${action}`);
+ }
+}
+console.log('research_ema_period_relation_diagnostic PASS');
+
 const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
 fail(validTool('research',graphSignalRead),'bounded Research graph signal is a published strict action');
 const targetSchema=ACTION_SCHEMAS.research.find(s=>s.properties.action.const==='evaluate_graph_signal')!.properties.spec.properties.target_if_true;

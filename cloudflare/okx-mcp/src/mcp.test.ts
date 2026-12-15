@@ -398,6 +398,15 @@ for(const action of ['summary','history']){
   throw Error('empty portfolio account scope must be rejected before native dispatch: '+action);
 }
 console.log('mcp_empty_portfolio_scope_fail_closed PASS');
+const emaValidationFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='validate')!.positive;
+const reversedEma:any=await(await schemaError({name:'research',arguments:{
+ ...emaValidationFixture,parameters:{fast:8,slow:3}
+}},forbiddenDispatch)).json();
+if(reversedEma.error?.code!==-32602||reversedEma.error?.data?.reason_code!=='INCOMPATIBLE_FIELDS'||
+ reversedEma.error?.data?.field_path!=='parameters.fast'||
+ reversedEma.error?.data?.expected!=='1 <= fast < slow <= 1000')
+ throw Error('reversed EMA periods must be explained before native dispatch');
+console.log('mcp_research_ema_period_relation_fail_closed PASS');
 console.log('mcp_safe_actionable_schema_errors_and_prototype_fail_closed PASS');
 console.log(`tools_list_actual_serialized PASS ${publishedNames.length} tools in five pages ${pageBytes.join('/')} bytes`);
 
