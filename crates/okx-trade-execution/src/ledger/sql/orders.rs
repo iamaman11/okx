@@ -1,5 +1,285 @@
 use super::super::*;
 impl AccountStore {
+    // Exchange readback is authoritative; a timeout or negative lookup is UNKNOWN.
+    pub fn record_outcome(
+        &mut self,
+        id: &str,
+        state: IntentState,
+        exchange_order_id: Option<&str>,
+        evidence: &str,
+        now: i64,
+    ) -> StoreResult<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::record_outcome_sql_transaction(
+            &tx,
+            None,
+            id,
+            state,
+            exchange_order_id,
+            evidence,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Original state transition + venue readback + terminal receipt, using
+    /// the same typed source decoder and ONE caller-owned SQL COMMIT.
+    /// Scope every SQL row on installation-v6; no venue call occurs here.
+    /// Returns false for an exact terminal replay, without another write.
+    pub(crate) fn record_outcome_sql_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        scope: Option<(&str, &str)>,
+        id: &str,
+        state: IntentState,
+        exchange_order_id: Option<&str>,
+        evidence: &str,
+        now: i64,
+    ) -> StoreResult<bool> {
+        // Validate the full immutable product plan before applying the
+        // shared state transition. Outcome identity is product-independent.
+        let original = Self::find_product_intent_sql(tx, scope, "intent_id", id)?
+            .ok_or(StoreError::Invalid("INTENT_MISSING"))?;
+        let cash = matches!(
+            &original,
+            TradeIntentReadback::CashSpot(_) | TradeIntentReadback::CashSpotSale(_)
+        );
+        let cash_sale_rejected = matches!(&original, TradeIntentReadback::CashSpotSale(_))
+            && state == IntentState::Rejected;
+        let (original_state, original_exchange_id, risk_increase, request_hash) = match original {
+            TradeIntentReadback::Contract(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpot(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+            TradeIntentReadback::CashSpotSale(intent) => (
+                intent.state,
+                intent.exchange_order_id,
+                intent.risk_increase,
+                intent.request_hash,
+            ),
+        };
+        let allowed = match original_state {
+            IntentState::Posting | IntentState::Unknown => matches!(
+                state,
+                IntentState::Unknown
+                    | IntentState::Acknowledged
+                    | IntentState::PartiallyFilled
+                    | IntentState::Filled
+                    | IntentState::Cancelled
+                    | IntentState::Rejected
+            ),
+            IntentState::Acknowledged => matches!(
+                state,
+                IntentState::Acknowledged
+                    | IntentState::PartiallyFilled
+                    | IntentState::Filled
+                    | IntentState::Cancelled
+            ),
+            IntentState::PartiallyFilled => matches!(
+                state,
+                IntentState::PartiallyFilled | IntentState::Filled | IntentState::Cancelled
+            ),
+            _ => original_state == state,
+        };
+        if !allowed || evidence.is_empty() {
+            return Err(StoreError::Invalid("INVALID_INTENT_TRANSITION"));
+        }
+        if original_exchange_id
+            .as_deref()
+            .is_some_and(|old| Some(old) != exchange_order_id)
+        {
+            return Err(StoreError::Invalid("EXCHANGE_ID_CONFLICT"));
+        }
+        // A signed fill can arrive before the POST response or order GET.
+        // Never bind its intent to a different ordinary order or accept a
+        // rejection contradicting executed quantity. A missing ordId on an
+        // explicit rejection is NOT proof that the signed fill did not occur.
+        // UNKNOWN without an ID remains a valid uncertain outcome.
+        let rejected = state == IntentState::Rejected;
+        if rejected || exchange_order_id.is_some() {
+            let order_id = if rejected { None } else { exchange_order_id };
+            let conflict: bool = match scope {
+                Some((installation, account)) => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE installation_id=?1 AND account_key=?2 AND intent_id=?3
+                     AND (?4 IS NULL OR exchange_order_id<>?4))",
+                    params![installation, account, id, order_id],
+                    |row| row.get(0),
+                )?,
+                None if cash => return Err(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID")),
+                None => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM fills
+                     WHERE intent_id=?1 AND (?2 IS NULL OR exchange_order_id<>?2))",
+                    params![id, order_id],
+                    |row| row.get(0),
+                )?,
+            };
+            if conflict {
+                return Err(StoreError::Invalid(if rejected {
+                    "ORDER_REJECTION_CONFLICTS_WITH_SIGNED_FILL"
+                } else if cash {
+                    "SPOT_ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                } else {
+                    "ORDER_READBACK_FILL_IDENTITY_CONFLICT"
+                }));
+            }
+        }
+        // A generic outcome string cannot replace the original one-shot
+        // capability or create the dedicated post-claim no-send proof.
+        if evidence == "owner-confirmed-unsent:POST_PREFLIGHT_FAILED" {
+            return Err(StoreError::Invalid(
+                "POST_PREFLIGHT_REQUIRES_ORIGINAL_CLAIM",
+            ));
+        }
+        if cash_sale_rejected {
+            let native = scope.ok_or(StoreError::Invalid("SPOT_INTENT_SCOPE_INVALID"))?;
+            if exchange_order_id.is_some() {
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_UNPROVEN"));
+            }
+            Self::verify_cash_sale_rejection_sql(tx, native, id, evidence)?;
+            if original_state == IntentState::Rejected {
+                let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+                let release =
+                    Self::operation_sql(tx, scope, &format!("local-terminal-release:{id}"))?;
+                if terminal.is_some_and(|v| {
+                    v.kind == "TERMINAL"
+                        && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) && release.is_some_and(|v| {
+                    v.kind == "LOCAL_TERMINAL_RELEASE"
+                        && v.request_hash == request_hash
+                        && v.result_ref == evidence
+                }) {
+                    return Ok(false);
+                }
+                return Err(StoreError::Invalid("SPOT_SALE_REJECTION_RECEIPT_CONFLICT"));
+            }
+        }
+        if original_state.terminal() {
+            // A terminal outcome already owns its durable identity and
+            // evidence. Exact replay cannot move revision, time or risk state.
+            let terminal = Self::operation_sql(tx, scope, &format!("terminal:{id}"))?;
+            if original_exchange_id.as_deref() != exchange_order_id
+                || !terminal.is_some_and(|receipt| {
+                    receipt.kind == "TERMINAL"
+                        && receipt.request_hash == request_hash
+                        && receipt.result_ref == evidence
+                })
+            {
+                return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
+            }
+            return Ok(false);
+        }
+        let changed = match scope {
+            Some((installation, account)) => tx.execute(
+                "UPDATE intents SET state=?2,exchange_order_id=COALESCE(exchange_order_id,?3),
+                 updated_at=?4,revision=revision+1
+                 WHERE intent_id=?1 AND installation_id=?5 AND account_key=?6",
+                params![
+                    id,
+                    state.as_str(),
+                    exchange_order_id,
+                    now,
+                    installation,
+                    account
+                ],
+            )?,
+            None => tx.execute(
+                "UPDATE intents SET state=?2,exchange_order_id=COALESCE(exchange_order_id,?3),
+                 updated_at=?4,revision=revision+1 WHERE intent_id=?1",
+                params![id, state.as_str(), exchange_order_id, now],
+            )?,
+        };
+        if changed != 1 {
+            return Err(StoreError::Invalid("ACCOUNT_OUTCOME_INTENT_CAS_FAILED"));
+        }
+        let risk_state = if state == IntentState::Unknown {
+            "UNKNOWN"
+        } else if risk_increase
+            && matches!(state, IntentState::Filled | IntentState::PartiallyFilled)
+        {
+            "OPEN"
+        } else if state.terminal() {
+            "TERMINAL_PENDING_CENTRAL"
+        } else {
+            "OPEN"
+        };
+        let risk_rows = match scope {
+            Some((installation, account)) => tx.execute(
+                "UPDATE risk_receipts SET state=?2
+                 WHERE intent_id=?1 AND installation_id=?3 AND account_key=?4",
+                params![id, risk_state, installation, account],
+            )?,
+            None => tx.execute(
+                "UPDATE risk_receipts SET state=?2 WHERE intent_id=?1",
+                params![id, risk_state],
+            )?,
+        };
+        // A v6 increase with no ORIGINAL AccountStore risk receipt must never
+        // acknowledge an order while the campaign budget is unproven.
+        if scope.is_some() && risk_increase && risk_rows != 1 {
+            return Err(StoreError::Invalid("UNIFIED_OUTCOME_RISK_RECEIPT_MISSING"));
+        }
+        if state.terminal() {
+            let operation = format!("terminal:{id}");
+            match scope {
+                Some((installation, account)) => {
+                    let previous: Option<(String, String, String)> = tx
+                        .query_row(
+                            "SELECT kind,request_hash,result_ref FROM operation_receipts
+                         WHERE installation_id=?1 AND account_key=?2 AND operation_id=?3",
+                            params![installation, account, operation],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    if let Some((kind, hash, result)) = previous {
+                        if kind != "TERMINAL" || hash != request_hash || result != evidence {
+                            return Err(StoreError::Invalid("UNIFIED_TERMINAL_RECEIPT_CONFLICT"));
+                        }
+                    } else {
+                        tx.execute(
+                            "INSERT INTO operation_receipts(
+                             installation_id,account_key,operation_id,kind,request_hash,result_ref,committed_at)
+                             VALUES(?1,?2,?3,'TERMINAL',?4,?5,?6)",
+                            params![
+                                installation, account, operation,
+                                request_hash, evidence, now
+                            ],
+                        )?;
+                    }
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO operation_receipts VALUES(?1,'TERMINAL',?2,?3,?4)
+                         ON CONFLICT(operation_id) DO NOTHING",
+                        params![operation, request_hash, evidence, now],
+                    )?;
+                }
+            }
+        }
+        if cash_sale_rejected {
+            Self::acknowledge_local_terminal_proof_sql(
+                tx,
+                scope,
+                id,
+                &request_hash,
+                evidence,
+                now,
+            )?;
+        }
+        Ok(true)
+    }
+
     pub fn verify_protection(&mut self, p: &ProtectionReceipt) -> StoreResult<()> {
         Self::verify_protection_sql(&self.connection, None, p)
     }
