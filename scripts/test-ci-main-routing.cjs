@@ -1357,11 +1357,24 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   }
   assert.match(prime, /cache-on-failure: false/);
   assert.match(prime, /matrix.profile != 'release' && 'clippy' \|\| ''/);
-  assert.match(prime, /matrix.profile == 'research' && steps.prime-cache.outputs.cache-hit != 'true'/,
-    'RESEARCH_PR_CACHE_REQUIRES_EXPLICIT_TRUSTED_MAIN_SEED');
-  assert.match(prime, /cargo clippy --locked -p okx-strategy-core -p okx-research -p okx-research-service -p okx-analysis --all-targets -- -D warnings/);
-  assert.match(prime, /cargo test --locked --no-run -p okx-research-service --lib --bins --test causal_release_smoke --test ipc_process/);
-  assert.match(prime, /cargo build --locked --release -p okx-research-service --bin okx-research-service/);
+  const researchSeed = namedStep('trusted_main_cache_prime',
+    'Prime Research Windows compiler cache from trusted main');
+  assert.match(researchSeed, /^        if: matrix\.profile == 'research'$/m,
+    'RESEARCH_SEED_MUST_RUN_ON_EXACT_CARGO_HIT');
+  assert.match(researchSeed, /\$env:CARGO_TARGET_DIR = Join-Path \$env:GITHUB_WORKSPACE 'target'/);
+  assert.match(researchSeed, /^          cargo clean\n          if \(\$LASTEXITCODE -ne 0\) \{ throw 'RESEARCH_CACHE_SEED_CLEAN_FAILED' \}$/m);
+  for (const [command, failure] of [
+    ['cargo clippy --locked -p okx-strategy-core -p okx-research -p okx-research-service -p okx-analysis --all-targets -- -D warnings', 'CLIPPY'],
+    ['cargo test --locked --no-run -p okx-research-protocol -p okx-strategy-core -p okx-research -p okx-analysis', 'OWNER_TEST_BUILD'],
+    ['cargo test --locked --no-run -p okx-research-service --lib --bins', 'WORKER_TEST_BUILD'],
+    ['cargo test --locked --no-run -p okx-research-service --test causal_release_smoke', 'CAUSAL_TEST_BUILD'],
+    ['cargo test --locked --no-run -p okx-research-service --test ipc_process', 'IPC_TEST_BUILD'],
+    ['cargo build --locked --release -p okx-research-service --bin okx-research-service', 'RELEASE_BUILD'],
+  ]) {
+    assert.ok(researchSeed.includes(command + "\n          if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_" +
+      (failure === 'CLIPPY' ? 'CLIPPY_FAILED' : failure + '_FAILED') + "' }"),
+    'RESEARCH_SEED_EXACT_PR_COMMAND_REQUIRED:' + command);
+  }
   assert.match(prime, /cargo test --locked --no-run --all-targets/);
   assert.match(prime, /cargo build --locked -p okx-native-finance-check/);
   assert.match(prime, /Prime Windows release compiler cache from trusted main/);
@@ -1911,6 +1924,18 @@ assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
   'cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture',
   'cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features release'), workflows),
   'TRUSTED_TEST_SEED_MUST_REPLICATE_ISOLATION_FEATURES');
+// Each explicit Research prime must invoke the exact independent PR targets.
+for (const [before, after] of [
+  ["if: matrix.profile == 'research'", "if: matrix.profile == 'research' && steps.prime-cache.outputs.cache-hit != 'true'"],
+  ['cargo clean', 'Write-Host SKIP_CLEAN'],
+  ['-p okx-research-protocol -p okx-strategy-core', '-p okx-strategy-core'],
+  ['--lib --bins\n', '--lib --bins --test causal_release_smoke --test ipc_process\n'],
+]) {
+  const mutated = changeNamedStepInput(source, 'trusted_main_cache_prime',
+    'Prime Research Windows compiler cache from trusted main', before, after);
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows), 'RESEARCH_SEED_PARITY_MUST_FAIL_CLOSED:' + before);
+}
 // Compile-cache acceleration must never alter the independently verified
 // source provenance, owner scope or shipping bytes. Each mutation is applied
 // inside its owner job so an unrelated Research guard cannot mask the failure.

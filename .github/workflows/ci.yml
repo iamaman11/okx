@@ -3031,20 +3031,26 @@ jobs:
           }
           cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_BUILD_FAILED' }
-      - name: Seed only missing Research Windows tests and release from trusted main
-        if: matrix.profile == 'research' && steps.prime-cache.outputs.cache-hit != 'true'
+      - name: Prime Research Windows compiler cache from trusted main
+        if: matrix.profile == 'research'
         shell: pwsh
         run: |
-          # Reproduce the Research owner's Clippy, test and release compilation
-          # without executing tests, packaging an artifact or accepting a PR.
-          # The two independent PR Research runners restore this one trusted
-          # main cache read-only; neither PR job may overwrite it.
+          # An explicitly requested compiler-cache seed must invoke rustc even
+          # when Cargo restores fresh outputs. Clean only this disposable
+          # runner, retaining the target path and exact PR package selections.
           $ErrorActionPreference = 'Stop'
+          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
+          cargo clean
+          if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_CLEAN_FAILED' }
           cargo clippy --locked -p okx-strategy-core -p okx-research -p okx-research-service -p okx-analysis --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_CLIPPY_FAILED' }
-          cargo test --locked --no-run -p okx-strategy-core -p okx-research -p okx-analysis
+          cargo test --locked --no-run -p okx-research-protocol -p okx-strategy-core -p okx-research -p okx-analysis
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_OWNER_TEST_BUILD_FAILED' }
-          cargo test --locked --no-run -p okx-research-service --lib --bins --test causal_release_smoke --test ipc_process
+          cargo test --locked --no-run -p okx-research-service --lib --bins
+          if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_WORKER_TEST_BUILD_FAILED' }
+          cargo test --locked --no-run -p okx-research-service --test causal_release_smoke
+          if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_CAUSAL_TEST_BUILD_FAILED' }
+          cargo test --locked --no-run -p okx-research-service --test ipc_process
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_IPC_TEST_BUILD_FAILED' }
           cargo build --locked --release -p okx-research-service --bin okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_RELEASE_BUILD_FAILED' }
