@@ -4134,7 +4134,9 @@ impl HttpTransport for RecordedAccountHttp {
                     raw.replace("__REQUEST_CL_ORD_ID__", client_id).into_bytes()
                 } else if matches!(
                     path,
-                    "/api/v5/trade/fills-history" | "/api/v5/account/bills-archive"
+                    "/api/v5/trade/fills"
+                        | "/api/v5/trade/fills-history"
+                        | "/api/v5/account/bills-archive"
                 ) {
                     bind_recorded_history_ids(
                         &self.acknowledged_creates.lock().unwrap(),
@@ -4264,7 +4266,9 @@ impl HttpTransport for RecordedAccountHttp {
                         "eqUsd": "100", "uTime": "1793460000000"
                     }]
                 }]),
-                "/api/v5/trade/fills-history" | "/api/v5/account/bills-archive" => {
+                "/api/v5/trade/fills"
+                | "/api/v5/trade/fills-history"
+                | "/api/v5/account/bills-archive" => {
                     serde_json::json!([])
                 }
                 "/api/v5/account/positions"
@@ -4307,6 +4311,7 @@ impl HttpTransport for RecordedAccountHttp {
                 | "/api/v5/account/positions"
                 | "/api/v5/trade/orders-pending"
                 | "/api/v5/trade/orders-algo-pending"
+                | "/api/v5/trade/fills"
                 | "/api/v5/trade/fills-history"
                 | "/api/v5/account/bills-archive" => {
                     // Only the explicitly opt-in long integration chain

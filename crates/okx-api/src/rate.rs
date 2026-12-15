@@ -692,6 +692,7 @@ fn private_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Opti
         "/api/v5/trade/order-algo" => (20, 2_000),
         "/api/v5/trade/orders-history" => (40, 2_000),
         "/api/v5/trade/orders-history-archive" => (20, 2_000),
+        "/api/v5/trade/fills" => (60, 2_000),
         "/api/v5/trade/fills-history" => (10, 2_000),
         "/api/v5/account/bills-archive" => (5, 2_000),
         "/api/v5/trade/account-rate-limit" => (1, 1_000),
@@ -907,7 +908,14 @@ mod tests {
         let recent_orders = budget.private_rest_plan("/api/v5/trade/orders-history", &[]);
         let orders = budget.private_rest_plan("/api/v5/trade/orders-history-archive", &[]);
         let fills = budget.private_rest_plan("/api/v5/trade/fills-history", &[]);
+        let recent_fills = budget.private_rest_plan("/api/v5/trade/fills", &[]);
         let bills = budget.private_rest_plan("/api/v5/account/bills-archive", &[]);
+        assert_eq!(recent_fills.domains[0].max_requests, 60);
+        assert_eq!(recent_fills.domains[0].window_ms, 2_000);
+        assert_ne!(recent_fills.domains[0].key, fills.domains[0].key);
+        let spot =
+            budget.private_rest_plan("/api/v5/trade/fills", &[("instType", "SPOT".into())]);
+        assert_eq!(recent_fills.domains[0].key, spot.domains[0].key);
         assert_eq!(positions.domains[0].max_requests, 10);
         assert_eq!(recent_orders.domains[0].max_requests, 40);
         assert_eq!(recent_orders.domains[0].window_ms, 2_000);

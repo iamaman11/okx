@@ -13,7 +13,7 @@ fn adjustment(feed: &RecordedAccountHttp, bill: &str, at: i64, fee: &str) {
         get(
             feed,
             "fixture-executor-a",
-            "/api/v5/trade/fills-history",
+            "/api/v5/trade/fills",
             vec![("instType", partition)],
             json!([]),
         );

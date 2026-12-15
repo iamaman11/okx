@@ -704,7 +704,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
     for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
         fixture.feed.expect_get(RecordedGet {
             access_key: "fixture-executor-a".into(),
-            path: "/api/v5/trade/fills-history".into(),
+            path: "/api/v5/trade/fills".into(),
             required_query: vec![("instType".into(), partition.into())],
             raw_response: envelope(if partition == "SPOT" {
                 fill.clone()
@@ -1032,7 +1032,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
             for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
                 fixture.feed.expect_get(RecordedGet {
                     access_key: "fixture-executor-a".into(),
-                    path: "/api/v5/trade/fills-history".into(),
+                    path: "/api/v5/trade/fills".into(),
                     required_query: vec![("instType".into(), partition.into())],
                     raw_response: envelope(if partition == "SPOT" {
                         json!(fills)
@@ -1489,7 +1489,7 @@ async fn recorded_cash_lifecycle(case: CashLifecycleCase) {
         for partition in ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION"] {
             fixture.feed.expect_get(RecordedGet {
                 access_key: "fixture-executor-a".into(),
-                path: "/api/v5/trade/fills-history".into(),
+                path: "/api/v5/trade/fills".into(),
                 required_query: vec![("instType".into(), partition.into())],
                 raw_response: envelope(if partition == "SPOT" {
                     fills.clone()

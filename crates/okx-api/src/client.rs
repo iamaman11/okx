@@ -828,6 +828,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_fill_windows_use_recent_reads_and_preserve_archive_continuations() {
+        const RECENT: &str = "/api/v5/trade/fills";
+        const ARCHIVE: &str = "/api/v5/trade/fills-history";
+        let wire = Arc::new(ScriptedDelivery::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(crate::config::Region::Global, false),
+            Credentials::new("key".into(), "secret".into(), "pass".into()).unwrap(),
+            RateBudget::new(),
+            wire.clone(),
+        )
+        .unwrap();
+        let history = crate::AccountHistoryApi::new(client);
+        let now = jiff::Timestamp::now().as_millisecond();
+        let begin = now - 60_000;
+        let row = |bill: usize| {
+            serde_json::json!({
+                "instType":"SWAP","instId":"BTC-USDT-SWAP","ordId":"500",
+                "tradeId":bill.to_string(),"billId":bill.to_string(),
+                "side":"buy","posSide":"long","fillPx":"1000","fillSz":"0.1",
+                "fillPnl":"0","fee":"-0.0005","feeCcy":"USDT",
+                "ts":begin.to_string(),"fillTime":begin.to_string()
+            })
+        };
+        let single = serde_json::to_vec(&serde_json::json!({
+            "code":"0","msg":"","data":[row(1)]
+        }))
+        .unwrap();
+        let full = serde_json::to_vec(&serde_json::json!({
+            "code":"0","msg":"","data":(1..=100).rev().map(row).collect::<Vec<_>>()
+        }))
+        .unwrap();
+        let empty = br#"{"code":"0","msg":"","data":[]}"#;
+        for (path, body) in [
+            (RECENT, single.as_slice()),
+            (ARCHIVE, empty.as_slice()),
+            (ARCHIVE, empty.as_slice()),
+            (RECENT, full.as_slice()),
+            (ARCHIVE, full.as_slice()),
+            (ARCHIVE, empty.as_slice()),
+            (RECENT, full.as_slice()),
+            (ARCHIVE, empty.as_slice()),
+        ] {
+            wire.responses
+                .lock()
+                .unwrap()
+                .push_back((path, reply(StatusCode::OK, body)));
+        }
+        let until = || Instant::now() + Duration::from_secs(3);
+        let rows = history
+            .fills_history_page_until("SWAP", begin, now, None, until())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bill_id, "1");
+        assert_eq!(rows[0].fee, "-0.0005");
+        assert!(
+            history
+                .fills_history_page_until("SWAP", now - 4 * 86_400_000, now, None, until())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            history
+                .fills_history_page_until("SWAP", begin, now, Some("101"), until())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let page = history
+            .fills_history_page_until("SWAP", begin, now, None, until())
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 100);
+        assert_eq!(page.last().unwrap().bill_id, "1");
+        assert!(
+            history
+                .fills_history_page_until("SWAP", begin, now, Some("1"), until())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            history.fills_history_page_until("SWAP", begin, now, None, until()).await,
+            Err(OkxError::Response(reason)) if reason == "FILL_HISTORY_SOURCE_CONFLICT"
+        ));
+        assert!(wire.responses.lock().unwrap().is_empty());
+        // A failed recent read is not permission to certify archive coverage.
+        wire.responses
+            .lock()
+            .unwrap()
+            .push_back((RECENT, reply(StatusCode::BAD_REQUEST, empty)));
+        assert!(
+            history
+                .fills_history_page_until("SWAP", begin, now, None, until())
+                .await
+                .is_err()
+        );
+        let sent = wire.requests.lock().unwrap();
+        assert_eq!(
+            sent.iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                RECENT, ARCHIVE, ARCHIVE, RECENT, ARCHIVE, ARCHIVE, RECENT, ARCHIVE, RECENT
+            ]
+        );
+        assert!(
+            sent.iter()
+                .all(|(_, headers)| headers.contains_key("OK-ACCESS-SIGN"))
+        );
+    }
+
+    #[tokio::test]
     async fn impossible_algo_census_preserves_remaining_slots_and_sends_nothing() {
         let path = "/api/v5/trade/orders-algo-pending";
         let budget = RateBudget::new().for_authenticated_user("test-user");
