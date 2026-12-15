@@ -407,6 +407,17 @@ if(reversedEma.error?.code!==-32602||reversedEma.error?.data?.reason_code!=='INC
  reversedEma.error?.data?.expected!=='1 <= fast < slow <= 1000')
  throw Error('reversed EMA periods must be explained before native dispatch');
 console.log('mcp_research_ema_period_relation_fail_closed PASS');
+const periodFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===MULTIVARIATE_STUDY_ACTION)!.positive;
+const {action:_periodAction,...periodArgs}=periodFixture;
+const invalidPeriod:any=await(await schemaError({name:'research.'+MULTIVARIATE_STUDY_ACTION,arguments:{
+ ...periodArgs,study:{...periodArgs.study,graph:{...periodArgs.study.graph,
+  steps:[{id:'corr',op:'rolling_pearson',input:'btc',other:'eth',period:10}],result_steps:['corr']}}
+}},forbiddenDispatch)).json();
+if(invalidPeriod.error?.code!==-32602||invalidPeriod.error?.data?.reason_code!=='INVALID_FIELD_VALUE'||
+ invalidPeriod.error?.data?.field_path!=='study.graph.steps[0].period'||
+ invalidPeriod.error?.data?.expected!=='integer in [30, 1000]')
+ throw Error('multivariate correlation window must be explained before native dispatch');
+console.log('mcp_multivariate_composition_period_fail_closed PASS');
 console.log('mcp_safe_actionable_schema_errors_and_prototype_fail_closed PASS');
 console.log(`tools_list_actual_serialized PASS ${publishedNames.length} tools in five pages ${pageBytes.join('/')} bytes`);
 

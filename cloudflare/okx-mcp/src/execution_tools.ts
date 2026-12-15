@@ -894,7 +894,7 @@ export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagn
  if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action',
   {enum:branches.flatMap(schema=>schema.properties.action.enum??[schema.properties.action.const])});
  return firstSchemaIssue(branch,args,'',0)||
-  (name==='research'?(pinDatasetIssue(args)||graphSignalObservationIssue(args)||researchStrategyIssue(args)):null)||
+  (name==='research'?(pinDatasetIssue(args)||graphSignalObservationIssue(args)||researchStrategyIssue(args)||multivariatePeriodIssue(args)):null)||
   diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
 }
 function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
@@ -912,19 +912,48 @@ function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
  }
  return true;
 }
+// Match the native query-plan operator period bounds. Admission and the
+// bounded field diagnostic use the same check.
+function compositionPeriodIssue(step:Record<string,unknown>,path:string):InvalidToolDiagnostic|null {
+ const op=String(step.op);
+ const min=['rolling_pearson','rolling_beta'].includes(op)?30:
+  ['rolling_range','rolling_quantile','rolling_zscore','rolling_stddev'].includes(op)?2:
+  ['rolling_mean','rolling_sum','rolling_max','rolling_min','rolling_frequency','ema_series','wilder_series','lag','cooldown','forward_return_label'].includes(op)?1:null;
+ if(min===null)return 'period'in step?diagnostic('INCOMPATIBLE_FIELDS',path+'period','omit period for this operator'):null;
+ if(!Number.isInteger(step.period)||Number(step.period)<min||Number(step.period)>1000)
+  return diagnostic('INVALID_FIELD_VALUE',path+'period',`integer in [${min}, 1000]`);
+ return null;
+}
+function multivariatePeriodIssue(args:Record<string,unknown>):InvalidToolDiagnostic|null {
+ if(args.action!==MULTIVARIATE_STUDY_ACTION||!isObject(args.study))return null;
+ const study=args.study;
+ const graphIssue=(graph:unknown,path:string):InvalidToolDiagnostic|null=>{
+  if(!isObject(graph)||!Array.isArray(graph.steps))return null;
+  for(let i=0;i<graph.steps.length;i++){
+   const step=graph.steps[i];
+   if(!isObject(step))continue;
+   const issue=compositionPeriodIssue(step,`${path}.steps[${i}].`);
+   if(issue)return issue;
+  }
+  return null;
+ };
+ if(Array.isArray(study.ports))for(let i=0;i<study.ports.length;i++){
+  const port=study.ports[i];
+  if(!isObject(port))continue;
+  const issue=graphIssue(port.graph,`study.ports[${i}].graph`);
+  if(issue)return issue;
+ }
+ return graphIssue(study.graph,'study.graph');
+}
 function validCompositionStep(s:unknown):boolean {
  if(!isObject(s))return false;
  if(['add_series','subtract_series','divide_series','multiply_series','rolling_pearson','rolling_beta','greater_than_series','less_than_series','and','or','if_else'].includes(String(s.op))){
   if(typeof s.other!=='string')return false;
  }else if('other'in s)return false;
- const hasPeriod=['rolling_mean','rolling_sum','rolling_max','rolling_min','rolling_range','rolling_quantile','rolling_frequency','rolling_pearson','rolling_beta','rolling_zscore','rolling_stddev','ema_series','wilder_series','lag','cooldown','forward_return_label'].includes(String(s.op));
- if(hasPeriod?!Number.isInteger(s.period)||Number(s.period)<1||Number(s.period)>1000:'period'in s)return false;
- if(s.op==='rolling_quantile'&&Number(s.period)<2)return false;
+ if(compositionPeriodIssue(s,''))return false;
  if(s.op==='rolling_quantile'){
   if(!Number.isSafeInteger(s.quantile_bps)||Number(s.quantile_bps)<0||Number(s.quantile_bps)>10000)return false;
  }else if('quantile_bps'in s)return false;
- if(['rolling_pearson','rolling_beta'].includes(String(s.op))&&Number(s.period)<30)return false;
- if(['rolling_zscore','rolling_stddev','rolling_range'].includes(String(s.op))&&Number(s.period)<2)return false;
  if(['greater_than','less_than'].includes(String(s.op))){
   if(typeof s.threshold!=='number'||!Number.isFinite(s.threshold))return false;
  }else if('threshold'in s)return false;
