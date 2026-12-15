@@ -84,16 +84,6 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 reference["recipe_fields"]["named_portfolio_backtest"],
                 json!(["recipe.primary.artifact_id", "recipe.secondary.artifact_id"])
             );
-        } else if section == Section::GraphGridAnchorTransfer {
-            assert_eq!(response["descriptor"]["minimum_holdout_bars"], 24);
-            assert_eq!(
-                response["descriptor"]["equal_holdout_bar_count_required"],
-                true
-            );
-            assert_eq!(
-                response["descriptor"]["target_dataset_must_follow_anchor"],
-                true
-            );
         } else if section == Section::DatedSource {
             assert_eq!(response["descriptor"]["action"], "dated_source");
             assert_eq!(
@@ -329,6 +319,15 @@ fn graph_grid_derived_capabilities_describe_exact_immutable_source_chains() {
     );
     assert_eq!(transfer["descriptor"]["targets"]["min"], 1);
     assert_eq!(transfer["descriptor"]["targets"]["max"], 8);
+    assert_eq!(transfer["descriptor"]["minimum_holdout_bars"], 24);
+    assert_eq!(
+        transfer["descriptor"]["equal_holdout_bar_count_required"],
+        true
+    );
+    assert_eq!(
+        transfer["descriptor"]["target_dataset_must_follow_anchor"],
+        true
+    );
 }
 
 #[test]
