@@ -894,6 +894,7 @@ export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagn
  if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action',
   {enum:branches.flatMap(schema=>schema.properties.action.enum??[schema.properties.action.const])});
  return firstSchemaIssue(branch,args,'',0)||
+  (name==='research'?pinDatasetIssue(args):null)||
   diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
 }
 function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
@@ -1442,18 +1443,33 @@ function validPortfolioAnchorTransfer(args:Record<string,unknown>):boolean {
  }
  return true;
 }
-function validPinDataset(args:Record<string,unknown>):boolean {
- if(args.action!=='pin_dataset')return true;
+// The same predicate supplies admission and its first safe causal refusal.
+function pinDatasetIssue(args:Record<string,unknown>):InvalidToolDiagnostic|null {
+ if(args.action!=='pin_dataset')return null;
  const {instrument,timeframe_ms,start_ms,end_ms}=args;
- if(typeof instrument!=='string'||!matches(pinInstrument,instrument))return false;
+ if(typeof instrument!=='string'||!matches(pinInstrument,instrument))
+  return diagnostic('INVALID_FIELD_VALUE','instrument','declared SPOT or SWAP instrument');
  const [base,quote]=instrument.split('-');
- if(base===quote||!SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])||
-    !Number.isSafeInteger(start_ms)||!Number.isSafeInteger(end_ms)||
-    Number(start_ms)<0||Number(end_ms)<=Number(start_ms))return false;
+ if(base===quote)
+  return diagnostic('INVALID_FIELD_VALUE','instrument','distinct base and quote currencies');
+ if(!SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number]))
+  return diagnostic('INVALID_FIELD_VALUE','timeframe_ms','supported candle timeframe');
+ if(!Number.isSafeInteger(start_ms)||Number(start_ms)<0)
+  return diagnostic('INVALID_FIELD_VALUE','start_ms','nonnegative safe integer timestamp');
+ if(!Number.isSafeInteger(end_ms)||Number(end_ms)<=Number(start_ms))
+  return diagnostic('INCOMPATIBLE_FIELDS','end_ms','end_ms greater than start_ms');
  const timeframe=Number(timeframe_ms),start=Number(start_ms),end=Number(end_ms);
+ if(start%timeframe!==0)
+  return diagnostic('INCOMPATIBLE_FIELDS','start_ms','aligned to timeframe_ms');
+ if(end%timeframe!==0)
+  return diagnostic('INCOMPATIBLE_FIELDS','end_ms','aligned to timeframe_ms');
  const bars=(end-start)/timeframe;
- return start%timeframe===0&&end%timeframe===0&&
-   Number.isSafeInteger(bars)&&bars>=30&&bars<=8192;
+ if(!Number.isSafeInteger(bars)||bars<30||bars>8192)
+  return diagnostic('INCOMPATIBLE_FIELDS','end_ms','30..8192 candles between start_ms and end_ms');
+ return null;
+}
+function validPinDataset(args:Record<string,unknown>):boolean {
+ return pinDatasetIssue(args)===null;
 }
 function validPortfolioBacktest(args:Record<string,unknown>):boolean {
  if(args.action!=='portfolio_backtest')return true;

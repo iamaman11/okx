@@ -34,7 +34,10 @@ function invalidCall(id:Json,diagnostic:{reason_code:string;field_path:string;
    ...(allowed?.length?{allowed}:{}),
    next_action:/^[a-z][a-z_]{0,95}$/.test(diagnostic.next_action)
      ?diagnostic.next_action:'review_declared_tool_schema'};
- return Response.json({jsonrpc:'2.0',id,error:{code:-32602,message,data}});
+ // Some MCP clients surface only the JSON-RPC message, not error.data.
+ // Use the already bounded, schema-owned facts, never the caller payload.
+ const publicMessage=`${message}: ${data.reason_code} at ${data.field_path}; expected ${data.expected}`;
+ return Response.json({jsonrpc:'2.0',id,error:{code:-32602,message:publicMessage,data}});
 }
 // Finite read-only catalogues carry their complete typed descriptors. Their
 // existing transport frame limit is sufficient; do not impose a second,

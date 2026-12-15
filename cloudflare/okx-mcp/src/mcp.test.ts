@@ -1452,6 +1452,22 @@ for(const invalid of [
  if(refused.error?.code!==-32602||Number(pinNativeCalls.length)!==2)
   throw Error('P1-C3 malformed pin_dataset reached Native or financial execution');
 }
+// The rejected 24-candle user scenario must explain itself even when the
+// caller only receives error.message. No Native dispatch on either boundary.
+for(const [invalid,field,expected] of [
+ [{...pinRequest,end_ms:24*60000},'end_ms','30..8192 candles between start_ms and end_ms'],
+ [{...pinRequest,end_ms:8193*60000},'end_ms','30..8192 candles between start_ms and end_ms'],
+ [{...pinRequest,start_ms:1},'start_ms','aligned to timeframe_ms'],
+ [{...pinRequest,end_ms:30*60000+1},'end_ms','aligned to timeframe_ms'],
+] as const){
+ const response=await invokePin(invalid);
+ if(response.error?.code!==-32602||
+    response.error?.data?.reason_code!=='INCOMPATIBLE_FIELDS'||
+    response.error?.data?.field_path!==field||response.error?.data?.expected!==expected||
+    !response.error?.message?.includes(expected)||!response.error?.message?.includes(field)||
+    Number(pinNativeCalls.length)!==2)
+  throw Error('pin_dataset causal refusal not preserved in public error or reached Native');
+}
 console.log('mcp_pin_dataset_research_only PASS SPOT and SWAP DTO, nine denials, zero exchange');
 
 // P1-E1: the public retention envelope is a closed Research operation; even
