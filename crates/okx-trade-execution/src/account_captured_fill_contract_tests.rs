@@ -131,6 +131,34 @@ fn risk_book_contract_unified_captured_fill_owner_and_usd_commit() {
         Err(StoreError::Invalid("ORDER_READBACK_FILL_IDENTITY_CONFLICT"))
     ));
     assert_eq!(tx.total_changes(), before, "conflicting ACK must not write");
+    // The real Create rejection path has no ordId. Even a rejection with
+    // the correct ordId cannot erase the independently signed execution.
+    for order_id in [None, Some("order-B")] {
+        assert!(matches!(
+            AccountStore::record_outcome_sql_transaction(
+                &tx,
+                scope,
+                "intent",
+                IntentState::Rejected,
+                order_id,
+                "exchange-explicit-rejection",
+                8,
+            ),
+            Err(StoreError::Invalid(
+                "ORDER_REJECTION_CONFLICTS_WITH_SIGNED_FILL"
+            ))
+        ));
+        assert_eq!(
+            tx.total_changes(),
+            before,
+            "contradictory rejection must not write"
+        );
+    }
+    assert!(
+        AccountStore::operation_sql(&tx, scope, "terminal:intent")
+            .unwrap()
+            .is_none()
+    );
     let unchanged = AccountStore::find_intent_sql(&tx, scope, "intent_id", "intent")
         .unwrap()
         .unwrap();
