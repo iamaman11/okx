@@ -311,6 +311,15 @@ fn graph_grid_derived_capabilities_describe_exact_immutable_source_chains() {
         multi["descriptor"]["sources"]["nonoverlapping_periods"],
         true
     );
+    assert_eq!(multi["descriptor"]["minimum_holdout_bars"], 24);
+    assert_eq!(
+        multi["descriptor"]["equal_holdout_bar_count_required"],
+        true
+    );
+    assert_eq!(
+        multi["descriptor"]["same_selected_graph_and_variant_required"],
+        true
+    );
     let transfer = research_capabilities_section(Some(Section::GraphGridAnchorTransfer));
     assert_eq!(transfer["descriptor"]["targets"]["kind"], "graph_grid");
     assert_eq!(
@@ -319,6 +328,15 @@ fn graph_grid_derived_capabilities_describe_exact_immutable_source_chains() {
     );
     assert_eq!(transfer["descriptor"]["targets"]["min"], 1);
     assert_eq!(transfer["descriptor"]["targets"]["max"], 8);
+    assert_eq!(transfer["descriptor"]["minimum_holdout_bars"], 24);
+    assert_eq!(
+        transfer["descriptor"]["equal_holdout_bar_count_required"],
+        true
+    );
+    assert_eq!(
+        transfer["descriptor"]["target_dataset_must_follow_anchor"],
+        true
+    );
 }
 
 #[test]
