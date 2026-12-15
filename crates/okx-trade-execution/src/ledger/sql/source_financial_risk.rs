@@ -16,6 +16,20 @@ impl AccountStore {
         now: i64,
         instance: Option<&str>,
     ) -> StoreResult<(FinancialRisk, Option<StrategyRiskNav>)> {
+        Self::financial_risk_observed_sql(db, account_scope, now, instance)
+            .map(|(risk, strategy_nav, _)| (risk, strategy_nav))
+    }
+
+    pub(crate) fn financial_risk_observed_sql(
+        db: &Connection,
+        account_scope: Option<(&str, &str)>,
+        now: i64,
+        instance: Option<&str>,
+    ) -> StoreResult<(
+        FinancialRisk,
+        Option<StrategyRiskNav>,
+        Option<AccountNavReadiness>,
+    )> {
         use rusqlite::{params_from_iter, types::Value};
         if let Some((installation, account)) = account_scope {
             Self::verify_source_account_sql(db, installation, account)?;
@@ -49,10 +63,10 @@ impl AccountStore {
                 nav_complete: witness.is_some(),
                 source_as_of: witness.as_ref().map_or(0, |v| v.as_of),
             };
-            return Ok((risk, witness));
+            return Ok((risk, witness, None));
         }
         let nav:Option<(String,String,i64,String)>=db.query_row(match account_scope {None=>"SELECT highwater,adjusted_equity,time,coverage FROM nav_watermarks WHERE scope_id=?1",Some(_)=>"SELECT highwater,adjusted_equity,time,coverage FROM nav_watermarks WHERE scope_id=?1 AND installation_id=?2 AND account_key=?3"},params_from_iter(values(vec![scope.clone().into()])),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        let (drawdown, asof, complete) = if let Some((peak, equity, time, coverage)) = nav {
+        let (drawdown, asof, observation) = if let Some((peak, equity, time, coverage)) = nav {
             let peak = decimal(peak)?;
             let equity = decimal(equity)?;
             let dd = if peak > Decimal::ZERO {
@@ -62,13 +76,9 @@ impl AccountStore {
             } else {
                 Decimal::ZERO
             };
-            (
-                dd,
-                time,
-                coverage == "COMPLETE" && now >= time && now - time <= FINANCIAL_SOURCE_MAX_AGE_MS,
-            )
+            (dd, time, Some((time, coverage == "COMPLETE")))
         } else {
-            (Decimal::ZERO, 0, false)
+            (Decimal::ZERO, 0, None)
         };
         // A captured cash NAV is needed by terminal reconciliation itself.
         // It is not a complete risk observation while futures fills remain
@@ -79,14 +89,16 @@ impl AccountStore {
             }
             None => false,
         };
+        let readiness = AccountNavReadiness::from_observation(observation, now, futures_pending);
         Ok((
             FinancialRisk {
                 daily_loss_usd,
                 drawdown_ratio: drawdown,
-                nav_complete: complete && !futures_pending,
+                nav_complete: readiness == AccountNavReadiness::Complete,
                 source_as_of: asof,
             },
             None,
+            Some(readiness),
         ))
     }
 
@@ -199,5 +211,50 @@ impl AccountStore {
             principal_usd: principal,
             as_of: capital.nav_source_as_of,
         }))
+    }
+}
+
+#[cfg(test)]
+mod account_nav_readiness_tests {
+    use super::*;
+
+    #[test]
+    fn account_nav_readiness_distinguishes_existing_refusal_boundaries() {
+        let now = 10_000;
+        for (nav, pending, expected) in [
+            (None, false, AccountNavReadiness::Missing),
+            (
+                Some((now, false)),
+                false,
+                AccountNavReadiness::CoverageIncomplete,
+            ),
+            (
+                Some((now + 1, true)),
+                false,
+                AccountNavReadiness::SourceTimeAhead,
+            ),
+            (
+                Some((now - 5_001, true)),
+                false,
+                AccountNavReadiness::SourceStale,
+            ),
+            (
+                Some((now - 5_000, true)),
+                true,
+                AccountNavReadiness::FuturesProjectionPending,
+            ),
+            (
+                Some((now - 5_000, true)),
+                false,
+                AccountNavReadiness::Complete,
+            ),
+        ] {
+            let actual = AccountNavReadiness::from_observation(nav, now, pending);
+            assert_eq!(actual, expected);
+            let previous = nav.is_some_and(|(at, covered)| {
+                covered && now >= at && now - at <= FINANCIAL_SOURCE_MAX_AGE_MS
+            }) && !pending;
+            assert_eq!(actual == AccountNavReadiness::Complete, previous);
+        }
     }
 }
