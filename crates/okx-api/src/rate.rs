@@ -913,8 +913,7 @@ mod tests {
         assert_eq!(recent_fills.domains[0].max_requests, 60);
         assert_eq!(recent_fills.domains[0].window_ms, 2_000);
         assert_ne!(recent_fills.domains[0].key, fills.domains[0].key);
-        let spot =
-            budget.private_rest_plan("/api/v5/trade/fills", &[("instType", "SPOT".into())]);
+        let spot = budget.private_rest_plan("/api/v5/trade/fills", &[("instType", "SPOT".into())]);
         assert_eq!(recent_fills.domains[0].key, spot.domains[0].key);
         assert_eq!(positions.domains[0].max_requests, 10);
         assert_eq!(recent_orders.domains[0].max_requests, 40);
