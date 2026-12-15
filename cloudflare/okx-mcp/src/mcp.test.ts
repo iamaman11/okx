@@ -1625,6 +1625,14 @@ for(const bad of [
  if(rejected.error?.code!==-32602||signalDispatches.length!==before)
   throw Error('Malformed graph signal crossed MCP public admission');
 }
+const duplicateSignal=await evalSignal({...graphSignalRead,bars:[...graphSignalRead.bars,...graphSignalRead.bars]});
+if(duplicateSignal.error?.code!==-32602||
+ duplicateSignal.error.data?.reason_code!=='INCOMPATIBLE_FIELDS'||
+ duplicateSignal.error.data?.field_path!=='bars[1].time_ms'||
+ duplicateSignal.error.data?.expected!=='strictly increasing unique timestamps'||
+ !duplicateSignal.error.message?.includes('bars[1].time_ms')||
+ signalDispatches.length!==1)
+ throw Error('Duplicate graph candle must return precise public refusal without native dispatch');
 const matchedSignalProposal={kind:'proposal',data:{
  schema:'okx.research.graph-proposal/v1',strategy_id:graphSignalRead.strategy_id,
  strategy_version:graphSignalRead.strategy_version,instrument:graphSignalRead.instrument,

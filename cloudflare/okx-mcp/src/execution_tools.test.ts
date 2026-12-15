@@ -2576,6 +2576,21 @@ const invalidGraphSignalReads=[
 ];
 for(const bad of invalidGraphSignalReads)
  fail(!validTool('research',bad),'strict Research evaluate_graph_signal rejects malformed fields, bars or noncausal graph');
+// Semantic refusals use the very same predicate as admission.
+for(const [request,field,expected] of [
+ [{...graphSignalRead,bars:[graphBarPositive,graphBarPositive]},'bars[1].time_ms','strictly increasing unique timestamps'],
+ [{...graphSignalRead,bars:[{...graphBarPositive,time_ms:60001},graphBarPositive]},'bars[1].time_ms','strictly increasing unique timestamps'],
+ [{...graphSignalRead,bars:[{...graphBarPositive,high:98}]},'bars[0].high','not below observed open, low or close'],
+ [{...graphSignalRead,bars:[{...graphBarPositive,low:102,high:103}]},'bars[0].low','not above observed open, high or close'],
+ [{...graphSignalRead,available_at_ms:60000},'available_at_ms','after last observation timestamp'],
+ [{...graphSignalRead,available_at_ms:9007199254740991},'available_at_ms','not later than current time'],
+ [{...graphSignalRead,spec:{...graphSignalRead.spec,signal_step:'missing'}},'spec','causal graph with declared result signal'],
+] as const){
+ const issue=invalidToolDiagnostic('research',request);
+ fail(!validTool('research',request)&&issue?.field_path===field&&issue.expected===expected&&
+  JSON.stringify(issue).length<=320,`graph observation explains refusal at ${field}: ${JSON.stringify(issue)}`);
+}
+fail(invalidToolDiagnostic('research',graphSignalRead)===null,'valid graph observation has no refusal');
 payloadFixtures.push({tool:'research',action:'evaluate_graph_signal_strict',positive:graphSignalRead,
  negative:invalidGraphSignalReads});
 console.log('research_evaluate_graph_signal_strict_read_only PASS');
