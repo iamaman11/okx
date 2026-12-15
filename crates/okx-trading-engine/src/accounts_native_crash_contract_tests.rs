@@ -200,7 +200,7 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
     let closed = owner.termination_signal();
     let phase = owner.shutdown_phase();
     drop(owner);
-    await_owner_termination(closed, phase, Duration::from_secs(3), "post_create_recovered_owner").await;
+    await_owner_termination(closed, phase, Duration::from_secs(3), "crash_reopen").await;
 
     // Restore the actual account route from its durable catalog. Status must
     // observe the original client ID through a new signed GET, never Create.
@@ -312,7 +312,7 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
     drop(service);
     drop(registry);
     drop(owner);
-    await_owner_termination(closed, phase, Duration::from_secs(3), "post_create_reconnected_owner").await;
+    await_owner_termination(closed, phase, Duration::from_secs(3), "crash_status").await;
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()
@@ -474,7 +474,7 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     let closed = owner.termination_signal();
     let phase = owner.shutdown_phase();
     drop(owner);
-    await_owner_termination(closed, phase, Duration::from_secs(3), "spot_recovered_owner").await;
+    await_owner_termination(closed, phase, Duration::from_secs(3), "spot_reopen").await;
     // The original owner is gone. Reconnect from the durable catalog,
     // start a new TradeService with no in-memory recovery schedule and
     // invoke its existing automatic recovery turn (not a user Status).
@@ -617,7 +617,7 @@ async fn native_recorded_cash_os_kill_preserves_pending_stop_release() {
     drop(service);
     drop(registry);
     drop(owner);
-    await_owner_termination(closed, phase, Duration::from_secs(10), "spot_reconnected_owner").await;
+    await_owner_termination(closed, phase, Duration::from_secs(10), "spot_auto_recover").await;
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -804,7 +804,7 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
     let closed = owner.termination_signal();
     let phase = owner.shutdown_phase();
     drop(owner);
-    await_owner_termination(closed, phase, Duration::from_secs(3), "fill_recovered_owner").await;
+    await_owner_termination(closed, phase, Duration::from_secs(3), "fill_reopen").await;
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
         std::env::temp_dir().canonicalize().unwrap()
