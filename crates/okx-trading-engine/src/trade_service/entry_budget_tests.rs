@@ -47,8 +47,7 @@ fn e1_fee_source_must_be_current_exact_and_content_bound() {
         Err("ENTRY_FEE_EXCHANGE_TIME_INVALID".into())
     );
     changed = fee.clone();
-    changed.exchange_timestamp_ms =
-        (now_ms - crate::config::ACCOUNT_MAX_AGE_MS - 1).to_string();
+    changed.exchange_timestamp_ms = (now_ms - crate::config::ACCOUNT_MAX_AGE_MS - 1).to_string();
     assert_eq!(
         verified_entry_fee_rate(&changed, "BTC-USDT-SWAP", "ref_generation", now_ms,),
         Err("ENTRY_FEE_EXCHANGE_TIME_STALE".into())
@@ -124,9 +123,8 @@ fn e1_known_quote_rejects_bad_fx_identity_and_stale_fee_equally() {
         source_digest: "a".repeat(64),
         observed_at_ms: t as u64,
     };
-    let verified = || {
-        verified_known_entry_quote(&plan, "BTC-USDT-SWAP", &rules, &fees, &fx, "uid", "uid", t)
-    };
+    let verified =
+        || verified_known_entry_quote(&plan, "BTC-USDT-SWAP", &rules, &fees, &fx, "uid", "uid", t);
     let (known, fee) = verified().unwrap();
     assert_eq!(fee, dec("0.0005").unwrap());
     assert_eq!(known.fee_usdt, dec("0.005001").unwrap());
@@ -310,8 +308,7 @@ fn e1_known_quote_rejects_bad_fx_identity_and_stale_fee_equally() {
     dated_rules.instrument.instrument_family = Some("BTC-USDT".into());
     dated_rules.instrument.underlying = Some("BTC-USDT".into());
     dated_rules.instrument.rule_type = Some("normal".into());
-    dated_rules.instrument.funding_requirement =
-        okx_observation::FundingRequirement::NotApplicable;
+    dated_rules.instrument.funding_requirement = okx_observation::FundingRequirement::NotApplicable;
     dated_rules.instrument.expiry_time_ms = Some(expiry.to_string());
     let dated_fees =
         okx_observation::FeeScheduleSnapshot::from_input(okx_observation::FeeScheduleInput {
