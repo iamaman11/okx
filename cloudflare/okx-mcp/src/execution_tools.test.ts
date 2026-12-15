@@ -1009,6 +1009,18 @@ fail(!validTool('market',{...screen,action:'compare',raw_rpc:'forbidden'}),'comp
 const summary=payloadFixtures.find(x=>x.tool==='portfolio'&&x.action==='summary')!.positive;
 fail(validTool('portfolio',{...summary,action:'history'}),'shared portfolio history schema');
 fail(!validTool('portfolio',{...summary,action:'history',raw_rpc:'forbidden'}),'strict history schema');
+for(const action of ['summary','history']){
+ const empty={...summary,action,accounts:[]};
+ const issue=invalidToolDiagnostic('portfolio',empty);
+ fail(!validTool('portfolio',empty)&&issue?.reason_code==='INVALID_FIELD_VALUE'&&
+  issue.field_path==='accounts'&&issue.expected==='array length 1..32',
+  `portfolio.${action} requires a nonempty account scope as Native does`);
+ fail(validTool('portfolio',{...summary,action,accounts:['fixture']}),'single account scope remains valid');
+ fail(validTool('portfolio',{...summary,action,accounts:Array.from({length:32},(_,i)=>'fixture-'+i)}),
+  'maximum native account scope remains valid');
+ fail(!validTool('portfolio',{...summary,action,accounts:Array.from({length:33},(_,i)=>'fixture-'+i)}),
+  'oversize account scope remains invalid');
+}
 const marketScreen=payloadFixtures.find(x=>x.tool==='market'&&x.action==='screen')!.positive;
 const backtest=payloadFixtures.find(x=>x.tool==='research'&&x.action==='backtest')!.positive;
 const strategyCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
