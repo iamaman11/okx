@@ -2568,6 +2568,26 @@ for(const action of ['validate','backtest','grid']){
 }
 console.log('research_ema_period_relation_diagnostic PASS');
 
+const periodStudy=payloadFixtures.find(x=>x.tool==='research'&&x.action===MULTIVARIATE_STUDY_ACTION)!.positive;
+for(const op of ['rolling_pearson','rolling_beta']){
+ for(const period of [1,29,30,1000]){
+  const request={...periodStudy,study:{...periodStudy.study,graph:{...periodStudy.study.graph,
+   steps:[{id:'corr',op,input:'btc',other:'eth',period}],result_steps:['corr']}}};
+  const issue=invalidToolDiagnostic('research',request);
+  fail(period>=30?validTool('research',request)&&issue===null:
+   !validTool('research',request)&&issue?.reason_code==='INVALID_FIELD_VALUE'&&
+   issue.field_path==='study.graph.steps[0].period'&&issue.expected==='integer in [30, 1000]',
+   `multivariate period boundary ${op} ${period}`);
+ }
+}
+const portPeriod=JSON.parse(JSON.stringify(periodStudy));
+portPeriod.study.ports[0].graph={version:'okx.market.composition/v1',
+ steps:[{id:'ret',op:'rolling_stddev',input:'close',period:1}],result_steps:['ret']};
+const portPeriodIssue=invalidToolDiagnostic('research',portPeriod);
+fail(!validTool('research',portPeriod)&&portPeriodIssue?.field_path==='study.ports[0].graph.steps[0].period'&&
+ portPeriodIssue.expected==='integer in [2, 1000]','native source graph period diagnosed with indexed port');
+console.log('multivariate_composition_period_diagnostic PASS');
+
 const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
 fail(validTool('research',graphSignalRead),'bounded Research graph signal is a published strict action');
 const targetSchema=ACTION_SCHEMAS.research.find(s=>s.properties.action.const==='evaluate_graph_signal')!.properties.spec.properties.target_if_true;
