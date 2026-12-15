@@ -489,8 +489,7 @@ mod tests {
         target.holdout_bar_count = MIN_HOLDOUT_BARS - 1;
         target.oos_start_ms = target.oos_end_ms - target.holdout_bar_count as u64 * 1_000;
         assert_eq!(
-            aggregate_graph_grid_anchor_transfer(vec![anchor.clone(), target.clone()])
-                .unwrap_err(),
+            aggregate_graph_grid_anchor_transfer(vec![anchor.clone(), target.clone()]).unwrap_err(),
             "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS"
         );
         target.holdout_bar_count = MIN_HOLDOUT_BARS;
