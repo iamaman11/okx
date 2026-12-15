@@ -106,9 +106,7 @@ struct Profile {
 
 impl Profile {
     fn new(workers: usize, raw_ms: Vec<f64>) -> Result<Self, String> {
-        if raw_ms.len() != SAMPLES
-            || raw_ms.iter().any(|ms| !ms.is_finite() || *ms < 0.0)
-        {
+        if raw_ms.len() != SAMPLES || raw_ms.iter().any(|ms| !ms.is_finite() || *ms < 0.0) {
             return Err(BAD.into());
         }
         let mut sorted = raw_ms.clone();
@@ -166,7 +164,8 @@ impl BenchmarkRoot {
                     "not_evaluated"
                 }
             || m.observed_peak_increase_bytes
-                != m.before_peak_bytes.zip(s.peak_process_working_set_bytes)
+                != m.before_peak_bytes
+                    .zip(s.peak_process_working_set_bytes)
                     .map(|(before, peak)| peak.saturating_sub(before))
         {
             return Err(BAD.into());
@@ -224,7 +223,6 @@ pub(super) fn project(
         "side_effects":"none"
     }))
 }
-
 
 /// A single ordinary bounded research job, with durable result in the current
 /// artifact store. Its 3 GiB estimate is held by the caller's shared 4 GiB pool.
@@ -457,4 +455,148 @@ async fn run_grid(
         hashes[index] = hash;
     }
     Ok(hashes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analytics::{artifact_job_fixtures, jobs};
+    use okx_research_protocol::analytics::ResearchRequest;
+
+    fn fixture() -> BenchmarkRoot {
+        let hash = ArtifactId::try_from(format!("sha256:{}", "a".repeat(64))).unwrap();
+        BenchmarkRoot {
+            kind: BenchmarkKind::Native,
+            producer: None,
+            code_version: CODE_VERSION.into(),
+            hash: hash.clone(),
+            summary: BenchmarkSummary {
+                schema: SCHEMA.into(),
+                scope: SCOPE.into(),
+                operating_system: "windows".into(),
+                logical_cpus: 8,
+                cpu_workers: 6,
+                physical_memory_bytes: None,
+                peak_process_working_set_bytes: None,
+                process_memory_observation: MemoryObservation {
+                    scope: MEMORY_SCOPE.into(),
+                    source: "windows_psapi_process_working_set".into(),
+                    before_peak_bytes: None,
+                    before_resident_bytes: None,
+                    after_resident_bytes: None,
+                    after_peak_bytes: None,
+                    observed_peak_increase_bytes: None,
+                    research_estimate_is_not_observed_rss: true,
+                    measurement_quality: "not_evaluated".into(),
+                    hard_process_rss_limit_enforced: false,
+                },
+                research_memory_reserved_mib: 3072,
+                research_memory_limit_mib: super::super::budget::MEMORY_TOTAL_MIB,
+                data_source: DATA_SOURCE.into(),
+                instruments: INSTRUMENTS,
+                bars_per_instrument: BARS_PER_INSTRUMENT,
+                bars_total: INSTRUMENTS * BARS_PER_INSTRUMENT,
+                variants: VARIANTS,
+                fixture_hash: hash.clone(),
+                result_hash: hash,
+                profiles: vec![
+                    Profile::new(1, vec![30_000.0; SAMPLES]).unwrap(),
+                    Profile::new(4, vec![10_000.0; SAMPLES]).unwrap(),
+                ],
+                median_speedup_4_vs_1: Some(3.0),
+                profiles_not_evaluated: vec![8],
+                full_k9_slo_status: FULL_SLO.into(),
+                side_effects: SIDE_EFFECTS.into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_benchmark_summary_and_export_read_original_samples_after_reopen() {
+        let (directory, service) = artifact_job_fixtures::service();
+        let original = fixture();
+        original.validate().unwrap();
+        // Existing artifacts use JSON object serialization. The typed writer
+        // and reader use the same schema; no migration or replay is necessary.
+        let original = serde_json::to_value(&original).unwrap();
+        let (artifact, _) = service.artifacts.publish_evidence(&original).unwrap();
+        let (job, _, _) = service
+            .jobs
+            .enqueue("benchmark-readback".into(), "b".repeat(64))
+            .unwrap();
+        service
+            .jobs
+            .update(&job.id, jobs::State::Running, None, None)
+            .unwrap();
+        service
+            .jobs
+            .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+            .unwrap();
+        drop(service);
+        let source = crate::independent_source::test_support::RecordedGet::new(Vec::new());
+        let service = super::super::AnalyticsService::new(directory.clone(), source.client())
+            .unwrap();
+        for view in [ResearchResultView::Summary, ResearchResultView::Export] {
+            let page = service
+                .research(ResearchRequest::Result {
+                    job_id: job.id.clone(),
+                    cursor: None,
+                    limit: 1,
+                    view,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page["result_id"], artifact);
+            assert_eq!(page["summary"], original["summary"]);
+            assert_eq!(page["integrity"]["artifact_checksum_verified"], true);
+            assert_eq!(page["integrity"]["profile_statistics_verified"], true);
+            assert_eq!(page["integrity"]["semantic_reexecution_verified"], false);
+            assert_eq!(page["trading_authority"], false);
+        }
+        for (view, cursor, reason) in [
+            (ResearchResultView::Trades, None, "INVALID_RESULT_VIEW"),
+            (
+                ResearchResultView::Summary,
+                Some("case:0".to_owned()),
+                "INVALID_CURSOR",
+            ),
+        ] {
+            assert_eq!(
+                service
+                    .research(ResearchRequest::Result {
+                        job_id: job.id.clone(),
+                        cursor,
+                        limit: 1,
+                        view,
+                    })
+                    .await
+                    .unwrap_err(),
+                reason
+            );
+        }
+        drop(service);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn benchmark_refuses_forged_statistics_and_false_memory_claims() {
+        let mut root = fixture();
+        root.summary.profiles[0].p95_ms = 1.0;
+        assert_eq!(root.validate().unwrap_err(), BAD);
+        let mut root = fixture();
+        root.summary.profiles[0].raw_ms.pop();
+        assert_eq!(root.validate().unwrap_err(), BAD);
+        let mut root = fixture();
+        root.summary.profiles_not_evaluated.clear();
+        assert_eq!(root.validate().unwrap_err(), BAD);
+        let mut root = fixture();
+        root.summary.process_memory_observation.hard_process_rss_limit_enforced = true;
+        assert_eq!(root.validate().unwrap_err(), BAD);
+        let mut root = fixture();
+        root.summary.median_speedup_4_vs_1 = Some(8.0);
+        assert_eq!(root.validate().unwrap_err(), BAD);
+        let mut root = fixture();
+        root.summary.full_k9_slo_status = "PASS".into();
+        assert_eq!(root.validate().unwrap_err(), BAD);
+    }
 }
