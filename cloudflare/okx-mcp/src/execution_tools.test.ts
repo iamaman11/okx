@@ -713,6 +713,24 @@ for(const [index,bad] of [
  {...pinDataset, market_source:'arbitrary'},
  {...pinDataset, product:'SWAP'},
  ].entries())fail(!validTool('research',bad),`pin_dataset rejects malformed source input ${index}`);
+// Boundaries retain the same acceptance predicate and explain its first
+// refusal without echoing any caller values.
+for(const count of [30,8192]){
+ const request={...pinDataset,end_ms:count*60000};
+ fail(validTool('research',request)&&invalidToolDiagnostic('research',request)===null,
+  `pin_dataset accepts aligned boundary ${count}`);
+}
+for(const [request,field,expected] of [
+ [{...pinDataset,end_ms:24*60000},'end_ms','30..8192 candles between start_ms and end_ms'],
+ [{...pinDataset,end_ms:8193*60000},'end_ms','30..8192 candles between start_ms and end_ms'],
+ [{...pinDataset,start_ms:1},'start_ms','aligned to timeframe_ms'],
+ [{...pinDataset,end_ms:30*60000+1},'end_ms','aligned to timeframe_ms'],
+ [{...pinDataset,instrument:'BTC-BTC'},'instrument','distinct base and quote currencies'],
+] as const){
+ const issue=invalidToolDiagnostic('research',request);
+ fail(!validTool('research',request)&&issue?.field_path===field&&
+  issue.expected===expected,`pin_dataset explains refusal at ${field}`);
+}
 const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
 const costStress=costStressFixture.positive;
 const costStressScenario=costStress.scenarios[0];
