@@ -543,39 +543,58 @@ impl TradeService {
             .map(|(wire, _recovery)| wire)
     }
 
+    // All products reject an expired, not-yet-sent intent through the same
+    // original store. Product-specific reload and readback remain separate.
+    async fn reject_expired_unsent<P>(
+        r: &AccountResources,
+        intent: &StoredIntent<P>,
+    ) -> Result<bool, String> {
+        if !matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
+            || now() < intent.deadline
+        {
+            return Ok(false);
+        }
+        r.execution
+            .store
+            .reject_unsent(
+                deadline(),
+                intent.intent_id.clone(),
+                "COMMAND_EXPIRED".into(),
+            )
+            .await
+            .map_err(err)?;
+        Ok(true)
+    }
+
+    async fn reload_cash_spot(
+        r: &AccountResources,
+        id: &str,
+    ) -> Result<Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>, String> {
+        match r
+            .execution
+            .store
+            .lookup_product_intent(
+                deadline(),
+                crate::execution_store::IntentLookup::new(
+                    okx_trade_execution::TradeIntentLookup::IntentId(id.to_owned()),
+                )
+                .map_err(err)?,
+            )
+            .await
+            .map_err(err)?
+        {
+            Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) => Ok(saved),
+            _ => Err("SPOT_PREPARED_INTENT_MISSING".into()),
+        }
+    }
+
     async fn status_cash_spot(
         &self,
         r: &Arc<AccountResources>,
         mut intent: Box<StoredIntent<okx_trade_execution::CashSpotIntentPlan>>,
     ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
-        if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
-            && now() >= intent.deadline
-        {
-            r.execution
-                .store
-                .reject_unsent(
-                    deadline(),
-                    intent.intent_id.clone(),
-                    "COMMAND_EXPIRED".into(),
-                )
-                .await
-                .map_err(err)?;
-            let saved = r
-                .execution
-                .store
-                .lookup_product_intent(
-                    deadline(),
-                    crate::execution_store::IntentLookup::new(
-                        okx_trade_execution::TradeIntentLookup::IntentId(intent.intent_id.clone()),
-                    )
-                    .map_err(err)?,
-                )
-                .await
-                .map_err(err)?;
-            let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved else {
-                return Err("SPOT_PREPARED_INTENT_MISSING".into());
-            };
-            intent = saved;
+        if Self::reject_expired_unsent(r, &*intent).await? {
+            intent = Self::reload_cash_spot(r, &intent.intent_id).await?;
         }
         let before_reserve = intent.state == IntentState::Rejected
             && r.execution
@@ -640,25 +659,7 @@ impl TradeService {
             {
                 Ok((order, _, _)) => {
                     if !intent.state.terminal() {
-                        let saved = r
-                            .execution
-                            .store
-                            .lookup_product_intent(
-                                deadline(),
-                                crate::execution_store::IntentLookup::new(
-                                    okx_trade_execution::TradeIntentLookup::IntentId(
-                                        intent.intent_id.clone(),
-                                    ),
-                                )
-                                .map_err(err)?,
-                            )
-                            .await
-                            .map_err(err)?;
-                        let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
-                        else {
-                            return Err("SPOT_PREPARED_INTENT_MISSING".into());
-                        };
-                        intent = saved;
+                        intent = Self::reload_cash_spot(r, &intent.intent_id).await?;
                     }
                     (Some(order), None)
                 }
@@ -716,25 +717,7 @@ impl TradeService {
                         )
                         .await
                         .map_err(err)?;
-                    let saved = r
-                        .execution
-                        .store
-                        .lookup_product_intent(
-                            deadline(),
-                            crate::execution_store::IntentLookup::new(
-                                okx_trade_execution::TradeIntentLookup::IntentId(
-                                    intent.intent_id.clone(),
-                                ),
-                            )
-                            .map_err(err)?,
-                        )
-                        .await
-                        .map_err(err)?;
-                    let Some(okx_trade_execution::TradeIntentReadback::CashSpot(saved)) = saved
-                    else {
-                        return Err("SPOT_PREPARED_INTENT_MISSING".into());
-                    };
-                    intent = saved;
+                    intent = Self::reload_cash_spot(r, &intent.intent_id).await?;
                     venue_order = Some(read);
                 }
                 Err(reason) => partial_entry_cancel_reason = Some(reason),
@@ -1048,14 +1031,7 @@ impl TradeService {
                 _ => Err("SPOT_SALE_INTENT_MISSING".to_owned()),
             }
         };
-        if matches!(intent.state, IntentState::Prepared | IntentState::Reserved)
-            && now() >= intent.deadline
-        {
-            r.execution
-                .store
-                .reject_unsent(deadline(), id.clone(), "COMMAND_EXPIRED".into())
-                .await
-                .map_err(err)?;
+        if Self::reject_expired_unsent(r, &*intent).await? {
             intent = reload().await?;
         }
         let (owner, account) = r.execution.store.scope();
@@ -1299,13 +1275,7 @@ impl TradeService {
         let mut venue_flat_verified = false;
         let mut signed_position_qty = None;
         if matches!(i.state, IntentState::Prepared | IntentState::Reserved) {
-            if now() >= i.deadline {
-                let id = i.intent_id.clone();
-                r.execution
-                    .store
-                    .reject_unsent(deadline(), id, "COMMAND_EXPIRED".into())
-                    .await
-                    .map_err(err)?;
+            if Self::reject_expired_unsent(r, &i).await? {
                 i = self.find_intent(r, &i.intent_id).await?;
             } else {
                 return Ok((
