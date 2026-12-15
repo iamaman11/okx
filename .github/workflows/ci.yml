@@ -1408,7 +1408,7 @@ jobs:
         shell: pwsh
         run: |
           # Full Native remains responsible for Agent/IPC migration consumers.
-          cargo test --locked -p okx-strategy-core -p okx-research
+          cargo test --locked -p okx-research-protocol -p okx-strategy-core -p okx-research
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build research worker for regression process contracts
@@ -2102,7 +2102,7 @@ jobs:
           $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
           "Research test Cargo cache exact hit: ${{ steps.research-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
           $ownerLog = Join-Path $env:RUNNER_TEMP 'research-native-owner-tests.log'
-          cargo test --locked -p okx-strategy-core -p okx-research -p okx-analysis 2>&1 |
+          cargo test --locked -p okx-research-protocol -p okx-strategy-core -p okx-research -p okx-analysis 2>&1 |
             Tee-Object -FilePath $ownerLog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The Worker has real IPC child-process tests; never let Cargo's
