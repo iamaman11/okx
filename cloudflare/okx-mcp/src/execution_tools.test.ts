@@ -2545,7 +2545,7 @@ for(const action of ['backtest','grid','validate']){
 for(const action of ['validate','backtest','grid']){
  const base=payloadFixtures.find(x=>x.tool==='research'&&x.action===action)!.positive;
  for(const strategy_id of ['ema_cross_v1','ema_momentum_confirm_v1']){
-  for(const [fast,slow] of [[8,3],[8,8],[1,1]]){
+  for(const [fast,slow] of [[8,3],[8,8],[999,999]]){
    const request=action==='grid'?{...base,strategy_id,variants:[{fast:1,slow:2},{fast,slow}]}:
     {...base,strategy_id,parameters:{fast,slow}};
    const issue=invalidToolDiagnostic('research',request);
@@ -2553,6 +2553,13 @@ for(const action of ['validate','backtest','grid']){
     issue.field_path===(action==='grid'?'variants[1].fast':'parameters.fast')&&
     issue.expected==='1 <= fast < slow <= 1000',`EMA relation diagnosed for ${action}: ${JSON.stringify(issue)}`);
   }
+  const invalidBound=action==='grid'?{...base,strategy_id,variants:[{fast:1,slow:1}]}:
+   {...base,strategy_id,parameters:{fast:1,slow:1}};
+  const boundIssue=invalidToolDiagnostic('research',invalidBound);
+  fail(!validTool('research',invalidBound)&&boundIssue?.reason_code==='INVALID_FIELD_VALUE'&&
+   boundIssue.field_path===(action==='grid'?'variants[0].slow':'parameters.slow')&&
+   boundIssue.expected==='integer in [2, 1000]',
+   `schema bounds precede EMA relation for ${action}: ${JSON.stringify(boundIssue)}`);
   const valid=action==='grid'?{...base,strategy_id,variants:[{fast:1,slow:2},{fast:999,slow:1000}]}:
    {...base,strategy_id,parameters:{fast:999,slow:1000}};
   fail(validTool('research',valid)&&invalidToolDiagnostic('research',valid)===null,
