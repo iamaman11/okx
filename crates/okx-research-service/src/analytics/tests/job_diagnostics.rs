@@ -203,6 +203,10 @@ fn joint_gate_and_reused_decimal_ledger_reasons_preserve_exact_sql_rust_parity()
     // may contain source credentials, parameters, URLs, or SQL internals.
     let known = [
         (
+            "GRAPH_GRID_OOS_MULTI_PERIOD_SELECTED_GRAPH_MISMATCH",
+            "contract",
+        ),
+        (
             "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS",
             "contract",
         ),

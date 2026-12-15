@@ -8,7 +8,7 @@ use crate::canonical_sha256;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const SCOPE: &str = "graph_grid.oos_multi_period";
+const SCOPE: &str = "GRAPH_GRID_OOS_MULTI_PERIOD";
 pub const SCHEMA: &str = "okx.research.graph-grid-oos-multi-period/v1";
 pub const MIN_PERIODS: usize = 2;
 pub const MAX_PERIODS: usize = 8;
@@ -119,7 +119,7 @@ pub struct GraphGridOosMultiPeriodResult {
 }
 
 fn reject(reason: &str) -> String {
-    format!("{SCOPE}:{reason}")
+    format!("{SCOPE}_{reason}")
 }
 
 fn valid_sha256(value: &str) -> bool {
@@ -269,11 +269,14 @@ pub fn aggregate_graph_grid_oos_multi_period(
         if index > 0 && source.dataset_start_ms < sources[index - 1].dataset_end_ms {
             return Err(reject("OVERLAPPING_DATASET_RANGES"));
         }
+        if source.selected_variant_id != first.selected_variant_id
+            || source.selected_graph_hash != first.selected_graph_hash
+        {
+            return Err(reject("SELECTED_GRAPH_MISMATCH"));
+        }
         if source.instrument != first.instrument
             || source.timeframe_ms != first.timeframe_ms
             || source.replay_code_version != first.replay_code_version
-            || source.selected_variant_id != first.selected_variant_id
-            || source.selected_graph_hash != first.selected_graph_hash
             || source.baseline_execution_hash != first.baseline_execution_hash
             || source.holdout_bar_count != first.holdout_bar_count
         {
@@ -473,10 +476,10 @@ mod tests {
             }
             let err =
                 aggregate_graph_grid_oos_multi_period(vec![first.clone(), second]).unwrap_err();
-            let expected = if mismatch == "case" {
-                reject("INCOMPATIBLE_SCENARIOS")
-            } else {
-                reject("INCOMPATIBLE_SOURCE")
+            let expected = match mismatch {
+                "case" => reject("INCOMPATIBLE_SCENARIOS"),
+                "graph" => reject("SELECTED_GRAPH_MISMATCH"),
+                _ => reject("INCOMPATIBLE_SOURCE"),
             };
             assert_eq!(err, expected, "mismatch {mismatch}");
         }

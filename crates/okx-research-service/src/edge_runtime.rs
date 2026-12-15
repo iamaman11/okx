@@ -1697,8 +1697,9 @@ mod tests {
     }
 
     #[test]
-    fn anchor_transfer_rejection_preserves_exact_owner_reason() {
+    fn grid_period_rejection_preserves_exact_owner_reason() {
         for code in [
+            "GRAPH_GRID_OOS_MULTI_PERIOD_SELECTED_GRAPH_MISMATCH",
             "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS",
             "GRAPH_GRID_ANCHOR_TRANSFER_HOLDOUT_LENGTH_MISMATCH",
         ] {
