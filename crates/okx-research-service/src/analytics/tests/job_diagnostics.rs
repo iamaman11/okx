@@ -202,6 +202,14 @@ fn joint_gate_and_reused_decimal_ledger_reasons_preserve_exact_sql_rust_parity()
     // Decimal portfolio path. An exact whitelist is intentional: raw errors
     // may contain source credentials, parameters, URLs, or SQL internals.
     let known = [
+        (
+            "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS",
+            "contract",
+        ),
+        (
+            "GRAPH_GRID_ANCHOR_TRANSFER_HOLDOUT_LENGTH_MISMATCH",
+            "contract",
+        ),
         ("JOINT_GATE_PORTFOLIO_EXACT_GRID_REQUIRED", "contract"),
         ("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH", "contract"),
         (

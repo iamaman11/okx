@@ -1697,6 +1697,20 @@ mod tests {
     }
 
     #[test]
+    fn anchor_transfer_rejection_preserves_exact_owner_reason() {
+        for code in [
+            "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS",
+            "GRAPH_GRID_ANCHOR_TRANSFER_HOLDOUT_LENGTH_MISMATCH",
+        ] {
+            let response = response_for("research_request_0123456789", Err(code.into()));
+            assert_eq!(response.status, AgentResponseStatus::Failed);
+            let failure = response.failure.unwrap();
+            assert_eq!(failure.code, code);
+            assert!(!failure.retryable);
+        }
+    }
+
+    #[test]
     fn graph_rejection_exposes_only_bounded_typed_preflight_detail() {
         for operator in ["rolling_pearson", "rolling_stddev", "rolling_zscore"] {
             let response = response_for(

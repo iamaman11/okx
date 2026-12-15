@@ -10,7 +10,7 @@ use crate::canonical_sha256;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const SCOPE: &str = "graph_grid.anchor_transfer";
+const SCOPE: &str = "GRAPH_GRID_ANCHOR_TRANSFER";
 pub const SCHEMA: &str = "okx.research.graph-grid-anchor-transfer/v1";
 pub const MIN_TARGET_PERIODS: usize = 1;
 pub const MAX_TARGET_PERIODS: usize = 8;
@@ -106,7 +106,7 @@ pub struct GraphGridAnchorTransferResult {
 }
 
 fn reject(reason: &str) -> String {
-    format!("{SCOPE}:{reason}")
+    format!("{SCOPE}_{reason}")
 }
 
 fn valid_sha256(value: &str) -> bool {
@@ -142,7 +142,6 @@ fn valid_source(value: &GraphGridAnchorTransferSource) -> Result<(), String> {
         || value.oos_start_ms <= value.dataset_start_ms
         || value.oos_end_ms != value.dataset_end_ms
         || value.oos_start_ms >= value.oos_end_ms
-        || value.holdout_bar_count < MIN_HOLDOUT_BARS
         || u64::try_from(value.holdout_bar_count)
             .ok()
             .and_then(|bars| bars.checked_mul(value.timeframe_ms))
@@ -157,6 +156,9 @@ fn valid_source(value: &GraphGridAnchorTransferSource) -> Result<(), String> {
         || value.anchor_holdout.fees < 0.0
     {
         return Err(reject("INVALID_SOURCE"));
+    }
+    if value.holdout_bar_count < MIN_HOLDOUT_BARS {
+        return Err(reject("INSUFFICIENT_HOLDOUT_BARS"));
     }
     match (
         value.local_selected_variant_id.as_deref(),
@@ -255,9 +257,11 @@ pub fn aggregate_graph_grid_anchor_transfer(
             return Err(reject("NONCHRONOLOGICAL_OR_OVERLAPPING_SOURCE"));
         }
         previous_end = source.dataset_end_ms;
+        if source.holdout_bar_count != anchor.holdout_bar_count {
+            return Err(reject("HOLDOUT_LENGTH_MISMATCH"));
+        }
         if source.instrument != anchor.instrument
             || source.timeframe_ms != anchor.timeframe_ms
-            || source.holdout_bar_count != anchor.holdout_bar_count
             || source.replay_code_version != anchor.replay_code_version
             || source.anchor_variant_id != anchor.anchor_variant_id
             || source.anchor_graph_hash != anchor.anchor_graph_hash
@@ -462,8 +466,9 @@ mod tests {
                 aggregate_graph_grid_anchor_transfer(vec![first.clone(), second]).unwrap_err();
             assert!(
                 [
-                    "graph_grid.anchor_transfer:INCOMPATIBLE_SOURCE",
-                    "graph_grid.anchor_transfer:INVALID_SOURCE",
+                    "GRAPH_GRID_ANCHOR_TRANSFER_INCOMPATIBLE_SOURCE",
+                    "GRAPH_GRID_ANCHOR_TRANSFER_HOLDOUT_LENGTH_MISMATCH",
+                    "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS",
                 ]
                 .contains(&error.as_str()),
                 "unexpected {mismatch}: {error}"
@@ -474,6 +479,25 @@ mod tests {
         assert_eq!(
             aggregate_graph_grid_anchor_transfer(vec![first, duplicate]).unwrap_err(),
             reject("DUPLICATE_SOURCE")
+        );
+    }
+
+    #[test]
+    fn distinguishes_short_and_unequal_holdout_windows() {
+        let anchor = source(1, 10.0);
+        let mut target = source(2, 20.0);
+        target.holdout_bar_count = MIN_HOLDOUT_BARS - 1;
+        target.oos_start_ms = target.oos_end_ms - target.holdout_bar_count as u64 * 1_000;
+        assert_eq!(
+            aggregate_graph_grid_anchor_transfer(vec![anchor.clone(), target.clone()])
+                .unwrap_err(),
+            "GRAPH_GRID_ANCHOR_TRANSFER_INSUFFICIENT_HOLDOUT_BARS"
+        );
+        target.holdout_bar_count = MIN_HOLDOUT_BARS;
+        target.oos_start_ms = target.oos_end_ms - target.holdout_bar_count as u64 * 1_000;
+        assert_eq!(
+            aggregate_graph_grid_anchor_transfer(vec![anchor, target]).unwrap_err(),
+            "GRAPH_GRID_ANCHOR_TRANSFER_HOLDOUT_LENGTH_MISMATCH"
         );
     }
 

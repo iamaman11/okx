@@ -84,6 +84,16 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 reference["recipe_fields"]["named_portfolio_backtest"],
                 json!(["recipe.primary.artifact_id", "recipe.secondary.artifact_id"])
             );
+        } else if section == Section::GraphGridAnchorTransfer {
+            assert_eq!(response["descriptor"]["minimum_holdout_bars"], 24);
+            assert_eq!(
+                response["descriptor"]["equal_holdout_bar_count_required"],
+                true
+            );
+            assert_eq!(
+                response["descriptor"]["target_dataset_must_follow_anchor"],
+                true
+            );
         } else if section == Section::DatedSource {
             assert_eq!(response["descriptor"]["action"], "dated_source");
             assert_eq!(
