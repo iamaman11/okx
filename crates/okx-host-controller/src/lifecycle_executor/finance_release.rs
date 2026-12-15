@@ -10,6 +10,8 @@ use crate::{
 pub(super) struct FinanceReleaseParity {
     pub(super) schema: &'static str,
     pub(super) state: FinanceParityState,
+    /// The exact installed Engine tree for native operations, never the
+    /// controller tree when the owners are independently compatible.
     pub(super) source_tree: Option<String>,
     pub(super) blockers: Vec<FinanceParityBlocker>,
     pub(super) process_recovery_permitted: bool,
@@ -83,7 +85,10 @@ pub(super) fn finance_release_parity(
             (compatibility, agent.identity.as_ref(), launcher.identity.as_ref()),
             (Some(proof), Some(engine), Some(controller)) if proof.matches(engine, controller)
         );
-    if controller_tree.is_none() || agent_tree.is_none() || (controller_tree != agent_tree && !compatible) {
+    if controller_tree.is_none()
+        || agent_tree.is_none()
+        || (controller_tree != agent_tree && !compatible)
+    {
         blockers.push(FinanceParityBlocker::ControllerAgentSourceTreeMismatch);
     }
     if expected_controller_sha256.is_none()

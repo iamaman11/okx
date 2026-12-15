@@ -171,7 +171,7 @@ impl<'a> ReleaseGitHub<'a> {
             .get_json(
                 &["commits", head, "pulls"],
                 &[("per_page", "100")],
-                "finance_component_accepted_pull",
+                "component_accepted_pull",
             )
             .await?;
         let merged = accepted_native_merge(head, &pulls)
@@ -215,24 +215,10 @@ impl<'a> ReleaseGitHub<'a> {
         head: &str,
         tree: &str,
     ) -> HostControlResult<String> {
-        if !is_commit_sha(head) || !is_commit_sha(tree) {
-            return Err(untrusted_run());
-        }
-        let main = self.main_sha().await?;
-        let pulls: Vec<AcceptedNativePull> = self
-            .get_json(
-                &["commits", head, "pulls"],
-                &[("per_page", "100")],
-                "research_component_accepted_pull",
-            )
-            .await?;
-        let merged = accepted_native_merge(head, &pulls)
-            .ok_or(HostControlError::ArtifactSourceTreeMismatch)?;
-        if self.repository_commit_tree(head).await? != tree
-            || self.repository_commit_tree(merged).await? != tree
-        {
-            return Err(HostControlError::ArtifactSourceTreeMismatch);
-        }
+        let (main, merged) = tokio::try_join!(
+            self.main_sha(),
+            self.accepted_component_merge(head, tree),
+        )?;
         if merged != main {
             let comparison: RepositoryComparison = self
                 .get_json(
@@ -241,7 +227,7 @@ impl<'a> ReleaseGitHub<'a> {
                     "research_component_main_comparison",
                 )
                 .await?;
-            if !bounded_descendant(merged, &comparison, safe_research_component_delta)
+            if !bounded_descendant(&merged, &comparison, safe_research_component_delta)
                 || comparison.commits.last().map(|commit| commit.sha.as_str())
                     != Some(main.as_str())
             {
@@ -809,8 +795,7 @@ fn control_only_finance_descendant(
 ) -> bool {
     is_commit_sha(controller_merge)
         && bounded_descendant(engine_merge, comparison, safe_control_finance_delta)
-        && comparison.commits.last().map(|commit| commit.sha.as_str())
-            == Some(controller_merge)
+        && comparison.commits.last().map(|commit| commit.sha.as_str()) == Some(controller_merge)
 }
 
 fn research_only_descendant(head: &str, c: &RepositoryComparison) -> bool {
@@ -1295,10 +1280,11 @@ mod tests {
         renamed["files"][0]["previous_filename"] = serde_json::json!("Cargo.lock");
         assert!(!accepts(renamed));
         let mut truncated = valid;
-        truncated["files"] = serde_json::json!(vec![
-            serde_json::json!({"filename": "crates/okx-host-controller/src/lib.rs", "status": "modified"});
-            300
-        ]);
+        let file = serde_json::json!({
+            "filename": "crates/okx-host-controller/src/lib.rs",
+            "status": "modified"
+        });
+        truncated["files"] = serde_json::json!(vec![file; 300]);
         assert!(!accepts(truncated));
     }
 
