@@ -1524,8 +1524,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            write_phase_event(&format!("{successful} commit_interval_us=1000000:999999"))
-                .is_none()
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:999999")).is_none()
         );
         assert!(write_phase_event(&format!("{successful} commit_interval_us=none")).is_none());
         for malformed in [
