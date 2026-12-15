@@ -34,7 +34,7 @@ class FeedbackTests(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         owner_commands = {
             "research_service_tests_windows": [
-                "cargo test --locked -p okx-strategy-core -p okx-research -p okx-analysis",
+                "cargo test --locked -p okx-research-protocol -p okx-strategy-core -p okx-research -p okx-analysis",
                 "cargo test --locked -p okx-research-service --lib --bins -- --test-threads 2",
                 "cargo test --locked -p okx-research-service --test causal_release_smoke",
                 "cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1",
@@ -45,7 +45,7 @@ class FeedbackTests(unittest.TestCase):
                 "edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket",
             ],
             "trading_engine_regressions_windows": [
-                "cargo test --locked -p okx-strategy-core -p okx-research",
+                "cargo test --locked -p okx-research-protocol -p okx-strategy-core -p okx-research",
             ],
         }
         for job, commands in owner_commands.items():
@@ -63,8 +63,11 @@ class FeedbackTests(unittest.TestCase):
         self.assertIn("RESEARCH_IPC_ALL_TEN_TESTS_REQUIRED", ipc)
         self.assertIn("RESEARCH_ONLY_REAL_MCP_DO_WSS_WITNESS_NOT_EXECUTED", ipc)
         self.assertIn("needs.component_impact.outputs.research_only == 'true'", ipc)
-        self.assertNotIn("cargo test --locked -p okx-strategy-core -p okx-research -p okx-research-service",
-                         scoped, "do not run IPC tests with unbounded default parallelism")
+        self.assertFalse(any("cargo test --locked" in line
+                             and "-p okx-strategy-core" in line
+                             and "-p okx-research-service" in line
+                             for line in scoped.splitlines()),
+                         "do not run IPC tests with unbounded default parallelism")
         acceptance = re.search(
             r"(?ms)^  trading_engine_acceptance_windows:\n(.*?)(?=^  [a-z_-]+:|\Z)", workflow
         )
