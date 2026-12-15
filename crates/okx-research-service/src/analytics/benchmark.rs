@@ -8,10 +8,12 @@ use std::{
 use futures_util::{StreamExt, stream};
 use okx_analysis::operators::{EmaParameters, StrategyParameters};
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     strategy_registry::{self as replay, Bar, Costs, Mechanics, ReplaySpec},
 };
-use serde_json::json;
+use okx_research_protocol::analytics::ResearchResultView;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::cpu_executor::{CpuExecutor, cpu_worker_budget};
 
@@ -20,6 +22,209 @@ const BARS_PER_INSTRUMENT: usize = 125_000;
 const VARIANTS: usize = 64;
 const WARMUPS: usize = 5;
 const SAMPLES: usize = 30;
+const PROFILES: [usize; 3] = [1, 4, 8];
+const P95_LIMIT_MS: f64 = 60_000.0;
+const SCHEMA: &str = "okx.k9.native-research/v1";
+const CODE_VERSION: &str = "518.5-k9-native-process-memory/v1";
+const SCOPE: &str = "running_agent_research_kernel; source_and_transport_latency_not_included";
+const MEMORY_SCOPE: &str = "whole_process_not_attributed_to_this_job";
+const DATA_SOURCE: &str = "deterministic_local_fixture_no_http";
+const FULL_SLO: &str = "NOT_EVALUATED_MCP_AND_FINANCE_UNDER_LOAD";
+const SIDE_EFFECTS: &str = "research_sqlite_job_and_immutable_artifact_only";
+const BAD: &str = "BENCHMARK_RESULT_INVALID";
+
+#[derive(Serialize, Deserialize)]
+enum BenchmarkKind {
+    #[serde(rename = "k9_native_benchmark")]
+    Native,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BenchmarkRoot {
+    kind: BenchmarkKind,
+    pub(super) producer: Option<crate::producer::Producer>,
+    summary: BenchmarkSummary,
+    hash: ArtifactId,
+    code_version: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BenchmarkSummary {
+    schema: String,
+    scope: String,
+    operating_system: String,
+    logical_cpus: usize,
+    cpu_workers: usize,
+    physical_memory_bytes: Option<u64>,
+    peak_process_working_set_bytes: Option<u64>,
+    process_memory_observation: MemoryObservation,
+    research_memory_reserved_mib: u32,
+    research_memory_limit_mib: u32,
+    data_source: String,
+    instruments: usize,
+    bars_per_instrument: usize,
+    bars_total: usize,
+    variants: usize,
+    fixture_hash: ArtifactId,
+    result_hash: ArtifactId,
+    profiles: Vec<Profile>,
+    median_speedup_4_vs_1: Option<f64>,
+    profiles_not_evaluated: Vec<usize>,
+    full_k9_slo_status: String,
+    side_effects: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryObservation {
+    scope: String,
+    source: String,
+    before_peak_bytes: Option<u64>,
+    before_resident_bytes: Option<u64>,
+    after_resident_bytes: Option<u64>,
+    after_peak_bytes: Option<u64>,
+    observed_peak_increase_bytes: Option<u64>,
+    research_estimate_is_not_observed_rss: bool,
+    measurement_quality: String,
+    hard_process_rss_limit_enforced: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    workers: usize,
+    warmups: usize,
+    measurements: usize,
+    p50_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+    raw_ms: Vec<f64>,
+    research_latency_p95_pass: bool,
+}
+
+impl Profile {
+    fn new(workers: usize, raw_ms: Vec<f64>) -> Result<Self, String> {
+        if raw_ms.len() != SAMPLES
+            || raw_ms.iter().any(|ms| !ms.is_finite() || *ms < 0.0)
+        {
+            return Err(BAD.into());
+        }
+        let mut sorted = raw_ms.clone();
+        sorted.sort_by(f64::total_cmp);
+        Ok(Self {
+            workers,
+            warmups: WARMUPS,
+            measurements: SAMPLES,
+            p50_ms: sorted[14],
+            p95_ms: sorted[28],
+            max_ms: sorted[29],
+            raw_ms,
+            research_latency_p95_pass: sorted[28] <= P95_LIMIT_MS,
+        })
+    }
+}
+
+impl BenchmarkRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let s = &self.summary;
+        let m = &s.process_memory_observation;
+        let expected = PROFILES
+            .into_iter()
+            .filter(|n| *n <= s.cpu_workers)
+            .collect::<Vec<_>>();
+        let not_evaluated = PROFILES
+            .into_iter()
+            .filter(|n| *n > s.cpu_workers)
+            .collect::<Vec<_>>();
+        if self.code_version != CODE_VERSION
+            || s.schema != SCHEMA
+            || s.scope != SCOPE
+            || s.data_source != DATA_SOURCE
+            || s.full_k9_slo_status != FULL_SLO
+            || s.side_effects != SIDE_EFFECTS
+            || s.logical_cpus == 0
+            || s.cpu_workers == 0
+            || s.cpu_workers > s.logical_cpus
+            || s.instruments != INSTRUMENTS
+            || s.bars_per_instrument != BARS_PER_INSTRUMENT
+            || s.bars_total != INSTRUMENTS * BARS_PER_INSTRUMENT
+            || s.variants != VARIANTS
+            || s.research_memory_reserved_mib != 3072
+            || s.research_memory_limit_mib != super::budget::MEMORY_TOTAL_MIB
+            || s.result_hash != self.hash
+            || s.profiles.iter().map(|p| p.workers).collect::<Vec<_>>() != expected
+            || s.profiles_not_evaluated != not_evaluated
+            || m.scope != MEMORY_SCOPE
+            || !m.research_estimate_is_not_observed_rss
+            || m.hard_process_rss_limit_enforced
+            || m.measurement_quality
+                != if s.peak_process_working_set_bytes.is_some() {
+                    "process_observed"
+                } else {
+                    "not_evaluated"
+                }
+            || m.observed_peak_increase_bytes
+                != m.before_peak_bytes.zip(s.peak_process_working_set_bytes)
+                    .map(|(before, peak)| peak.saturating_sub(before))
+        {
+            return Err(BAD.into());
+        }
+        for p in &s.profiles {
+            if *p != Profile::new(p.workers, p.raw_ms.clone())? || p.p50_ms <= 0.0 {
+                return Err(BAD.into());
+            }
+        }
+        let speedup = s.profiles.get(1).map(|p| s.profiles[0].p50_ms / p.p50_ms);
+        match (speedup, s.median_speedup_4_vs_1) {
+            (None, None) => {}
+            (Some(expected), Some(actual))
+                if actual.is_finite()
+                    && (expected - actual).abs() <= expected.abs() * 1e-12 => {}
+            _ => return Err(BAD.into()),
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn project(
+    root: &BenchmarkRoot,
+    job_id: &str,
+    result_id: &str,
+    expires_at_ms: Option<u64>,
+    view: ResearchResultView,
+) -> Result<Value, String> {
+    if !matches!(
+        view,
+        ResearchResultView::Summary | ResearchResultView::Export
+    ) {
+        return Err("INVALID_RESULT_VIEW".into());
+    }
+    // A verified immutable receipt, not a second timing run. The original
+    // raw samples and process-scoped observations remain the evidence.
+    Ok(serde_json::json!({
+        "kind":"k9_native_benchmark",
+        "schema":SCHEMA,
+        "view":view,
+        "job_id":job_id,
+        "result_id":result_id,
+        "expires_at_ms":expires_at_ms,
+        "producer":root.producer,
+        "summary":root.summary,
+        "hash":root.hash,
+        "code_version":root.code_version,
+        "integrity":{
+            "artifact_checksum_verified":true,
+            "profile_statistics_verified":true,
+            "semantic_reexecution_verified":false,
+            "scope":"original_benchmark_receipt"
+        },
+        "trading_authority":false,
+        "side_effects":"none"
+    }))
+}
+
 
 /// A single ordinary bounded research job, with durable result in the current
 /// artifact store. Its 3 GiB estimate is held by the caller's shared 4 GiB pool.
@@ -107,7 +312,7 @@ pub(super) async fn run(
     let mut expected_hashes: Option<Vec<String>> = None;
     let mut measured = before;
     let mut peak_working_set_bytes = before.peak_resident_bytes;
-    for requested_workers in [1usize, 4, 8]
+    for requested_workers in PROFILES
         .into_iter()
         .filter(|count| *count <= cpu_workers)
     {
@@ -142,83 +347,79 @@ pub(super) async fn run(
                 (left, right) => left.or(right),
             };
         }
-        let mut sorted = raw_ms.clone();
-        sorted.sort_by(f64::total_cmp);
-        profile_rows.push(json!({
-            "workers": requested_workers,
-            "warmups": WARMUPS,
-            "measurements": SAMPLES,
-            "p50_ms": sorted[14],
-            "p95_ms": sorted[28],
-            "max_ms": sorted[29],
-            "raw_ms": raw_ms,
-            "research_latency_p95_pass": sorted[28] <= 60_000.0
-        }));
+        profile_rows.push(Profile::new(requested_workers, raw_ms)?);
     }
     let one_median = profile_rows
-        .iter()
-        .find(|row| row["workers"] == 1)
-        .and_then(|row| row["p50_ms"].as_f64())
-        .ok_or("K9_SINGLE_WORKER_MISSING")?;
+        .first()
+        .ok_or("K9_SINGLE_WORKER_MISSING")?
+        .p50_ms;
     let four_median = profile_rows
         .iter()
-        .find(|row| row["workers"] == 4)
-        .and_then(|row| row["p50_ms"].as_f64());
+        .find(|row| row.workers == 4)
+        .map(|row| row.p50_ms);
     let result_hash =
         okx_research::canonical_sha256(&expected_hashes).map_err(|e| e.to_string())?;
-    let profiles_not_evaluated = [1usize, 4, 8]
+    let result_hash = ArtifactId::try_from(result_hash).map_err(|e| e.to_string())?;
+    let profiles_not_evaluated = PROFILES
         .into_iter()
         .filter(|n| *n > cpu_workers)
         .collect::<Vec<_>>();
-    let summary = json!({
-        "schema": "okx.k9.native-research/v1",
-        "scope": "running_agent_research_kernel; source_and_transport_latency_not_included",
-        "operating_system": std::env::consts::OS,
-        "logical_cpus": logical_cpus,
-        "cpu_workers": cpu_workers,
-        "physical_memory_bytes": measured.physical_memory_bytes,
-        "peak_process_working_set_bytes": peak_working_set_bytes,
-        "process_memory_observation": {
-            "scope":"whole_process_not_attributed_to_this_job",
-            "source":measured.source,
-            "before_peak_bytes":before.peak_resident_bytes,
-            "before_resident_bytes":before.resident_bytes,
-            "after_resident_bytes":measured.resident_bytes,
-            "after_peak_bytes":measured.peak_resident_bytes,
-            "observed_peak_increase_bytes":match (before.peak_resident_bytes,peak_working_set_bytes) {
-                (Some(a),Some(b)) => Some(b.saturating_sub(a)),
-                _ => None
-            },
-            "research_estimate_is_not_observed_rss":true,
-            "measurement_quality":if peak_working_set_bytes.is_some() {"process_observed"} else {"not_evaluated"},
-            "hard_process_rss_limit_enforced":false
+    let summary = BenchmarkSummary {
+        schema: SCHEMA.into(),
+        scope: SCOPE.into(),
+        operating_system: std::env::consts::OS.into(),
+        logical_cpus,
+        cpu_workers,
+        physical_memory_bytes: measured.physical_memory_bytes,
+        peak_process_working_set_bytes: peak_working_set_bytes,
+        process_memory_observation: MemoryObservation {
+            scope: MEMORY_SCOPE.into(),
+            source: measured.source.into(),
+            before_peak_bytes: before.peak_resident_bytes,
+            before_resident_bytes: before.resident_bytes,
+            after_resident_bytes: measured.resident_bytes,
+            after_peak_bytes: measured.peak_resident_bytes,
+            observed_peak_increase_bytes: before
+                .peak_resident_bytes
+                .zip(peak_working_set_bytes)
+                .map(|(a, b)| b.saturating_sub(a)),
+            research_estimate_is_not_observed_rss: true,
+            measurement_quality: if peak_working_set_bytes.is_some() {
+                "process_observed"
+            } else {
+                "not_evaluated"
+            }
+            .into(),
+            hard_process_rss_limit_enforced: false,
         },
-        "research_memory_reserved_mib": 3072,
-        "research_memory_limit_mib": super::budget::MEMORY_TOTAL_MIB,
-        "data_source": "deterministic_local_fixture_no_http",
-        "instruments": INSTRUMENTS,
-        "bars_per_instrument": BARS_PER_INSTRUMENT,
-        "bars_total": INSTRUMENTS * BARS_PER_INSTRUMENT,
-        "variants": VARIANTS,
-        "fixture_hash": fixture_hash,
-        "result_hash": result_hash,
-        "profiles": profile_rows,
-        "median_speedup_4_vs_1": four_median.map(|four| one_median / four),
-        "profiles_not_evaluated": profiles_not_evaluated,
-        "full_k9_slo_status": "NOT_EVALUATED_MCP_AND_FINANCE_UNDER_LOAD",
-        "side_effects": "research_sqlite_job_and_immutable_artifact_only"
-    });
+        research_memory_reserved_mib: 3072,
+        research_memory_limit_mib: super::budget::MEMORY_TOTAL_MIB,
+        data_source: DATA_SOURCE.into(),
+        instruments: INSTRUMENTS,
+        bars_per_instrument: BARS_PER_INSTRUMENT,
+        bars_total: INSTRUMENTS * BARS_PER_INSTRUMENT,
+        variants: VARIANTS,
+        fixture_hash: ArtifactId::try_from(fixture_hash).map_err(|e| e.to_string())?,
+        result_hash: result_hash.clone(),
+        profiles: profile_rows,
+        median_speedup_4_vs_1: four_median.map(|four| one_median / four),
+        profiles_not_evaluated,
+        full_k9_slo_status: FULL_SLO.into(),
+        side_effects: SIDE_EFFECTS.into(),
+    };
+    let root = BenchmarkRoot {
+        kind: BenchmarkKind::Native,
+        producer,
+        summary,
+        hash: result_hash,
+        code_version: CODE_VERSION.into(),
+    };
+    root.validate()?;
     if cancel.load(Ordering::Acquire) {
         return Err("CANCELLED".into());
     }
     artifacts
-        .publish_evidence(&json!({
-            "kind": "k9_native_benchmark",
-            "producer": producer,
-            "summary": summary,
-            "hash": result_hash,
-            "code_version": "518.5-k9-native-process-memory/v1"
-        }))
+        .publish_evidence(&root)
         .map(|(id, _)| id)
         .map_err(|e| e.to_string())
 }

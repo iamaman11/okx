@@ -1,7 +1,7 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, basket_backtest,
+    AnalyticsService, basket_backtest, benchmark,
     contracts::{
         BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
         GRAPH_GRID_PAGE_CAPACITY, GraphGridManifest, ReplayManifest,
@@ -915,6 +915,7 @@ pub(super) enum ResultKind {
     Market,
     MarketPages,
     PinnedDataset,
+    Benchmark,
     DatedSource,
     GraphGrid,
     GraphGridProof,
@@ -962,6 +963,7 @@ impl ResultKind {
                 "market" => Self::Market,
                 "market_pages" => Self::MarketPages,
                 "pinned_dataset" => Self::PinnedDataset,
+                "k9_native_benchmark" => Self::Benchmark,
                 "dated_source" => Self::DatedSource,
                 "graph_grid" => Self::GraphGrid,
                 "graph_grid_proof" => Self::GraphGridProof,
@@ -1061,6 +1063,7 @@ pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     PinnedDataset(Box<pin_dataset::PinResult>),
+    Benchmark(Box<benchmark::BenchmarkRoot>),
     DatedSource(Box<super::dated_sources::SourceRoot>),
     MarketPages(Box<MarketPages>),
     GraphGrid(Box<GraphGridManifest>),
@@ -1100,6 +1103,7 @@ impl ResultBody {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
             Self::PinnedDataset(_) => ResultKind::PinnedDataset,
+            Self::Benchmark(_) => ResultKind::Benchmark,
             Self::DatedSource(_) => ResultKind::DatedSource,
             Self::MarketPages(_) => ResultKind::MarketPages,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
@@ -1157,6 +1161,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
             batch.validate()?;
             Ok(ResultBody::Batch(Box::new(batch)))
+        }
+        ResultKind::Benchmark => {
+            let root: benchmark::BenchmarkRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "BENCHMARK_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::Benchmark(Box::new(root)))
         }
         ResultKind::DatedSource => {
             let root: super::dated_sources::SourceRoot =
@@ -3077,6 +3087,18 @@ impl AnalyticsService {
                     cursor.as_deref(),
                     view,
                 );
+            }
+            ResultBody::Benchmark(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if artifact != leaf_artifact || root.producer != j.producer {
+                    return Err("BENCHMARK_RESULT_INVALID".into());
+                }
+                return benchmark::project(root, &job_id, &artifact, j.expires_at_ms, view);
             }
             ResultBody::PinnedDataset(root) => {
                 if j.named_lineage.is_some() {

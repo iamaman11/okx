@@ -601,6 +601,10 @@ fn t10_capabilities_separate_memory_permit_from_observed_rss_and_full_slo() {
     assert_eq!(caps["limits"]["research_memory_total_mib"], 4096);
     assert_eq!(caps["limits"]["max_heavy_concurrent_jobs"], 2);
     assert_eq!(
+        caps["resource_proof"]["benchmark_result_views"],
+        json!(["summary", "export"])
+    );
+    assert_eq!(
         caps["resource_proof"]["memory_admission"],
         "shared_estimated_mib_permit_lease_through_terminal_sql_attempt"
     );
