@@ -368,104 +368,63 @@ pub(crate) async fn install_fixture_opening(fixture: &NativeFixture) {
         .expect("strict governance has established campaign inception");
     let observed_ms = u64::try_from(jiff::Timestamp::now().as_millisecond())
         .expect("positive native fixture wall-clock millis");
-    let earliest_opening_ms = started_at_ms.saturating_add(2_050);
+    let earliest_opening_ms = started_at_ms.saturating_add(2_001);
     if earliest_opening_ms > observed_ms {
         tokio::time::sleep(Duration::from_millis(earliest_opening_ms - observed_ms)).await;
     }
-    // Account capture is independently scheduled every two seconds. Each
-    // outer attempt waits for that real source owner to cover a fixed point
-    // in the original opening interval. Recomputing this point on every poll
-    // would chase the moving clock and could miss completed captures on a
-    // contended Windows runner. The production installation still performs
-    // its own fresh-cutoff validation, so this is not a readiness grant.
+
+    // Subscribe to every governed account before trying the original
+    // opening producer. Its own SQL checks choose the common completed
+    // cutoff and verify NAV, provenance and census. A test must not demand
+    // a newer moving frontier, or assume account A certifies account B.
+    let mut source_turns = Vec::new();
+    for control in &fixture.authority.state.accounts {
+        if control.environment
+            != okx_ipc_contracts::account_governance::AccountEnvironment::Real
+        {
+            continue;
+        }
+        let account = fixture.registry.resolve(&control.account_key).await.unwrap();
+        source_turns.push(account.recorded_capture_completed.subscribe());
+    }
+    assert!(!source_turns.is_empty());
     let opening_until = Instant::now() + Duration::from_secs(8);
     loop {
-        let through_ms = jiff::Timestamp::now()
-            .as_millisecond()
-            .saturating_sub(1_900);
-        tokio::time::timeout_at(opening_until.into(), async {
-            loop {
-                let state = match fixture
-                    ._account
-                    .execution
-                    .store
-                    .source_capture_state(Instant::now() + Duration::from_secs(2))
-                    .await
-                {
-                    Ok(state) => state,
-                    // This is a read-only SQL-owner queue *start* deadline,
-                    // not an observation of a missing or healthy frontier.
-                    // Under contended Windows libtest scheduling, a poll may
-                    // expire before it starts. Retry only that exact typed
-                    // queue refusal inside the EXISTING eight-second fixture
-                    // envelope; do not change the production two-second
-                    // per-read budget or manufacture a successful capture.
-                    Err(error) if retryable_source_capture_queue_wait(&error) => {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                        continue;
-                    }
-                    Err(error) => panic!("original account source state unreadable: {error:?}"),
-                };
-                let complete = [
-                    state.cursors.spot.as_ref(),
-                    state.cursors.margin.as_ref(),
-                    state.cursors.swap.as_ref(),
-                    state.cursors.futures.as_ref(),
-                    state.cursors.options.as_ref(),
-                    state.cursors.bills.as_ref(),
-                ]
-                .into_iter()
-                .all(|cursor| {
-                    cursor.is_some_and(|cursor| {
-                        cursor.generation > 0
-                            && cursor.cursor.is_empty()
-                            && cursor.coverage_gaps.is_empty()
-                            && cursor.watermark >= through_ms
-                    })
-                });
-                if complete {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("six real captured source frontiers cover the opening interval");
+        assert!(
+            Instant::now() < opening_until,
+            "NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING"
+        );
+        // Mark earlier notifications seen BEFORE the producer reads SQL.
+        // A successful source turn during that call remains observable.
+        for receiver in &mut source_turns {
+            receiver.borrow_and_update();
+        }
         match fixture
             .trade
             .install_captured_empty_campaign_opening(
                 &fixture.authority,
-                Instant::now() + Duration::from_secs(4),
+                opening_until.min(Instant::now() + Duration::from_secs(4)),
             )
             .await
         {
             Ok(()) => break,
-            // A read of complete cursors is not atomic with the production
-            // opening call: `through = now - 2s` advances meanwhile. The
-            // independent SQL owner's configured-campaign read can also fail
-            // within its unchanged two-second lookup deadline under Windows
-            // test-runner contention; the public error covers other SQL owner
-            // failures too, so it never constitutes a readiness proof.
-            // The authenticated whole-account census is captured separately
-            // from six historical source frontiers. Its NAV read floor may
-            // briefly precede the opening cutoff, even when those frontiers
-            // are complete. Retry that exact strict census refusal too; the
-            // production RiskBook still rejects every incomplete opening.
-            // All retries use the SAME original finance owner within the
-            // unchanged eight-second fixture window.
-            Err(reason)
-                if matches!(
-                    reason.as_str(),
-                    "ENTRY_BASELINE_CAPTURE_PENDING"
-                        | "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE"
-                        | "COMPLETE_ACCOUNT_CENSUS_UNPROVEN"
-                ) =>
-            {
-                assert!(
-                    Instant::now() < opening_until,
-                    "original source/campaign owner never recovered: {reason}"
-                );
-                tokio::time::sleep(Duration::from_millis(25)).await;
+            Err(reason) if opening_waits_for_source(&reason) => {
+                // A definite preparation refusal does not authorize an
+                // opening. Wait for a new original successful source turn
+                // rather than repeatedly querying an unchanged SQL frontier.
+                let pending: Vec<_> = source_turns
+                    .iter_mut()
+                    .map(|receiver| Box::pin(receiver.changed()))
+                    .collect();
+                let (changed, _, _) = tokio::time::timeout_at(
+                    opening_until.into(),
+                    futures_util::future::select_all(pending),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("NATIVE_FINANCE_TIMEOUT_PHASE=CAMPAIGN_OPENING reason={reason}")
+                });
+                changed.expect("original account source completion channel closed");
             }
             Err(reason) => panic!("production captured-source opening failed: {reason}"),
         }
@@ -482,34 +441,37 @@ pub(crate) async fn install_fixture_opening(fixture: &NativeFixture) {
     );
 }
 
-fn retryable_source_capture_queue_wait(error: &okx_trade_execution::StoreError) -> bool {
+fn opening_waits_for_source(reason: &str) -> bool {
     matches!(
-        error,
-        okx_trade_execution::StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE")
+        reason,
+        "ENTRY_BASELINE_CAPTURE_PENDING"
+            | "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE"
+            | "COMPLETE_ACCOUNT_CENSUS_UNPROVEN"
     )
 }
 
 #[test]
 fn source_read_fixture_retry_is_exact_and_never_accepts_other_finance_errors() {
-    use okx_trade_execution::StoreError;
-
-    assert!(retryable_source_capture_queue_wait(&StoreError::Invalid(
-        "UNIFIED_FINANCE_QUEUE_DEADLINE"
-    )));
+    for pending in [
+        "ENTRY_BASELINE_CAPTURE_PENDING",
+        "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
+        "COMPLETE_ACCOUNT_CENSUS_UNPROVEN",
+    ] {
+        assert!(opening_waits_for_source(pending));
+    }
     for denial in [
         "UNIFIED_FINANCE_QUEUE_FULL",
         "SOURCE_CURSOR_REGRESSION",
         "UNIFIED_FINANCE_QUEUE_OWNER_GONE",
         "SOURCE_CAPTURE_UNAVAILABLE",
+        "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+        "NATIVE_OPENING_OUTCOME_UNKNOWN",
+        "NATIVE_OPENING_READBACK_UNPROVEN",
+        "ENTRY_OPENING_IDENTITY_UNVERIFIED",
+        "COMMAND_EXPIRED",
     ] {
-        assert!(
-            !retryable_source_capture_queue_wait(&StoreError::Invalid(denial)),
-            "only the read queue start deadline permits bounded retry: {denial}"
-        );
+        assert!(!opening_waits_for_source(denial), "{denial}");
     }
-    assert!(!retryable_source_capture_queue_wait(&StoreError::Io(
-        std::io::Error::other("disk read failed")
-    )));
 }
 
 pub(super) fn get(
