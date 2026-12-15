@@ -262,12 +262,21 @@ pub(super) enum DerivedExportReason {
     ReexecutionBudgetExceeded,
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct MarketSummary<'a> {
+    kind: &'static str,
+    result_artifact: &'a str,
+    total_rows: usize,
+    sources: &'a [okx_analysis::query_plan::Source],
+    read_data_via: &'static [&'static str],
+}
+
 #[derive(Serialize)]
 struct MarketResultMetadata<'a> {
     job_id: &'a str,
     artifact: &'a str,
     expires_at_ms: Option<u64>,
-    summary: (),
+    summary: MarketSummary<'a>,
     economic_audit: (),
     grid: (),
     dataset_hash: (),
@@ -284,7 +293,7 @@ struct MarketTradesPage<'a> {
     assumptions: (),
     job_id: &'a str,
     artifact: &'a str,
-    summary: (),
+    summary: MarketSummary<'a>,
     rows: Vec<MarketRow>,
     total_rows: usize,
     returned_rows: usize,
@@ -3140,11 +3149,18 @@ impl AnalyticsService {
                 side_effects: "none",
             });
         }
+        let summary = MarketSummary {
+            kind: "market",
+            result_artifact: &leaf_artifact,
+            total_rows: root.total_rows,
+            sources: root.sources(),
+            read_data_via: &["trades"],
+        };
         let metadata = MarketResultMetadata {
             job_id: &job_id,
             artifact: &artifact,
             expires_at_ms: j.expires_at_ms,
-            summary: (),
+            summary,
             economic_audit: (),
             grid: (),
             dataset_hash: (),
@@ -3201,7 +3217,7 @@ impl AnalyticsService {
             assumptions: (),
             job_id: &job_id,
             artifact: &artifact,
-            summary: (),
+            summary,
             returned_rows: page.len(),
             rows: page,
             total_rows: total,
