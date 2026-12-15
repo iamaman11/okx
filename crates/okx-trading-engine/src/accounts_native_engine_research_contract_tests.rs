@@ -111,8 +111,17 @@ async fn mcp_request(
         serde_json::json!({"action":"explain","view":"finance","account":account,
             "limit":1})
     };
+    mcp_tool_request(client, url, "diagnostics", arguments).await
+}
+
+async fn mcp_tool_request(
+    client: &reqwest::Client,
+    url: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
     let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"diagnostics","arguments":arguments}});
+        "params":{"name":name,"arguments":arguments}});
     let response = tokio::time::timeout(
         Duration::from_secs(5),
         client
@@ -122,12 +131,12 @@ async fn mcp_request(
             .send(),
     )
     .await
-    .unwrap_or_else(|error| panic!("MCP_HTTP_DEADLINE action={action}: {error}"))
-    .unwrap_or_else(|error| panic!("MCP_HTTP_TRANSPORT action={action}: {error}"));
+    .unwrap_or_else(|error| panic!("MCP_HTTP_DEADLINE tool={name}: {error}"))
+    .unwrap_or_else(|error| panic!("MCP_HTTP_TRANSPORT tool={name}: {error}"));
     assert_eq!(
         response.status(),
         reqwest::StatusCode::OK,
-        "MCP_HTTP_STATUS action={action}"
+        "MCP_HTTP_STATUS tool={name}"
     );
     let json = response.text().await.expect("MCP body read failed");
     serde_json::from_str(&json).expect("MCP JSON-RPC reply must decode")
@@ -343,6 +352,51 @@ async fn run_phase(disconnect_before_opening: bool, with_mcp: bool) -> serde_jso
                 a["state"] == "running" || b["state"] == "running",
                 "real Grid must overlap entire MCP Finance measurement: {a} {b}"
             );
+        }
+        // U1 role readbacks use the same real HTTP/DO/WSS/Native path and
+        // existing SQLite owner. Keep them outside the 100-sample timing
+        // groups: a readiness report is not an authorization to place orders.
+        if let Some(url) = &http_url {
+            let expected_budget = serde_json::to_value(trade.risk_summary().await.unwrap())
+                .expect("original typed central budget");
+            let trader = mcp_tool_request(
+                &mcp_client,
+                url,
+                "trade.preflight",
+                serde_json::json!({"account":account}),
+            )
+            .await;
+            assert!(trader.get("error").is_none(), "{trader}");
+            let trader = &trader["result"]["structuredContent"]["data"];
+            assert_eq!(trader["schema"], "okx.trade.preflight/v1");
+            assert_eq!(trader["account"], account);
+            assert_eq!(trader["central_budget"], expected_budget);
+            assert_eq!(trader["ready_for_new_risk"], false);
+            assert_eq!(trader["side_effects"], "none");
+
+            let end_ms = jiff::Timestamp::now().as_millisecond();
+            let manager = mcp_tool_request(
+                &mcp_client,
+                url,
+                "portfolio",
+                serde_json::json!({
+                    "action":"summary","accounts":[account],
+                    "start_ms":end_ms-86_400_000,"end_ms":end_ms,"limit":10
+                }),
+            )
+            .await;
+            assert!(manager.get("error").is_none(), "{manager}");
+            let manager = &manager["result"]["structuredContent"]["data"];
+            assert_eq!(manager["account_count"], 1);
+            assert_eq!(manager["central_budget"], expected_budget);
+            assert!(manager["rows"].is_array());
+            assert!(matches!(
+                manager["quality"].as_str(),
+                Some("complete" | "partial")
+            ));
+            // Coverage may legitimately be partial on this fixture. The
+            // original budget must nevertheless be shared, not fabricated.
+            println!("U1_MCP_NATIVE_ROLE_READBACKS_PASS preflight portfolio_summary shared_budget");
         }
         let (successful_requests, returned_rows) = child.source_stats().await;
         assert!(
