@@ -509,7 +509,13 @@ async fn process_control_batch(
                     }),
                     ProcessTransition::Crash,
                 ),
-                _ => (executor.execute(operation.clone()), ProcessTransition::None),
+                _ => {
+                    let compatibility = executor.finance_compatibility_for(github, &operation).await;
+                    (
+                        executor.execute(operation.clone(), compatibility.as_ref()),
+                        ProcessTransition::None,
+                    )
+                }
             }
         };
         let (status, details, failure) = match execution.and_then(LifecycleResult::into_details) {

@@ -158,6 +158,55 @@ impl<'a> ReleaseGitHub<'a> {
         Ok(main)
     }
 
+    /// Resolve the exact accepted squash tree, not the divergent PR head.
+    pub(super) async fn accepted_component_merge(
+        &self,
+        head: &str,
+        tree: &str,
+    ) -> HostControlResult<String> {
+        if !is_commit_sha(head) || !is_commit_sha(tree) {
+            return Err(untrusted_run());
+        }
+        let pulls: Vec<AcceptedNativePull> = self
+            .get_json(
+                &["commits", head, "pulls"],
+                &[("per_page", "100")],
+                "finance_component_accepted_pull",
+            )
+            .await?;
+        let merged = accepted_native_merge(head, &pulls)
+            .ok_or(HostControlError::ArtifactSourceTreeMismatch)?;
+        let (head_tree, merged_tree) = tokio::try_join!(
+            self.repository_commit_tree(head),
+            self.repository_commit_tree(merged),
+        )?;
+        if head_tree != tree || merged_tree != tree {
+            return Err(HostControlError::ArtifactSourceTreeMismatch);
+        }
+        Ok(merged.to_owned())
+    }
+
+    pub(super) async fn prove_control_only_delta(
+        &self,
+        engine_merge: &str,
+        controller_merge: &str,
+    ) -> HostControlResult<()> {
+        if !is_commit_sha(engine_merge) || !is_commit_sha(controller_merge) {
+            return Err(untrusted_run());
+        }
+        let comparison: RepositoryComparison = self
+            .get_json(
+                &["compare", &format!("{engine_merge}...{controller_merge}")],
+                &[],
+                "finance_component_source_comparison",
+            )
+            .await?;
+        if !control_only_finance_descendant(engine_merge, controller_merge, &comparison) {
+            return Err(HostControlError::ArtifactSourceTreeMismatch);
+        }
+        Ok(())
+    }
+
     /// Research retains its own immutable accepted source after unrelated
     /// CI/CONTROL edits. Require the exact merged PR tree and a complete,
     /// bounded descendant proof; never relabel the archive as current main.
@@ -744,6 +793,26 @@ fn safe_research_component_delta(path: &str) -> bool {
             ))
 }
 
+/// Only the CONTROL executable's Rust sources may differ. Shared protocol,
+/// dependencies, toolchain, build scripts, CI and Engine code stay identical.
+fn safe_control_finance_delta(path: &str) -> bool {
+    safe_delta_path(path)
+        && path.starts_with("crates/okx-host-controller/src/")
+        && path.ends_with(".rs")
+        && !path.ends_with("/build.rs")
+}
+
+fn control_only_finance_descendant(
+    engine_merge: &str,
+    controller_merge: &str,
+    comparison: &RepositoryComparison,
+) -> bool {
+    is_commit_sha(controller_merge)
+        && bounded_descendant(engine_merge, comparison, safe_control_finance_delta)
+        && comparison.commits.last().map(|commit| commit.sha.as_str())
+            == Some(controller_merge)
+}
+
 fn research_only_descendant(head: &str, c: &RepositoryComparison) -> bool {
     bounded_descendant(head, c, safe_research_delta)
 }
@@ -1171,6 +1240,65 @@ mod tests {
                 }))
                 .collect::<Vec<_>>()
         );
+        assert!(!accepts(truncated));
+    }
+
+    #[test]
+    fn finance_compatibility_requires_complete_control_only_accepted_delta() {
+        let engine = "a".repeat(40);
+        let controller = "b".repeat(40);
+        let valid = serde_json::json!({
+            "status": "ahead", "ahead_by": 1, "behind_by": 0,
+            "total_commits": 1,
+            "base_commit": {"sha": engine},
+            "merge_base_commit": {"sha": engine},
+            "commits": [{"sha": controller}],
+            "files": [
+                {"filename": "crates/okx-host-controller/src/artifact/release_github.rs", "status": "modified"},
+                {"filename": "crates/okx-host-controller/src/lifecycle_executor/finance_release.rs", "status": "modified"}
+            ]
+        });
+        let accepts = |value| {
+            let comparison = serde_json::from_value(value).unwrap();
+            control_only_finance_descendant(&engine, &controller, &comparison)
+        };
+        assert!(accepts(valid.clone()));
+        for path in [
+            "crates/okx-agent/src/runtime.rs",
+            "crates/okx-host-protocol/src/lib.rs",
+            "crates/okx-native-protocol/src/lib.rs",
+            "crates/okx-host-launcher/src/lib.rs",
+            "crates/okx-host-controller/Cargo.toml",
+            "crates/okx-host-controller/src/build.rs",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".github/workflows/ci.yml",
+            "crates/okx-host-controller/src/../Cargo.toml",
+        ] {
+            let mut changed = valid.clone();
+            changed["files"][0]["filename"] = serde_json::json!(path);
+            assert!(!accepts(changed), "{path}");
+        }
+        for (key, value) in [
+            ("status", serde_json::json!("diverged")),
+            ("behind_by", serde_json::json!(1)),
+            ("total_commits", serde_json::json!(2)),
+            ("commits", serde_json::json!([{"sha": "c".repeat(40)}])),
+            ("files", serde_json::json!([])),
+        ] {
+            let mut changed = valid.clone();
+            changed[key] = value;
+            assert!(!accepts(changed), "{key}");
+        }
+        let mut renamed = valid.clone();
+        renamed["files"][0]["status"] = serde_json::json!("renamed");
+        renamed["files"][0]["previous_filename"] = serde_json::json!("Cargo.lock");
+        assert!(!accepts(renamed));
+        let mut truncated = valid;
+        truncated["files"] = serde_json::json!(vec![
+            serde_json::json!({"filename": "crates/okx-host-controller/src/lib.rs", "status": "modified"});
+            300
+        ]);
         assert!(!accepts(truncated));
     }
 

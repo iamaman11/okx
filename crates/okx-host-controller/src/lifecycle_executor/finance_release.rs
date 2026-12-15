@@ -1,7 +1,10 @@
-//! Exact ReleaseSet admission is a finance contract, not owner readiness.
+//! Native financial admission is a finance contract, not owner readiness.
 use okx_host_launcher::LauncherSlotState;
 
-use crate::owner_diagnostics::{EngineEvidence, LauncherEvidence};
+use crate::{
+    artifact::FinanceCompatibilityProof,
+    owner_diagnostics::{EngineEvidence, LauncherEvidence},
+};
 
 #[derive(Debug, serde::Serialize)]
 pub(super) struct FinanceReleaseParity {
@@ -16,6 +19,7 @@ pub(super) struct FinanceReleaseParity {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(super) enum FinanceParityState {
     Matched,
+    Compatible,
     Blocked,
 }
 
@@ -30,8 +34,15 @@ pub(super) enum FinanceParityBlocker {
 }
 
 impl FinanceReleaseParity {
-    pub(super) fn matched(&self) -> bool {
-        self.state == FinanceParityState::Matched
+    pub(super) fn permits_native(&self) -> bool {
+        matches!(
+            self.state,
+            FinanceParityState::Matched | FinanceParityState::Compatible
+        )
+    }
+
+    pub(super) fn permits_engine_release(&self, release: &str) -> bool {
+        self.permits_native() && self.source_tree.as_deref() == Some(release)
     }
 }
 
@@ -42,6 +53,7 @@ pub(super) fn finance_release_parity(
     agent: &EngineEvidence,
     launcher: &LauncherEvidence,
     running_controller_sha256: Option<&str>,
+    compatibility: Option<&FinanceCompatibilityProof>,
 ) -> FinanceReleaseParity {
     let mut blockers = Vec::new();
     let agent_tree = agent
@@ -66,7 +78,12 @@ pub(super) fn finance_release_parity(
     if launcher.pending_state != LauncherSlotState::None {
         blockers.push(FinanceParityBlocker::ControllerActivationIncomplete);
     }
-    if controller_tree.is_none() || agent_tree.is_none() || controller_tree != agent_tree {
+    let compatible = agent_tree != controller_tree
+        && matches!(
+            (compatibility, agent.identity.as_ref(), launcher.identity.as_ref()),
+            (Some(proof), Some(engine), Some(controller)) if proof.matches(engine, controller)
+        );
+    if controller_tree.is_none() || agent_tree.is_none() || (controller_tree != agent_tree && !compatible) {
         blockers.push(FinanceParityBlocker::ControllerAgentSourceTreeMismatch);
     }
     if expected_controller_sha256.is_none()
@@ -77,10 +94,12 @@ pub(super) fn finance_release_parity(
 
     FinanceReleaseParity {
         schema: "okx.host-control.release-parity/v1",
-        state: if blockers.is_empty() {
-            FinanceParityState::Matched
-        } else {
+        state: if !blockers.is_empty() {
             FinanceParityState::Blocked
+        } else if compatible {
+            FinanceParityState::Compatible
+        } else {
+            FinanceParityState::Matched
         },
         source_tree: if blockers.is_empty() {
             agent_tree.map(str::to_owned)

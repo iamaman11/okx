@@ -33,6 +33,88 @@ pub(crate) use research_component::{
     prune_obsolete_research_images, resolve_verified_installed_research,
 };
 
+/// Request-scoped proof, constructed only from authenticated accepted sources.
+/// Both exact binary identities must still match the local readback at use.
+pub(crate) struct FinanceCompatibilityProof {
+    engine: crate::provenance::OwnerReleaseIdentity,
+    controller: crate::provenance::OwnerReleaseIdentity,
+}
+
+impl FinanceCompatibilityProof {
+    pub(crate) fn matches(
+        &self,
+        engine: &crate::provenance::OwnerReleaseIdentity,
+        controller: &crate::provenance::OwnerReleaseIdentity,
+    ) -> bool {
+        &self.engine == engine && &self.controller == controller
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        engine: crate::provenance::OwnerReleaseIdentity,
+        controller: crate::provenance::OwnerReleaseIdentity,
+    ) -> Self {
+        Self { engine, controller }
+    }
+}
+
+const FINANCE_COMPATIBILITY_GATES: &[&str] = &[
+    "plan",
+    "dependency-audit",
+    "architecture-checks",
+    "portable-tests",
+    "windows-build",
+    "windows-tests (engine)",
+    "windows-tests (execution)",
+    "engine-isolation",
+    "engine-finance",
+    "ci",
+];
+
+async fn accepted_finance_component(
+    source: &ReleaseGitHub<'_>,
+    identity: &crate::provenance::OwnerReleaseIdentity,
+    controller: bool,
+) -> HostControlResult<String> {
+    let (merged, run) = tokio::try_join!(
+        source.accepted_component_merge(identity.source_head_sha(), identity.source_tree()),
+        source.workflow_run(identity.run_id()),
+    )?;
+    if run.head_sha != identity.source_head_sha() {
+        return Err(HostControlError::ArtifactSourceTreeMismatch);
+    }
+    let jobs = source
+        .workflow_run_attempt_jobs(run.id, run.run_attempt)
+        .await?;
+    validate_ready_run_jobs(&run, &jobs, FINANCE_COMPATIBILITY_GATES)?;
+    if controller {
+        validate_ready_run_jobs(&run, &jobs, &["windows-tests (host)"])?;
+    }
+    Ok(merged)
+}
+
+/// Reuse the installed accepted Engine only when a later accepted CONTROL
+/// release proves the complete native/financial matrix and no non-CONTROL
+/// source changed. Do not equate different repository trees.
+pub(crate) async fn prove_finance_compatibility(
+    github: &GitHubClient,
+    engine: &crate::provenance::OwnerReleaseIdentity,
+    controller: &crate::provenance::OwnerReleaseIdentity,
+) -> HostControlResult<FinanceCompatibilityProof> {
+    let source = ReleaseGitHub::new(github);
+    let (engine_merge, controller_merge) = tokio::try_join!(
+        accepted_finance_component(&source, engine, false),
+        accepted_finance_component(&source, controller, true),
+    )?;
+    source
+        .prove_control_only_delta(&engine_merge, &controller_merge)
+        .await?;
+    Ok(FinanceCompatibilityProof {
+        engine: engine.clone(),
+        controller: controller.clone(),
+    })
+}
+
 const BUNDLE_SCHEMA_V1: &str = "okx.windows.bundle/v1";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_AGENT_BYTES: u64 = 128 * 1024 * 1024;
