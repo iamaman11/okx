@@ -515,6 +515,8 @@ pub struct PendingProtectiveAlgoInventory {
 /// Read-only account-wide Futures/SWAP census, not a protection-only sample.
 /// A pending non-protective algo may open risk without an ordinary live order.
 /// More than one page in any scope yields INCOMPLETE, not a false empty source.
+/// The risk evidence retains every returned row; only the separate
+/// diagnostic protective inventory is sample-limited.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingDerivativeAlgoRiskInventory {
     pub schema: &'static str,
@@ -530,7 +532,8 @@ pub struct PendingDerivativeAlgoRiskInventory {
 
 /** Account-wide pending OKX algo orders across all documented instrument types.
  * An absent instType parameter is a venue account-wide query; a full page is
- * incomplete because subsequent pages have not been enumerated. */
+ * incomplete because subsequent pages have not been enumerated.
+ * Every returned row is retained as risk evidence. */
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingAccountAlgoRiskInventory {
     pub schema: &'static str,
@@ -583,15 +586,13 @@ fn normalize_account_algo_risk_inventory(
                 ));
             }
             rows_total += 1;
-            if samples.len() < PROTECTIVE_ALGO_SAMPLE_LIMIT {
-                samples.push(PendingProtectiveAlgoSample {
-                    instrument_id: item.instrument_id,
-                    algo_order_id: item.algo_order_id,
-                    client_order_id: item.client_order_id,
-                    order_type: item.order_type,
-                    state: item.state,
-                });
-            }
+            samples.push(PendingProtectiveAlgoSample {
+                instrument_id: item.instrument_id,
+                algo_order_id: item.algo_order_id,
+                client_order_id: item.client_order_id,
+                order_type: item.order_type,
+                state: item.state,
+            });
         }
     }
     if seen.len() != DERIVATIVE_ALGO_TYPES.len() {
@@ -694,15 +695,13 @@ fn normalize_derivative_algo_risk_inventory(
                 ));
             }
             rows_total += 1;
-            if samples.len() < PROTECTIVE_ALGO_SAMPLE_LIMIT {
-                samples.push(PendingProtectiveAlgoSample {
-                    instrument_id: item.instrument_id,
-                    algo_order_id: item.algo_order_id,
-                    client_order_id: item.client_order_id,
-                    order_type: item.order_type,
-                    state: item.state,
-                });
-            }
+            samples.push(PendingProtectiveAlgoSample {
+                instrument_id: item.instrument_id,
+                algo_order_id: item.algo_order_id,
+                client_order_id: item.client_order_id,
+                order_type: item.order_type,
+                state: item.state,
+            });
         }
     }
     if seen.len() != DERIVATIVE_ALGO_TYPES.len() * 2 {
@@ -1617,6 +1616,38 @@ mod tests {
         assert_eq!(inv.samples[0].order_type, "twap");
         all.pop();
         assert!(normalize_derivative_algo_risk_inventory(all).is_err());
+    }
+
+    #[test]
+    fn risk_inventories_retain_every_returned_algo_beyond_diagnostic_sample_limit() {
+        let mut derivatives = all_derivative_scopes();
+        let rows = (0..=PROTECTIVE_ALGO_SAMPLE_LIMIT)
+            .map(|i| pending_algo(&format!("algo_{i}"), "conditional", "SWAP"))
+            .collect::<Vec<_>>();
+        derivatives[0].2 = rows;
+        let mut account = DERIVATIVE_ALGO_TYPES
+            .iter()
+            .map(|kind| ((*kind).to_owned(), Vec::new(), 1000_u64))
+            .collect::<Vec<_>>();
+        account[0].1 = derivatives[0].2.clone();
+        let derivatives = normalize_derivative_algo_risk_inventory(derivatives).unwrap();
+        let account = normalize_account_algo_risk_inventory(account).unwrap();
+        for (complete, count, evidence) in [
+            (
+                derivatives.complete_within_bound,
+                derivatives.rows,
+                derivatives.samples,
+            ),
+            (account.complete_within_bound, account.rows, account.samples),
+        ] {
+            assert!(complete);
+            assert_eq!(count, PROTECTIVE_ALGO_SAMPLE_LIMIT + 1);
+            assert_eq!(evidence.len(), count);
+            assert_eq!(
+                evidence.last().unwrap().algo_order_id,
+                format!("algo_{PROTECTIVE_ALGO_SAMPLE_LIMIT}")
+            );
+        }
     }
 
     #[test]
