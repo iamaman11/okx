@@ -895,6 +895,46 @@ pub struct OpeningSnapshot {
 }
 pub const FINANCIAL_SOURCE_MAX_AGE_MS: i64 = 5000;
 
+/// First failed boundary of the account NAV read, evaluated in the same SQL
+/// snapshot as FinancialRisk. This is diagnostic evidence, not a send grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountNavReadiness {
+    Missing,
+    CoverageIncomplete,
+    SourceTimeAhead,
+    SourceStale,
+    FuturesProjectionPending,
+    Complete,
+}
+
+impl AccountNavReadiness {
+    pub fn reason_code(self) -> &'static str {
+        match self {
+            Self::Missing => "NAV_MISSING",
+            Self::CoverageIncomplete => "NAV_COVERAGE_INCOMPLETE",
+            Self::SourceTimeAhead => "NAV_SOURCE_TIME_AHEAD",
+            Self::SourceStale => "NAV_SOURCE_STALE",
+            Self::FuturesProjectionPending => "NAV_FUTURES_PROJECTION_PENDING",
+            Self::Complete => "NAV_COMPLETE",
+        }
+    }
+
+    pub(crate) fn from_observation(
+        nav: Option<(i64, bool)>,
+        now: i64,
+        futures_pending: bool,
+    ) -> Self {
+        match nav {
+            None => Self::Missing,
+            Some((_, false)) => Self::CoverageIncomplete,
+            Some((time, true)) if time > now => Self::SourceTimeAhead,
+            Some((time, true)) if now - time > FINANCIAL_SOURCE_MAX_AGE_MS => Self::SourceStale,
+            Some(_) if futures_pending => Self::FuturesProjectionPending,
+            Some(_) => Self::Complete,
+        }
+    }
+}
+
 pub(crate) struct StrategyRiskNav {
     pub(crate) drawdown_ratio: Decimal,
     pub(crate) equity_usd: Decimal,

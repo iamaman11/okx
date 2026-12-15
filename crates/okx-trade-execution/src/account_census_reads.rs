@@ -44,6 +44,7 @@ pub struct AccountCensusSnapshot {
     /// These peers still require the caller's independently signed flat venue census.
     pub verified_terminal_peers: BTreeSet<String>,
     pub financial_risk: FinancialRisk,
+    pub financial_nav_readiness: AccountNavReadiness,
     pub policy: AccountPolicySnapshot,
 }
 
@@ -675,6 +676,8 @@ impl AccountStore {
                 Ok((intent, receipt))
             })
             .collect::<StoreResult<Vec<_>>>()?;
+        let (financial_risk, _, nav_readiness) =
+            Self::financial_risk_observed_sql(db, scope, now, None)?;
         Ok(AccountCensusSnapshot {
             observed_at_ms: now,
             positions,
@@ -684,7 +687,9 @@ impl AccountStore {
             pending_central,
             terminal_peer_sources,
             verified_terminal_peers,
-            financial_risk: Self::financial_risk_sql(db, scope, now, None)?,
+            financial_risk,
+            financial_nav_readiness: nav_readiness
+                .ok_or(StoreError::Invalid("ACCOUNT_NAV_READINESS_MISSING"))?,
             policy: Self::account_policy_sql(db, scope)?,
         })
     }

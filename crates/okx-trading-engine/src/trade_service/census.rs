@@ -723,15 +723,44 @@ impl TradeService {
                 // A freshly constructed census is not proof that its underlying
                 // account or ledger sources were fresh. Keep the actual oldest
                 // source timestamp, not just the time at which we read it.
+                let checked_at = now();
                 let source_floor = census_source_floor(
                     &snapshot.source_received_at,
                     &snapshot.account_uid_fingerprint,
                     &c.uid_fingerprint,
                     financial.0.nav_complete,
                     financial.0.source_as_of,
-                    now(),
+                    checked_at,
                 )
-                .map_err(|e| report("FINANCIAL_SOURCE_FLOOR", e))?
+                .map_err(|e| {
+                    if matches!(
+                        e.as_str(),
+                        "COHORT_FINANCIAL_SOURCE_INCOMPLETE" | "COHORT_FINANCIAL_SOURCE_STALE"
+                    ) {
+                        let sql_reason = native_census.financial_nav_readiness.reason_code();
+                        tracing::warn!(
+                            owner = "execution.census",
+                            stage = "FINANCIAL_SOURCE_FLOOR",
+                            reason = %e,
+                            sql_reason,
+                            sql_observed_at_ms = native_census.observed_at_ms,
+                            financial_as_of_ms = financial.0.source_as_of,
+                            checked_at_ms = checked_at,
+                            post_held = held_received.is_some(),
+                            "financial source refused"
+                        );
+                        #[cfg(test)]
+                        if std::env::var_os("OKX_NATIVE_ACCEPTANCE_RUN_ID").is_some() {
+                            eprintln!(
+                                "OKX_FINANCIAL_SOURCE_REFUSAL_V1 reason={e} sql_reason={sql_reason} sql_observed_at_ms={} financial_as_of_ms={} checked_at_ms={checked_at} post_held={}",
+                                native_census.observed_at_ms,
+                                financial.0.source_as_of,
+                                held_received.is_some(),
+                            );
+                        }
+                    }
+                    report("FINANCIAL_SOURCE_FLOOR", e)
+                })?
                 .min(algo_source_floor);
                 // Bind SQL source quality and financial state to the same
                 // content proof as the account and conditional-order reads.

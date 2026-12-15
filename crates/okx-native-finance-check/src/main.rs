@@ -137,6 +137,19 @@ impl LibtestGroup {
 }
 
 fn contended_owner_family(name: &str) -> bool {
+    // Ready 49450463966 and 49453363799: only this exact long SWAP
+    // witness failed twice before Add POST (NAV age 5092ms vs 5000ms).
+    // The other three multi-origin directions completed in both runs.
+    // Moving all four to two writers gave 131/131 PASS in 49455806473,
+    // but the pair group alone took 122584ms and total wall 258108ms.
+    // Bound the observed offender's unrelated fixture contention; retain
+    // original four-way scheduling for the three independently passing
+    // directions. No change to in-witness concurrency or acceptance limits.
+    if name
+        == "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders"
+    {
+        return true;
+    }
     matches!(
         name.split("::").nth(2),
         Some(
@@ -904,6 +917,23 @@ mod timing_tests {
         let public_add = "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_add_preserves_original_lot_and_protects_increment";
         assert!(!actual[0].names.contains(public_add));
         assert!(actual[1].names.contains(public_add));
+        // The observed repeat failure stays isolated; the three passing
+        // directions remain mandatory in the original four-writer group.
+        let multi_origin: Vec<_> = CLOCK_SENSITIVE_AGENT_WITNESSES
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.split("::").nth(2) == Some("native_add")
+                    && name.ends_with("_reduce_across_two_original_orders")
+            })
+            .collect();
+        assert_eq!(multi_origin.len(), 4);
+        let repeated_failure = "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders";
+        for name in multi_origin {
+            assert_eq!(actual[2].names.contains(name), name == repeated_failure);
+            assert_eq!(actual[1].names.contains(name), name != repeated_failure);
+            assert!(!actual[0].names.contains(name));
+        }
         let public_b = "accounts::native_trade_contracts::native_public_cohort::risk_book_contract_native_public_b_uses_remaining_budget_after_a_settlement";
         assert!(!actual[0].names.contains(public_b));
         assert!(actual[2].names.contains(public_b));

@@ -95,6 +95,21 @@ pub struct CompositionRequest {
     pub result_steps: Vec<String>,
 }
 
+impl CompositionRequest {
+    /// A bounded causal study shape, not a compiled or type-checked graph.
+    /// Study-specific validation and the original QueryPlan compiler still
+    /// own their respective admission checks and diagnostic reasons.
+    pub(crate) fn valid_causal_study_shape(&self, max_projections: usize) -> bool {
+        self.version == "okx.market.composition/v1"
+            && (1..=32).contains(&self.steps.len())
+            && (1..=max_projections).contains(&self.result_steps.len())
+            && self
+                .steps
+                .iter()
+                .all(|step| step.op != SeriesOp::ForwardReturnLabel)
+    }
+}
+
 pub const EVENT_STUDY_VERSION: &str = "okx.research.event-study/v1";
 
 /// A descriptive condition and an independent future endpoint outcome.
@@ -656,6 +671,42 @@ impl SeriesOp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn causal_study_shape_preserves_original_limits_and_forward_label_refusal() {
+        let graph: CompositionRequest = serde_json::from_value(serde_json::json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"}],
+            "result_steps":["ret"]
+        }))
+        .unwrap();
+        assert!(graph.valid_causal_study_shape(1));
+        assert!(graph.valid_causal_study_shape(14));
+        assert!(!graph.valid_causal_study_shape(0));
+        let mut changed = graph.clone();
+        changed.result_steps = vec!["ret".into(); 14];
+        assert!(changed.valid_causal_study_shape(14));
+        assert!(!changed.valid_causal_study_shape(1));
+        changed.result_steps.push("ret".into());
+        assert!(!changed.valid_causal_study_shape(14));
+        changed = graph.clone();
+        changed.steps = vec![graph.steps[0].clone(); 32];
+        assert!(changed.valid_causal_study_shape(1));
+        changed.steps.push(graph.steps[0].clone());
+        assert!(!changed.valid_causal_study_shape(1));
+        changed = graph.clone();
+        changed.steps[0].op = SeriesOp::ForwardReturnLabel;
+        assert!(!changed.valid_causal_study_shape(14));
+        changed = graph.clone();
+        changed.steps.clear();
+        assert!(!changed.valid_causal_study_shape(1));
+        changed = graph.clone();
+        changed.result_steps.clear();
+        assert!(!changed.valid_causal_study_shape(1));
+        changed = graph;
+        changed.version = "unsupported".into();
+        assert!(!changed.valid_causal_study_shape(1));
+    }
 
     #[test]
     fn graph_actions_preserve_hold_vs_flat_as_closed_operation_owned_wire() {
