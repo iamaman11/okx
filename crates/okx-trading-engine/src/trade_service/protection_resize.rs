@@ -563,6 +563,7 @@ async fn retire_exhausted_stop(
             .map_err(|_| "PROTECTION_RETIREMENT_TIME_UNVERIFIED")?;
         if !inventory.complete_within_bound
             || inventory.scopes_checked != 16
+            || inventory.rows != inventory.samples.len()
             || inventory
                 .samples
                 .iter()

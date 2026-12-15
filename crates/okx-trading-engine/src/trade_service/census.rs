@@ -347,8 +347,16 @@ impl TradeService {
                     )
                 };
                 let (algo_complete, algo_received, algo_samples) = match (&algos, &cash_algos) {
-                    (Some(a), None) => (a.complete_within_bound, a.received_at_ms, &a.samples),
-                    (None, Some(a)) => (a.complete_within_bound, a.received_at_ms, &a.samples),
+                    (Some(a), None) => (
+                        a.complete_within_bound && a.rows == a.samples.len(),
+                        a.received_at_ms,
+                        &a.samples,
+                    ),
+                    (None, Some(a)) => (
+                        a.complete_within_bound && a.rows == a.samples.len(),
+                        a.received_at_ms,
+                        &a.samples,
+                    ),
                     _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
                 };
                 let snapshot_start = Instant::now();

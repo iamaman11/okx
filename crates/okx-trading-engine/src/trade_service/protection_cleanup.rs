@@ -221,7 +221,10 @@ fn evaluate_cleanup_readback(
     if observed.uid != target.expected_uid {
         return Err(CleanupBlocker::WrongAccount);
     }
-    if !observed.inventory.complete_within_bound || observed.inventory.scopes_checked != 16 {
+    if !observed.inventory.complete_within_bound
+        || observed.inventory.scopes_checked != 16
+        || observed.inventory.rows != observed.inventory.samples.len()
+    {
         return Err(CleanupBlocker::IncompleteSource);
     }
     if observed.inventory.received_at_ms == 0
@@ -461,7 +464,10 @@ pub(super) async fn cleanup_flat_protection(
         .pending_derivative_risk_algos()
         .await
         .map_err(err)?;
-    if !inventory.complete_within_bound || inventory.scopes_checked != 16 {
+    if !inventory.complete_within_bound
+        || inventory.scopes_checked != 16
+        || inventory.rows != inventory.samples.len()
+    {
         return Err("ALGO_INVENTORY_INCOMPLETE".into());
     }
     let live = inventory
@@ -590,6 +596,53 @@ mod decision_tests {
         .unwrap();
         assert_eq!(verified.operation_key, "pc-test");
         assert_eq!(verified.request_hash, "h");
+
+        // A truncated diagnostic sample must never prove an absent stop.
+        let mut truncated = inventory.clone();
+        truncated.rows = 9;
+        assert_eq!(
+            evaluate_cleanup_readback(
+                &operation,
+                target,
+                ProtectionCleanupObservation {
+                    inventory: &truncated,
+                    uid: "uid-a",
+                    position_received_at_ms: 10_001,
+                    positions: &flat,
+                },
+            )
+            .unwrap_err(),
+            CleanupBlocker::IncompleteSource
+        );
+        let mut live = inventory.clone();
+        live.samples = (0..9)
+            .map(|i| okx_api::PendingProtectiveAlgoSample {
+                instrument_id: "BTC-USDT-SWAP".into(),
+                algo_order_id: if i == 8 {
+                    "stop-a".into()
+                } else {
+                    format!("peer-{i}")
+                },
+                client_order_id: format!("client-{i}"),
+                order_type: "conditional".into(),
+                state: "live".into(),
+            })
+            .collect();
+        live.rows = live.samples.len();
+        assert_eq!(
+            evaluate_cleanup_readback(
+                &operation,
+                target,
+                ProtectionCleanupObservation {
+                    inventory: &live,
+                    uid: "uid-a",
+                    position_received_at_ms: 10_001,
+                    positions: &flat,
+                },
+            )
+            .unwrap_err(),
+            CleanupBlocker::LiveAlgo
+        );
         assert_eq!(
             evaluate_cleanup_readback(
                 &operation,

@@ -1964,6 +1964,8 @@ impl TradeService {
                         )
                         .is_ok()
                         && algos.complete_within_bound
+                        && algos.scopes_checked == 16
+                        && algos.rows == algos.samples.len()
                         && !algos
                             .samples
                             .iter()
