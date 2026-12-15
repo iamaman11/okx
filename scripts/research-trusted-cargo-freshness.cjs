@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Reconcile checkout mtimes with an immutable, trusted-main Cargo cache.
+// The seed identity travels in the SAME cache archive as its Cargo outputs.
+// Only the explicitly dispatched accepted-main writer may publish that archive.
 // Cargo 1.100 compares source mtimes to cached dep-info and otherwise rebuilds
 // unchanged workspace dependencies after every fresh GitHub checkout.
 //
@@ -12,7 +14,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 
-const TRUSTED_MAIN_SEED = 'c95acdbd9fe426f064414661293452e48d2690e1';
+const PROVENANCE_DIR = '.okx-research-cache-provenance';
+const PROVENANCE_SCHEMA = 'okx.research.cargo-cache-source/v1';
 const CRATES = Object.freeze([
   'okx-strategy-core', 'okx-research', 'okx-research-service',
   'okx-analysis', 'okx-research-domain', 'okx-research-protocol',
@@ -28,6 +31,58 @@ function git(root, args) {
 function commitExists(root, sha) {
   try { git(root, ['cat-file', '-e', `${sha}^{commit}`]); return true; }
   catch { return false; }
+}
+function provenancePath(root) {
+  // A tracked or redirected marker is not evidence from the restored archive.
+  if (git(root, ['ls-files', '--', PROVENANCE_DIR]).length) {
+    throw Error('RESEARCH_CACHE_PROVENANCE_TRACKED');
+  }
+  const folder = path.join(root, PROVENANCE_DIR);
+  if (fs.existsSync(folder)) {
+    const stat = fs.lstatSync(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw Error('RESEARCH_CACHE_PROVENANCE_UNSAFE');
+    }
+  }
+  return path.join(folder, 'source.json');
+}
+function readProvenance(root) {
+  const file = provenancePath(root);
+  if (!fs.existsSync(file)) return null;
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) {
+    throw Error('RESEARCH_CACHE_PROVENANCE_UNSAFE');
+  }
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!value || Object.keys(value).sort().join(',') !== 'schema,seed,tree' ||
+      value.schema !== PROVENANCE_SCHEMA || !SHA.test(value.seed) || !SHA.test(value.tree)) {
+    throw Error('RESEARCH_CACHE_PROVENANCE_INVALID');
+  }
+  return value;
+}
+function recordProvenance(root, expectedHead) {
+  if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      process.env.GITHUB_REF !== 'refs/heads/main' ||
+      process.env.GITHUB_SHA !== expectedHead ||
+      !SHA.test(expectedHead || '') ||
+      git(root, ['rev-parse', 'HEAD']).toString().trim() !== expectedHead ||
+      git(root, ['status', '--porcelain', '--untracked-files=no']).toString().trim()) {
+    throw Error('RESEARCH_CACHE_UNTRUSTED_PROVENANCE_WRITER');
+  }
+  const file = provenancePath(root);
+  const tree = git(root, ['rev-parse', 'HEAD^{tree}']).toString().trim();
+  if (!SHA.test(tree)) throw Error('RESEARCH_CACHE_INVALID_TREE');
+  // A partial restore may have supplied an older marker. It must not be
+  // published with this freshly compiled archive. Refuse redirected paths.
+  if (fs.existsSync(file)) {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw Error('RESEARCH_CACHE_PROVENANCE_UNSAFE');
+    }
+  }
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  fs.writeFileSync(file, JSON.stringify({schema: PROVENANCE_SCHEMA, seed: expectedHead, tree}));
+  return {seed: expectedHead, tree};
 }
 function sameManifests(root, seed) {
   // A Cargo profile, lock, config or build-script change invalidates this
@@ -144,10 +199,10 @@ function inspect(root, seed, profile) {
 }
 function reconcile({
   root, profile, expectedHead, exactCacheHit, researchOnly,
-  seed = TRUSTED_MAIN_SEED, fetchMissingSeed = true,
+  fetchMissingSeed = true,
 }) {
   if (!['debug', 'release'].includes(profile)) throw Error('RESEARCH_CACHE_INVALID_PROFILE');
-  if (!SHA.test(expectedHead || '') || !SHA.test(seed)) throw Error('RESEARCH_CACHE_INVALID_COMMIT');
+  if (!SHA.test(expectedHead || '')) throw Error('RESEARCH_CACHE_INVALID_COMMIT');
   if (git(root, ['rev-parse', 'HEAD']).toString().trim() !== expectedHead) {
     throw Error('RESEARCH_CACHE_WRONG_PR_HEAD');
   }
@@ -158,6 +213,9 @@ function reconcile({
   if (git(root, ['status', '--porcelain', '--untracked-files=no']).toString().trim()) {
     return skip('DIRTY_CHECKOUT');
   }
+  const provenance = readProvenance(root);
+  if (!provenance) return skip('CACHE_SOURCE_PROVENANCE_MISSING');
+  const {seed, tree} = provenance;
   if (!commitExists(root, seed)) {
     if (!fetchMissingSeed) return skip('SEED_COMMIT_MISSING');
     try {
@@ -165,6 +223,9 @@ function reconcile({
     } catch { return skip('SEED_FETCH_UNAVAILABLE'); }
   }
   if (!commitExists(root, seed)) return skip('SEED_COMMIT_UNAVAILABLE');
+  if (git(root, ['rev-parse', `${seed}^{tree}`]).toString().trim() !== tree) {
+    throw Error('RESEARCH_CACHE_PROVENANCE_TREE_MISMATCH');
+  }
   if (!sameManifests(root, seed)) return skip('CARGO_INPUTS_DIFFER_FROM_SEED');
   const {retime, changes, noAnchor, checkoutCrlf} = inspect(root, seed, profile);
   // Full preflight is complete before the first write. A failure while
@@ -176,23 +237,30 @@ function reconcile({
     }
   }
   return {state: 'NORMALIZED', reason: null, normalized: retime.length,
-    changed: changes.length, noAnchor, checkoutCrlf};
+    changed: changes.length, noAnchor, checkoutCrlf, seed};
 }
 function main() {
-  const args = Object.fromEntries(process.argv.slice(2).map(arg => {
+  const record = process.argv[2] === 'record';
+  const args = Object.fromEntries(process.argv.slice(record ? 3 : 2).map(arg => {
     const index = arg.indexOf('=');
     if (index < 1) throw Error('RESEARCH_CACHE_INVALID_ARGUMENT');
     return [arg.slice(0, index), arg.slice(index + 1)];
   }));
   if (!process.env.GITHUB_WORKSPACE) throw Error('RESEARCH_CACHE_NO_WORKSPACE');
+  const root = fs.realpathSync(process.env.GITHUB_WORKSPACE);
+  if (record) {
+    const proof = recordProvenance(root, args.head);
+    process.stdout.write(`Research Cargo cache source: ${proof.seed} tree=${proof.tree}\n`);
+    return;
+  }
   const outcome = reconcile({
-    root: fs.realpathSync(process.env.GITHUB_WORKSPACE),
+    root,
     profile: args.profile,
     expectedHead: args.head,
     exactCacheHit: args.cacheHit,
     researchOnly: args.researchOnly,
   });
-  const summary = `Research trusted Cargo freshness: ${outcome.state} ${outcome.reason || 'EXACT_SEED_CONTENT'}, normalized=${outcome.normalized}, changed=${outcome.changed}, checkout_crlf=${outcome.checkoutCrlf || 0}, missing_anchor=${outcome.noAnchor.length}`;
+  const summary = `Research trusted Cargo freshness: ${outcome.state} ${outcome.reason || 'EXACT_SEED_CONTENT'}, seed=${outcome.seed || 'not_verified'}, normalized=${outcome.normalized}, changed=${outcome.changed}, checkout_crlf=${outcome.checkoutCrlf || 0}, missing_anchor=${outcome.noAnchor.length}`;
   process.stdout.write(summary + '\n');
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
@@ -204,4 +272,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = {reconcile, inspect, gitBlobHash, checkoutBlobMatches, TRUSTED_MAIN_SEED, CRATES};
+module.exports = {reconcile, inspect, gitBlobHash, checkoutBlobMatches, recordProvenance, PROVENANCE_DIR, PROVENANCE_SCHEMA, CRATES};

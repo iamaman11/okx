@@ -1806,8 +1806,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-ipc-cache
         with:
-          prefix-key: v2-research-sccache
+          prefix-key: v3-research-sccache
           shared-key: research-service-windows
+          cache-directories: .okx-research-cache-provenance
           cache-workspace-crates: true
           save-if: false
           cache-on-failure: false
@@ -1939,8 +1940,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-cache
         with:
-          prefix-key: v2-research-sccache
+          prefix-key: v3-research-sccache
           shared-key: research-service-windows
+          cache-directories: .okx-research-cache-provenance
           cache-workspace-crates: true
           save-if: false
           cache-on-failure: false
@@ -2049,8 +2051,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-cache
         with:
-          prefix-key: v2-research-sccache
+          prefix-key: v3-research-sccache
           shared-key: research-service-windows
+          cache-directories: .okx-research-cache-provenance
           cache-workspace-crates: true
           # PR merge-ref caches cannot warm other PRs. Only a manually seeded
           # accepted-main cache can supply a reusable Research compiler cache.
@@ -2278,8 +2281,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: research-release-cache
         with:
-          prefix-key: v2-research-sccache
+          prefix-key: v3-research-sccache
           shared-key: research-service-windows
+          cache-directories: .okx-research-cache-provenance
           cache-workspace-crates: true
           save-if: false
           cache-on-failure: false
@@ -2865,8 +2869,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: prime-cache
         with:
-          prefix-key: ${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v2-research-sccache' || 'v1-rust' }}
+          prefix-key: ${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}
           shared-key: ${{ matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}
+          cache-directories: ${{ matrix.profile == 'research' && '.okx-research-cache-provenance' || '' }}
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
@@ -3054,6 +3059,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_IPC_TEST_BUILD_FAILED' }
           cargo build --locked --release -p okx-research-service --bin okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'RESEARCH_CACHE_SEED_RELEASE_BUILD_FAILED' }
+      - name: Bind new Research Cargo cache to exact trusted source
+        if: matrix.profile == 'research' && steps.prime-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          node scripts/research-trusted-cargo-freshness.cjs record "head=${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record non-acceptance cache evidence
         shell: pwsh
         run: |
