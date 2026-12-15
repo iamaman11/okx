@@ -830,6 +830,26 @@ async fn market_artifact_publication_and_cached_result_roundtrip() {
         .await
         .unwrap();
     assert_eq!(page["rows"], result["rows"]);
+    let summary = s
+        .research(ResearchRequest::Result {
+            job_id: result["job_id"].as_str().unwrap().into(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    let market_summary = &summary["metadata"]["summary"];
+    assert_eq!(market_summary["kind"], "market");
+    assert_eq!(market_summary["total_rows"], result["total_rows"]);
+    assert_eq!(market_summary["result_artifact"], result["result_artifact"]);
+    assert_eq!(market_summary["sources"], result["sources"]);
+    assert_eq!(market_summary["read_data_via"], json!(["trades"]));
+    assert_eq!(summary["metadata"]["artifact"], page["artifact"]);
+    assert_eq!(page["metadata"]["summary"], *market_summary);
+    assert_eq!(page["summary"], *market_summary);
+    assert_eq!(summary["returned_rows"], 0);
+    assert!(summary["next_cursor"].is_null());
     assert!(
         root.canonicalize()
             .unwrap()
