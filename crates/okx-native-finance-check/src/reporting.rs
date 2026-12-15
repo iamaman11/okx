@@ -310,10 +310,35 @@ fn write_phase_v2(line: &str) -> Option<Value> {
         let done = number(done, "")?;
         (done <= log).then(|| json!({"log_frames":log,"checkpointed_frames":done}))
     };
+    let mut commit_interval = None;
     let wal = if let Some(first) = fields.next() {
         let before = frontier(first, "wal_before=")?;
         let after = frontier(fields.next()?, "wal_after=")?;
         let probe_us = number(fields.next()?, "wal_probe_us=")?;
+        if let Some(field) = fields.next() {
+            let value = field.strip_prefix("commit_interval_us=")?;
+            if value == "none" {
+                if commit.is_some() {
+                    return None;
+                }
+            } else {
+                let (start, end) = value.split_once(':')?;
+                let monotonic = |digits: &str| {
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    digits.parse::<u64>().ok()
+                };
+                let start = monotonic(start)?;
+                let end = monotonic(end)?;
+                let elapsed = end.checked_sub(start)?;
+                // Independent microsecond rounding can differ by one.
+                if elapsed.abs_diff(commit?) > 1 {
+                    return None;
+                }
+                commit_interval = Some(json!({"start_us":start,"end_us":end}));
+            }
+        }
         if fields.next().is_some()
             || ((commit.is_none() || failure == Some("commit")) && !after.is_null())
         {
@@ -332,6 +357,9 @@ fn write_phase_v2(line: &str) -> Option<Value> {
     });
     if let Some(wal) = wal {
         event["wal"] = wal;
+    }
+    if let Some(interval) = commit_interval {
+        event["commit_interval_us"] = interval;
     }
     Some(event)
 }
@@ -1483,6 +1511,23 @@ mod tests {
             write_phase_event(&successful).unwrap()["wal"]["after"]["checkpointed_frames"],
             18
         );
+        let exact = format!("{successful} commit_interval_us=1000000:1314159");
+        let event = write_phase_event(&exact).unwrap();
+        assert_eq!(event["commit_interval_us"]["start_us"], 1000000);
+        assert_eq!(event["commit_interval_us"]["end_us"], 1314159);
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:1314160"))
+                .is_some()
+        );
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:1314161"))
+                .is_none()
+        );
+        assert!(
+            write_phase_event(&format!("{successful} commit_interval_us=1000000:999999"))
+                .is_none()
+        );
+        assert!(write_phase_event(&format!("{successful} commit_interval_us=none")).is_none());
         for malformed in [
             with_wal.replace("17:4", "4:17"),
             with_wal.replace("wal_after=none", "wal_after=18:18"),
