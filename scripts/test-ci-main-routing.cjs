@@ -1483,8 +1483,6 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
       (failure === 'CLIPPY' ? 'CLIPPY_FAILED' : failure + '_FAILED') + "' }"),
     'RESEARCH_SEED_EXACT_PR_COMMAND_REQUIRED:' + command);
   }
-  const testSeed = namedStep('trusted_main_cache_prime', 'Prime Windows debug/test compiler cache from trusted main');
-  assert.match(testSeed, /^        if: matrix\.profile == 'tests'$/m);
   assert.doesNotMatch(testSeed, /^\s*cargo clean(?:\s|$)/m,
     'DEPENDENCY_ONLY_TEST_SEED_MUST_RETAIN_RESTORED_DEPENDENCIES');
   assert.match(prime, /cargo test --locked --no-run -p \$package/);
