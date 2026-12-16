@@ -1789,7 +1789,8 @@ jobs:
           # never forward arbitrary successful fixture stdout to CI.
           $lines = @($output | ForEach-Object { "$_" })
           $lines | Where-Object { $_ -cmatch '^test trade_service::terminal_release::tests::stale_(fill_coverage_blocks_release_before_worker|bill_coverage_blocks_settlement_after_inspect) \.\.\. ok$|^test result: ok\. 2 passed; 0 failed;.*$' } | Out-Host
-          $phasePattern = '^OKX_FINANCE_WRITE_PHASE_V1 operation=write\.(IngestCapturedFills|IngestCapturedBills|IngestCapturedHistory|ProjectAccountNav) begin_ms=[0-9]{1,20} permission_ms=[0-9]{1,20} apply_ms=[0-9]{1,20} commit_ms=[0-9]{1,20} success=(true|false)$'
+          # Match the current SQLite owner's bounded, payload-free V2 receipt.
+          $phasePattern = '^OKX_FINANCE_WRITE_PHASE_V2 operation=write\.(IngestCapturedFills|IngestCapturedBills|IngestCapturedHistory|ProjectAccountNav|ProjectCompleteCaptureNav|ProjectEmptyCaptureNav) queue_us=[0-9]{1,20} begin_us=[0-9]{1,20} permission_us=[0-9]{1,20} apply_us=[0-9]{1,20} commit_us=(none|[0-9]{1,20}) failed_at=(none|begin|permission|apply|commit) sqlite_code=[0-9]{1,5} pid=[0-9]{1,10} observed_unix_us=[0-9]{1,20} wal_before=(none|[0-9]{1,20}:[0-9]{1,20}) wal_after=(none|[0-9]{1,20}:[0-9]{1,20}) wal_probe_us=[0-9]{1,20} commit_interval_us=(none|[0-9]{1,20}:[0-9]{1,20})$'
           $phases = @($lines | Where-Object { $_ -cmatch $phasePattern })
           $phases | Select-Object -First 100 | Out-Host
           Write-Host "NATIVE_TERMINAL_SOURCE_WRITE_PHASES observed=$($phases.Count) emitted=$([Math]::Min(100, $phases.Count)) threshold_ms=250"
