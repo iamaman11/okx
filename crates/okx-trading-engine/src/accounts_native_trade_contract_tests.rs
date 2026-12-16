@@ -1979,6 +1979,7 @@ async fn risk_book_contract_native_maintenance_reads_are_scoped_and_survive_reop
     );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
     fixture.registry.shutdown().await;
+    fixture.emit_fixture_totals();
     let root = fixture.root.clone();
     let installation = fixture.owner.installation_id().to_owned();
     let mut closed = fixture.owner.termination_signal();

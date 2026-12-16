@@ -1081,6 +1081,29 @@ impl NativeFixture {
         }
     }
 
+    pub(super) fn emit_fixture_totals(&self) {
+        // The original account rate backend and SQL owner already keep these
+        // counters. Read them after source tasks drain, without extra SQL or
+        // sleeps. This is summed service time, not exclusive wall time.
+        let rate = self.registry.rate_budget.snapshot();
+        let sql = self.owner.sql_timing();
+        let writes = sql.writes;
+        println!(
+            "OKX_FINANCE_FIXTURE_TOTALS_V2 rate_wait_us={} rate_wait_count={} rate_late_wakeups={} algo_pending_wait_us={} algo_pending_wait_count={} sql_jobs={} commits={} commit_errors={} commit_us={} apply_us={} queue_us={}",
+            rate.total_local_wait_us,
+            rate.local_wait_count,
+            rate.late_wakeups,
+            rate.algo_pending_wait_us,
+            rate.algo_pending_wait_count,
+            sql.observed_jobs,
+            writes.commits,
+            writes.commit_errors,
+            writes.total_commit_us,
+            writes.total_apply_us,
+            writes.total_queue_us,
+        );
+    }
+
     pub(crate) async fn finish(self) {
         let root = self.shutdown_preserving_storage().await;
         std::fs::remove_dir_all(root).unwrap();
@@ -1092,24 +1115,7 @@ impl NativeFixture {
             "one original financial SQLite only"
         );
         self.registry.shutdown().await;
-        // The original account rate backend and SQL owner already keep these
-        // counters. Read them after source tasks drain, without extra SQL or
-        // sleeps. This is summed service time, not exclusive wall time.
-        let rate = self.registry.rate_budget.snapshot();
-        let sql = self.owner.sql_timing();
-        let writes = sql.writes;
-        println!(
-            "OKX_FINANCE_FIXTURE_TOTALS_V1 rate_wait_us={} rate_wait_count={} rate_late_wakeups={} sql_jobs={} commits={} commit_errors={} commit_us={} apply_us={} queue_us={}",
-            rate.total_local_wait_us,
-            rate.local_wait_count,
-            rate.late_wakeups,
-            sql.observed_jobs,
-            writes.commits,
-            writes.commit_errors,
-            writes.total_commit_us,
-            writes.total_apply_us,
-            writes.total_queue_us,
-        );
+        self.emit_fixture_totals();
         let root = self.root.clone();
         let closed = self.owner.termination_signal();
         let phase = self.owner.shutdown_phase();

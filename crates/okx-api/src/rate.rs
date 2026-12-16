@@ -12,6 +12,7 @@ pub const GENERAL_RATE_LIMIT_CODE: &str = "50011";
 pub const SUBACCOUNT_RATE_LIMIT_CODE: &str = "50061";
 pub const DEFAULT_SUBACCOUNT_ORDER_LIMIT_PER_2S: u32 = 1_000;
 
+pub(crate) const ALGO_PENDING_PATH: &str = "/api/v5/trade/orders-algo-pending";
 const LOCAL_FALLBACK_LIMIT: u32 = 1;
 const LOCAL_FALLBACK_WINDOW_MS: u64 = 1_000;
 const TRADE_INSTRUMENT_LIMIT_PER_2S: u32 = 60;
@@ -123,6 +124,10 @@ pub struct RateBudgetSnapshot {
     pub late_wakeups: u64,
     pub total_local_wait_us: u64,
     pub local_wait_count: u64,
+    /// Subset of completed local waits on the pending-algo REST endpoint.
+    /// Summed across concurrent callers, not elapsed wall time.
+    pub algo_pending_wait_us: u64,
+    pub algo_pending_wait_count: u64,
 }
 
 #[derive(Debug, Default)]
@@ -141,6 +146,8 @@ struct RateBudgetState {
     late_wakeups: u64,
     total_local_wait_us: u64,
     local_wait_count: u64,
+    algo_pending_wait_us: u64,
+    algo_pending_wait_count: u64,
 }
 
 impl Default for RateBudgetState {
@@ -154,6 +161,8 @@ impl Default for RateBudgetState {
             late_wakeups: 0,
             total_local_wait_us: 0,
             local_wait_count: 0,
+            algo_pending_wait_us: 0,
+            algo_pending_wait_count: 0,
         }
     }
 }
@@ -214,8 +223,15 @@ impl RateBudget {
             // Check under the window lock, before consuming a released slot.
             let mut state = self.lock_state();
             let now = Instant::now();
+            let waited_us = now.duration_since(waiting).as_micros() as u64;
             state.local_wait_count += 1;
-            state.total_local_wait_us += now.duration_since(waiting).as_micros() as u64;
+            state.total_local_wait_us += waited_us;
+            if e.domain.kind == RateDomainKind::PrivateRestUser
+                && e.domain.endpoint.as_deref() == Some(ALGO_PENDING_PATH)
+            {
+                state.algo_pending_wait_count += 1;
+                state.algo_pending_wait_us += waited_us;
+            }
             if now.duration_since(started) >= max_wait {
                 state.late_wakeups += 1;
                 return Err(e);
@@ -441,6 +457,8 @@ impl RateBudget {
             late_wakeups: state.late_wakeups,
             total_local_wait_us: state.total_local_wait_us,
             local_wait_count: state.local_wait_count,
+            algo_pending_wait_us: state.algo_pending_wait_us,
+            algo_pending_wait_count: state.algo_pending_wait_count,
         }
     }
 
@@ -686,7 +704,7 @@ fn private_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Opti
         "/api/v5/account/positions-history" => (10, 2_000),
         "/api/v5/asset/balances" => (6, 1_000),
         "/api/v5/trade/orders-pending" => (60, 2_000),
-        "/api/v5/trade/orders-algo-pending" => (20, 2_000),
+        ALGO_PENDING_PATH => (20, 2_000),
         "/api/v5/trade/cancel-algos" => (20, 2_000),
         "/api/v5/trade/amend-algos" => (20, 2_000),
         "/api/v5/trade/order-algo" => (20, 2_000),
@@ -731,6 +749,11 @@ mod tests {
             .await
             .unwrap();
         assert!(started.elapsed() >= Duration::from_millis(1_500));
+        let snapshot = budget.snapshot();
+        assert!(snapshot.local_wait_count > 0);
+        assert!(snapshot.total_local_wait_us > 0);
+        assert_eq!(snapshot.algo_pending_wait_count, 0);
+        assert_eq!(snapshot.algo_pending_wait_us, 0);
     }
 
     #[test]
@@ -783,6 +806,8 @@ mod tests {
         assert_eq!(snapshot.local_wait_count, 1);
         assert_eq!(snapshot.late_wakeups, 1);
         assert!(snapshot.total_local_wait_us >= 100_000);
+        assert_eq!(snapshot.algo_pending_wait_count, snapshot.local_wait_count);
+        assert_eq!(snapshot.algo_pending_wait_us, snapshot.total_local_wait_us);
         budget.admit(&plan).expect("next caller has a free slot");
     }
 

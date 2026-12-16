@@ -374,3 +374,18 @@ on each attempt and stops on the first failure. Inspect `requested_samples`,
 `samples` and `overall` together. An earlier successful sample cannot replace
 a later failed attempt. The median excludes builds. A three-run report
 does not estimate whole-suite p95.
+
+
+### Pending-algo rate admission attribution
+
+`OKX_FINANCE_FIXTURE_TOTALS_V2` reports existing rate-wait totals and the
+`algo_pending_wait_us` / `algo_pending_wait_count` subset attributed to the
+original authenticated `orders-algo-pending` local budget. These counters
+cover completed wait futures, including late wakeups, not cancelled futures
+or exclusive scenario wall time. The collector rejects subset counters above
+the overall totals and retains them only for exact verified witnesses. Manual
+cold-reopen fixture paths use the same emission before dropping the original
+owner; later independent reopened-owner operations are not included in that
+receipt. No request count, rate limit, deadline, census scope or trading
+admission changes. Do not infer the exclusive wall-time reduction from the
+sum of concurrent waits.

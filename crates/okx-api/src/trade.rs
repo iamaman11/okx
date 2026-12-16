@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     DEFAULT_SUBACCOUNT_ORDER_LIMIT_PER_2S, MutationTiming, OkxRestClient, RateOperationClass,
-    RateRequestPlan, client::ApiEnvelope, error::OkxError,
+    RateRequestPlan, client::ApiEnvelope, error::OkxError, rate::ALGO_PENDING_PATH,
 };
 
 mod cash_spot;
@@ -20,7 +20,6 @@ const AMEND_ORDER_PATH: &str = "/api/v5/trade/amend-order";
 const AMEND_ALGO_PATH: &str = "/api/v5/trade/amend-algos";
 const ORDER_DETAILS_PATH: &str = "/api/v5/trade/order";
 const ALGO_ORDER_DETAILS_PATH: &str = "/api/v5/trade/order-algo";
-const ALGO_PENDING_PATH: &str = "/api/v5/trade/orders-algo-pending";
 const PROTECTIVE_ALGO_PAGE_LIMIT: usize = 100;
 const PROTECTIVE_ALGO_SAMPLE_LIMIT: usize = 8;
 /// All derivatives algo types documented for the same pending-algo endpoint.

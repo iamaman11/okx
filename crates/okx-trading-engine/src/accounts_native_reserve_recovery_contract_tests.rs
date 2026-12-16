@@ -182,6 +182,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     drop(source_timer);
     drop(account);
     fixture.registry.shutdown().await;
+    fixture.emit_fixture_totals();
     drop(fixture);
     super::fixture::await_owner_termination(
         closed,
