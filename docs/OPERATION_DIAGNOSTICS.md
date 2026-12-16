@@ -404,3 +404,18 @@ account scope count and timestamp once, with `derivative_algo_source` set to
 flatness. No grant to trade, release or restart; `safe_to_restart` remains
 false. Independent pre-reserve, post-HELD and terminal-release census calls
 and protection cleanup retain their existing contract in this slice.
+
+
+### New-account opening uses one complete account-wide algo inventory
+
+The existing opening owner reads all eight signed categories once between
+its original two independent account snapshots. The same source is used
+for every account mode. A cash or margin obligation on a derivatives-mode
+account is no longer omitted from the opening count; the original financial
+initializer still owns the flatness decision. Full pages cannot establish
+complete coverage. The former five-second derivatives inventory budget
+and the outer deadline are retained; no cached proof or retry of sent GETs.
+The existing finite empty-account test transcript accepts the two exact
+query shapes used by the current production callers; explicit causal phase
+transcripts remain exact and unchanged. Core cohort and protection
+inventory migration is separate; no claim of its speedup yet.

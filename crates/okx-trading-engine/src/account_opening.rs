@@ -29,20 +29,21 @@ pub(crate) async fn capture_opening(
                 crate::source_capture::snapshot_failure_code(&error).into(),
             )
         })?;
-        // Cash mode must prove the whole account, including external SPOT
-        // algos, before the original SQL owner can initialize an opening.
-        let (algo_complete, algo_rows) = if first.account_level == "1" {
-            observer
-                .pending_account_algo_risk_until(deadline.into_std())
-                .await
-                .map(|inventory| (inventory.complete_within_bound, inventory.rows))
+        // A new financial account must prove its entire venue inventory,
+        // not only the products implied by its current account mode.
+        // Retain the former five-second derivative inventory budget and
+        // the original outer deadline; never grant a new time window.
+        let inventory_deadline = if first.account_level == "1" {
+            deadline
         } else {
-            observer
-                .pending_derivative_risk_algos()
-                .await
-                .map(|inventory| (inventory.complete_within_bound, inventory.rows))
-        }
-        .map_err(|_| AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into()))?;
+            deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(5))
+        };
+        let inventory = observer
+            .pending_account_algo_risk_until(inventory_deadline.into_std())
+            .await
+            .map_err(|_| {
+                AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into())
+            })?;
         let last = observer.snapshot().await.map_err(|error| {
             AgentError::FinancialCaptureTask(
                 crate::source_capture::snapshot_failure_code(&error).into(),
@@ -65,7 +66,7 @@ pub(crate) async fn capture_opening(
         {
             continue;
         }
-        if !algo_complete {
+        if !inventory.is_complete() {
             return Err(AgentError::FinancialCaptureTask(
                 "ACCOUNT_ALGO_COVERAGE_INCOMPLETE".into(),
             ));
@@ -111,7 +112,7 @@ pub(crate) async fn capture_opening(
             observed_at,
             positions,
             orders: last.pending_orders.len(),
-            conditional_orders: algo_rows,
+            conditional_orders: inventory.rows,
             liabilities,
             balances,
         };

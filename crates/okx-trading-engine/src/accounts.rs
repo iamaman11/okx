@@ -1268,13 +1268,84 @@ pub(crate) mod tests {
                 assert!(opening.observed_at > 0);
             }
             assert_eq!(feed.outbound_posts.lock().unwrap().len(), 0);
-            assert!(
-                feed.requests
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|request| request.contains("orders-algo-pending"))
-            );
+            let requests = feed.requests.lock().unwrap();
+            let queries = requests
+                .iter()
+                .filter_map(|request| {
+                    request.strip_prefix("fixture-observer-a:/api/v5/trade/orders-algo-pending?")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(queries.len(), 8);
+            for kind in OPENING_ALGO_CATEGORIES {
+                let query = format!("ordType={kind}&limit=100");
+                assert!(queries.contains(&query.as_str()), "{queries:?}");
+            }
+        }
+    }
+
+    const OPENING_ALGO_CATEGORIES: [&str; 8] = [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ];
+
+    #[tokio::test]
+    async fn account_opening_counts_external_cash_algos_even_in_derivative_mode() {
+        use recorded_support::{RecordedAccountHttp, RecordedGet, prepared};
+        for rows in [1, 100] {
+            let feed = Arc::new(RecordedAccountHttp::default());
+            for kind in OPENING_ALGO_CATEGORIES {
+                let data = if kind == "conditional" {
+                    (0..rows)
+                        .map(|i| {
+                            serde_json::json!({
+                                "instType":"SPOT","instId":"BTC-USDT",
+                                "algoId":format!("external-{i}"),"ordType":kind,"state":"live"
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                feed.expect_get(RecordedGet {
+                    access_key: "fixture-observer-a".into(),
+                    path: "/api/v5/trade/orders-algo-pending".into(),
+                    required_query: vec![
+                        ("ordType".into(), kind.into()),
+                        ("limit".into(), "100".into()),
+                    ],
+                    raw_response: serde_json::to_vec(&serde_json::json!({
+                        "code":"0","msg":"","data":data
+                    }))
+                    .unwrap(),
+                });
+            }
+            let (configuration, clients) = prepared("a", feed.clone(), RateBudget::new());
+            // The default recorded account is derivatives mode. Only the
+            // original signed account-wide GETs expose these cash obligations.
+            let result = crate::account_opening::capture_opening(
+                &AccountBootstrapper::new(clients.observer),
+                &configuration.account_key.verified_uid,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+            )
+            .await;
+            if rows == 100 {
+                assert!(matches!(
+                    result,
+                    Err(AgentError::FinancialCaptureTask(ref code))
+                        if code == "ACCOUNT_ALGO_COVERAGE_INCOMPLETE"
+                ));
+            } else {
+                assert_eq!(result.unwrap().conditional_orders, 1);
+            }
+            assert_eq!(feed.unconsumed_reads(), 0);
+            assert!(feed.outbound_posts.lock().unwrap().is_empty());
+            assert!(feed.denied_routes.lock().unwrap().is_empty());
         }
     }
 
