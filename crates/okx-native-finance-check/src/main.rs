@@ -42,10 +42,11 @@ const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 // production freshness, the roster nor the 240s acceptance ceiling changes.
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
 // Independent fixture databases are not the application's internal concurrency.
-// Run the repeatedly contended protection/cohort/recovery families with two
-// simultaneous installations; retain all intra-witness caller/source races.
+// After #876 reduced signed pending-algo waits, measure three simultaneous
+// installations for the same contended protection/cohort/recovery families.
+// Keep the historical report group identity and all intra-witness races.
 // One measured envelope and one immutable witness roster still apply.
-const CLOCK_OWNER_PAIR_TEST_THREADS: u64 = 2;
+const CLOCK_OWNER_PAIR_TEST_THREADS: u64 = 3;
 // A liveness watchdog is not the measured acceptance budget in budgets.rs.
 // Only the clock-sensitive child gets the longer observation window.
 const LIBTEST_GUARD_SECS: u64 = 180;
@@ -851,7 +852,7 @@ mod timing_tests {
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
         assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
-        assert_eq!(CLOCK_OWNER_PAIR_TEST_THREADS, 2);
+        assert_eq!(CLOCK_OWNER_PAIR_TEST_THREADS, 3);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .map(|name| (*name).to_owned())
