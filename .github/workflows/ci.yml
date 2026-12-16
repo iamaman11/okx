@@ -672,6 +672,31 @@ jobs:
           cache-workspace-crates: false
           save-if: false
           cache-on-failure: false
+      - name: Export portable compiler cache runtime credentials
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned portable compiler cache
+        if: github.event_name == 'pull_request'
+        id: portable-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable read-only portable compiler cache
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${EXPECTED_HEAD}^{tree}")"
+          printf '%s\n' SCCACHE_GHA_ENABLED=on SCCACHE_GHA_VERSION=okx-portable-sccache-v1 SCCACHE_GHA_RW_MODE=READ_ONLY RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"
+
       - name: Record portable cache observation
         shell: bash
         run: echo 'PORTABLE_CACHE_EXACT_HIT=${{ steps.portable-cache.outputs.cache-hit }}' >> "$GITHUB_STEP_SUMMARY"
@@ -724,6 +749,12 @@ jobs:
       # A removed 100-parallel filter previously reported green with 0 tests.
       # Campaign-policy and legacy E1/E2 tests already run in the portable
       # suite; current financial authority is the exact Windows 62/107 gate.
+
+      - name: Portable compiler cache statistics
+        if: always() && steps.portable-sccache.outcome == 'success'
+        continue-on-error: true # Cache observability does not replace portable tests.
+        shell: bash
+        run: sccache --show-stats
 
   cloudflare_mcp_contracts:
     name: cloudflare-mcp
@@ -3008,12 +3039,37 @@ jobs:
           'SCCACHE_GHA_VERSION=okx-research-sccache-v1' >> $env:GITHUB_ENV
           'SCCACHE_GHA_RW_MODE=READ_WRITE' >> $env:GITHUB_ENV
           'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
+      - name: Export trusted portable compiler cache runtime credentials
+        if: matrix.profile == 'portable'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned trusted portable compiler cache
+        if: matrix.profile == 'portable'
+        id: prime-portable-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable trusted main portable compiler cache writer
+        if: matrix.profile == 'portable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo UNTRUSTED_PORTABLE_SCCACHE_WRITER >&2
+            exit 1
+          fi
+          printf '%s\n' SCCACHE_GHA_ENABLED=on SCCACHE_GHA_VERSION=okx-portable-sccache-v1 SCCACHE_GHA_RW_MODE=READ_WRITE RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"
       - name: Prime portable Linux dependency cache from trusted main
-        if: matrix.profile == 'portable' && steps.prime-cache.outputs.cache-hit != 'true'
+        if: matrix.profile == 'portable'
         shell: bash
         run: |
           set -euo pipefail
           # Identical full portable Cargo selections; compile only.
+          # The workspace units are not in the dependency-only cache, so
+          # even an exact Cargo hit needs this trusted compiler seed.
           # The read-only Ready job still executes all tests and Clippy.
           cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings
           cargo test --locked --no-run --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service
@@ -3132,6 +3188,11 @@ jobs:
           "MAIN_SHA=${{ github.sha }}" >> $env:GITHUB_STEP_SUMMARY
           "CACHE_PROFILE=${{ matrix.profile }} EXACT_HIT=${{ steps.prime-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
           "FINANCIAL_TESTS=NOT_EXECUTED; RELEASE=NOT_PUBLISHED; ENGINE=NOT_INSTALLED" >> $env:GITHUB_STEP_SUMMARY
+      - name: Trusted portable compiler cache statistics
+        if: always() && matrix.profile == 'portable' && steps.prime-portable-sccache.outcome == 'success'
+        continue-on-error: true # Cache observability does not replace trusted prime checks.
+        shell: bash
+        run: sccache --show-stats
       - name: Trusted Windows test compiler cache statistics
         if: always() && matrix.profile == 'tests' && steps.prime-test-sccache.outcome == 'success'
         continue-on-error: true # Observability does not change trusted cache acceptance.

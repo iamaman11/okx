@@ -379,14 +379,14 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const windowsTestSccacheJobs = ['trading_engine_acceptance_windows', 'trading_engine_isolation_windows',
     'trading_engine_regressions_windows'];
   const sccacheJobs = [...researchSccacheJobs, ...releaseSccacheJobs, ...windowsTestSccacheJobs,
-    'trusted_main_cache_prime'];
+    'rust_tests_linux', 'trusted_main_cache_prime'];
   for (const [id, block] of map) {
     if (!sccacheJobs.includes(id)) {
       assert.doesNotMatch(block, /sccache-action|SCCACHE_GHA_RW_MODE|RUSTC_WRAPPER=sccache/,
         `SCCACHE_UNRELATED_OWNER_FORBIDDEN:${id}`);
       continue;
     }
-    const expectedInstances = id === 'trusted_main_cache_prime' ? 3 : 1;
+    const expectedInstances = id === 'trusted_main_cache_prime' ? 4 : 1;
     assert.equal((block.match(/mozilla-actions\/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba/g) || []).length,
       expectedInstances, `EXACT_PINNED_OWNER_SCCACHE:${id}`);
     assert.equal((block.match(/^          version: v0\.18\.0$/gm) || []).length, expectedInstances,
@@ -418,8 +418,17 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
       assert.match(block, /UNTRUSTED_RESEARCH_SCCACHE_WRITER/);
       assert.match(block, /UNTRUSTED_RELEASE_SCCACHE_WRITER/);
       assert.match(block, /UNTRUSTED_TEST_SCCACHE_WRITER/);
+      assert.match(block, /UNTRUSTED_PORTABLE_SCCACHE_WRITER/);
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-portable-sccache-v1/);
+      assert.match(block, /if: matrix\.profile == 'portable'\n        id: prime-portable-sccache/);
       assert.match(block, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
       assert.doesNotMatch(block, /SCCACHE_GHA_RW_MODE=READ_ONLY/);
+    } else if (id === 'rust_tests_linux') {
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-portable-sccache-v1/);
+      assert.match(block, /SCCACHE_GHA_RW_MODE=READ_ONLY/);
+      assert.doesNotMatch(block, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
+      assert.match(block, /if: github\.event_name == 'pull_request'\n        id: portable-sccache/);
+      assert.ok(block.includes('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"'));
     } else if (releaseSccacheJobs.includes(id)) {
       assert.match(block, /SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1/,
         `RELEASE_SCCACHE_OWN_NAMESPACE:${id}`);
@@ -1430,7 +1439,15 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.ok(prime.includes("components: ${{ matrix.profile == 'portable' && 'rustfmt, clippy' || matrix.profile != 'release' && 'clippy' || '' }}"));
   assert.ok(prime.includes("if: matrix.profile == 'tests' || matrix.profile == 'portable'"));
   const portableSeed = namedStep('trusted_main_cache_prime', 'Prime portable Linux dependency cache from trusted main');
-  assert.ok(portableSeed.includes("if: matrix.profile == 'portable' && steps.prime-cache.outputs.cache-hit != 'true'"));
+  assert.match(portableSeed, /^        if: matrix\.profile == 'portable'$/m,
+    'PORTABLE_SEED_MUST_RUN_ON_EXACT_CARGO_HIT');
+  const portableWriter = namedStep('trusted_main_cache_prime', 'Enable trusted main portable compiler cache writer');
+  assert.match(portableWriter, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
+  assert.match(portableWriter, /UNTRUSTED_PORTABLE_SCCACHE_WRITER/);
+  assert.ok(portableWriter.includes('if: matrix.profile == \'portable\''));
+  const portableReader = namedStep('rust_tests_linux', 'Enable read-only portable compiler cache');
+  assert.match(portableReader, /SCCACHE_GHA_RW_MODE=READ_ONLY/);
+  assert.doesNotMatch(portableReader, /READ_WRITE/);
   for (const command of [
     'cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings',
     'cargo test --locked --no-run --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service',
@@ -2873,6 +2890,15 @@ for (const [before, after] of [
     'Remaining native regression tests for this suite', before, after);
   assert.notEqual(mutated, source);
   assert.throws(() => validate(mutated, workflows), /NATIVE_LIFECYCLE_PARTITION_REQUIRED/);
+}
+for (const [job, step, before, after] of [
+  ['rust_tests_linux', 'Enable read-only portable compiler cache', 'SCCACHE_GHA_RW_MODE=READ_ONLY', 'SCCACHE_GHA_RW_MODE=READ_WRITE'],
+  ['trusted_main_cache_prime', 'Enable trusted main portable compiler cache writer', 'UNTRUSTED_PORTABLE_SCCACHE_WRITER', 'UNVERIFIED_PORTABLE_CACHE'],
+  ['trusted_main_cache_prime', 'Prime portable Linux dependency cache from trusted main', "if: matrix.profile == 'portable'", "if: matrix.profile == 'portable' && steps.prime-cache.outputs.cache-hit != 'true'"],
+]) {
+  const mutated = changeNamedStepInput(source, job, step, before, after);
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows));
 }
 const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
 for (const [before, after] of [
