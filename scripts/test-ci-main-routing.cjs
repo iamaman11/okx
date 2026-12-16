@@ -1354,6 +1354,21 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.ok(regression.includes("$testArgs += @('--skip','" + terminalWitness + "')"));
   const terminalStep = namedStep('trading_engine_regressions_windows', 'Serial terminal release source-frontier regression');
   assert.match(terminalStep, /if: matrix\.suite == 'engine'/);
+  const phasePattern = terminalStep.match(/^\s*\$phasePattern = '([^'\r\n]+)'$/m);
+  assert.ok(phasePattern, 'TERMINAL_WRITE_PHASE_PATTERN_REQUIRED');
+  assert.ok(phasePattern[1].startsWith('^OKX_FINANCE_WRITE_PHASE_V2 operation=write\\.'), 'TERMINAL_WRITE_PHASE_CURRENT_SCHEMA_REQUIRED');
+  const phase = new RegExp(phasePattern[1]);
+  const receipt = 'OKX_FINANCE_WRITE_PHASE_V2 operation=write.ProjectEmptyCaptureNav queue_us=31 begin_us=11 permission_us=96 apply_us=1409 commit_us=1943017 failed_at=none sqlite_code=0 pid=8140 observed_unix_us=1797430756451554 wal_before=213:0 wal_after=218:0 wal_probe_us=33 commit_interval_us=56728250:58671267';
+  for (const operation of ['IngestCapturedFills','IngestCapturedBills','IngestCapturedHistory','ProjectAccountNav','ProjectCompleteCaptureNav','ProjectEmptyCaptureNav']) {
+    assert.ok(phase.test(receipt.replace('ProjectEmptyCaptureNav', operation)), 'TERMINAL_WRITE_PHASE_OPERATION_REQUIRED:' + operation);
+  }
+  for (const invalid of [
+    receipt.replace('WRITE_PHASE_V2', 'WRITE_PHASE_V1'),
+    receipt.replace('ProjectEmptyCaptureNav', 'SECRET'),
+    receipt.replace('commit_us=1943017', 'commit_us=SECRET'),
+    receipt.replace('wal_after=218:0', 'wal_after=SECRET'),
+    receipt + ' payload=SECRET',
+  ]) assert.ok(!phase.test(invalid), 'TERMINAL_WRITE_PHASE_MUST_NOT_PRINT_UNREVIEWED_OUTPUT');
   assert.ok(terminalStep.includes("$testName = '" + terminalWitness + "'"));
   assert.ok(terminalStep.includes('cargo test --locked -p okx-trading-engine --lib $testName -- --exact --test-threads 1'));
   assert.ok(terminalStep.includes('if ($code -ne 0) { exit $code }'));
@@ -2364,6 +2379,9 @@ assert.throws(() => validate(changeJobInput(source, 'required_ci',
 assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
   "matrix.profile == 'research' && steps.prime-cache.outputs.cache-hit != 'true'", 'false'), workflows),
   'RESEARCH_CACHE_PRIME_MUST_NOT_BE_SILENTLY_DISABLED');
+assert.throws(() => validate(changeNamedStepInput(source, 'trading_engine_regressions_windows',
+  'Serial terminal release source-frontier regression', 'OKX_FINANCE_WRITE_PHASE_V2', 'OKX_FINANCE_WRITE_PHASE_V1'), workflows),
+  'TERMINAL_DIAGNOSTICS_MUST_FOLLOW_CURRENT_OWNER_SCHEMA');
 assert.throws(() => validate(source.replace('BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED',
   'WE_DID_NOT_VERIFY_THE_TWO_TESTS'), workflows));
 assert.throws(() => validate(source.replace(
