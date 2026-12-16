@@ -24,7 +24,7 @@ const ipcProcess = fs.readFileSync(path.join(root, '..', '..', 'crates',
 const financeCollector = fs.readFileSync(path.join(root, '..', '..', 'crates',
   'okx-native-finance-check', 'src', 'main.rs'), 'utf8').replaceAll('\r\n', '\n');
 const mainCacheWriter = "${{ github.ref == 'refs/heads/main' }}";
-const warmPrefix = "${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
+const warmPrefix = "${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v3-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
 const warmSharedKey = "${{ matrix.profile == 'portable' && 'portable-tests-linux' || matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}";
 // Mixed Research+Host must keep its live transport witnesses in the owner
 // runner; Research-only executes them in the separately required IPC runner.
@@ -259,10 +259,10 @@ checkAcceptedMainJqFixtures(source);
 const windowsIpcSummary = String.raw`test result: ok\. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`;
 const nativeCacheJobs = [
   ['host_component_release_windows', 'v1-rust', 'trading-engine-release-windows', 'false'],
-  ['host_controller_launcher_checks', 'v2-rust', 'trading-engine-tests-windows', 'false'],
-  ['trading_engine_acceptance_windows', 'v2-rust', 'trading-engine-tests-windows', 'false'],
-  ['trading_engine_isolation_windows', 'v2-rust', 'trading-engine-tests-windows', 'false'],
-  ['trading_engine_regressions_windows', 'v2-rust', 'trading-engine-tests-windows', 'false'],
+  ['host_controller_launcher_checks', 'v3-rust', 'trading-engine-tests-windows', 'false'],
+  ['trading_engine_acceptance_windows', 'v3-rust', 'trading-engine-tests-windows', 'false'],
+  ['trading_engine_isolation_windows', 'v3-rust', 'trading-engine-tests-windows', 'false'],
+  ['trading_engine_regressions_windows', 'v3-rust', 'trading-engine-tests-windows', 'false'],
   ['trading_engine_build_windows', 'v1-rust', 'trading-engine-release-windows', 'false'],
   ['research_ipc_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
   ['research_clippy_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
@@ -270,6 +270,15 @@ const nativeCacheJobs = [
   ['research_component_release_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
   ['trusted_main_cache_prime', warmPrefix, warmSharedKey, mainCacheWriter],
 ];
+
+// The archive policy is shared by the reader validation and its negative
+// controls. Windows test and portable caches retain dependencies only.
+function expectedWorkspaceCache(id) {
+  if (id === 'trusted_main_cache_prime')
+    return "${{ matrix.profile != 'portable' && matrix.profile != 'tests' }}";
+  return nativeCacheJobs.some(([job, , shared]) => job === id && shared === 'trading-engine-tests-windows')
+    ? 'false' : 'true';
+}
 
 function validateFinanceSeedGraph(seed, collector) {
   // The Rust collector owns its package selection. No second accepted list:
@@ -358,7 +367,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     assert.ok(block.indexOf('toolchain: 1.100.0') < block.indexOf(pin),
       `PIN_AFTER_TOOLCHAIN_INSTALL:${id}`);
     assert.ok(step.split('\n').includes(`          prefix-key: ${prefix}`), `NATIVE_CACHE_GENERATION:${id}`);
-    const workspaceCache = id === 'trusted_main_cache_prime' ? "${{ matrix.profile != 'portable' }}" : 'true';
+    const workspaceCache = expectedWorkspaceCache(id);
     assert.ok(step.split('\n').includes(`          cache-workspace-crates: ${workspaceCache}`), `NATIVE_WORKSPACE_CACHE:${id}`);
     assert.ok(step.split('\n').includes(`          shared-key: ${shared}`), `NATIVE_CACHE_PROFILE:${id}`);
     assert.ok(step.split('\n').includes(`          save-if: ${save}`), `SCOPED_CACHE_WRITER:${id}`);
@@ -1474,6 +1483,8 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
       (failure === 'CLIPPY' ? 'CLIPPY_FAILED' : failure + '_FAILED') + "' }"),
     'RESEARCH_SEED_EXACT_PR_COMMAND_REQUIRED:' + command);
   }
+  assert.doesNotMatch(testSeed, /^\s*cargo clean(?:\s|$)/m,
+    'DEPENDENCY_ONLY_TEST_SEED_MUST_RETAIN_RESTORED_DEPENDENCIES');
   assert.match(prime, /cargo test --locked --no-run -p \$package/);
   assert.match(prime, /cargo build --locked -p okx-native-finance-check/);
   assert.match(prime, /Prime Windows release compiler cache from trusted main/);
@@ -2721,7 +2732,8 @@ for (const [owner, name] of [
 for (const [id, prefix, , save] of nativeCacheJobs) {
   for (const [before, after] of [
     [`prefix-key: ${prefix}`, `prefix-key: ${prefix === 'v0-rust' ? 'v1-rust' : 'v0-rust'}`],
-    [id === 'trusted_main_cache_prime' ? "cache-workspace-crates: ${{ matrix.profile != 'portable' }}" : 'cache-workspace-crates: true', 'cache-workspace-crates: false'],
+    [`cache-workspace-crates: ${expectedWorkspaceCache(id)}`,
+      `cache-workspace-crates: ${expectedWorkspaceCache(id) === 'false' ? 'true' : 'false'}`],
     [`save-if: ${save}`, 'save-if: true'],
   ]) {
     assert.throws(() => validate(changeJobInput(source, id, before, after), workflows));
