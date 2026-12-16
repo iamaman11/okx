@@ -935,7 +935,7 @@ mod cash_inventory_tests {
     async fn derivative_cohort_rejects_external_cash_algo_from_account_wide_source() {
         use crate::accounts::native_trade_contracts::fixture::{envelope, fixture};
         use crate::accounts::recorded_support::RecordedGet;
-        let fixture = fixture(&["a"]).await;
+        let fixture = fixture().await;
         for kind in [
             "conditional", "oco", "trigger", "move_order_stop",
             "chase", "iceberg", "twap", "smart_iceberg",
