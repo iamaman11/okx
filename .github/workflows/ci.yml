@@ -3010,8 +3010,16 @@ jobs:
           }
           cargo clippy --locked -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-trade-execution --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_CLIPPY_BUILD_FAILED' }
-          cargo test --locked --no-run --all-targets -p okx-trading-engine -p okx-trade-execution -p okx-host-controller -p okx-host-launcher -p okx-strategy-core -p okx-research -p okx-research-service
-          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_TEST_BUILD_FAILED' }
+          # Match actual reader package selections, not a feature-unified
+          # all-targets workspace subset that no full regression executes.
+          foreach ($package in @('okx-trading-engine','okx-trade-execution','okx-host-controller','okx-host-launcher','okx-host-protocol','okx-bridge-mcp')) {
+            cargo test --locked --no-run -p $package
+            if ($LASTEXITCODE -ne 0) { throw "CACHE_SEED_REGRESSION_BUILD_FAILED_$package" }
+          }
+          cargo test --locked --no-run -p okx-research-protocol -p okx-strategy-core -p okx-research
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_OWNER_TEST_BUILD_FAILED' }
+          cargo clippy --locked -p okx-trading-engine -p okx-trade-execution --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_ENGINE_ONLY_CLIPPY_FAILED' }
           # Match the single Cargo selection in the financial collector.
           cargo test --locked --no-run --lib -p okx-engine-domain -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_FINANCIAL_LIBTEST_BUILD_FAILED' }
@@ -3020,8 +3028,8 @@ jobs:
           cargo test --locked --no-run -p okx-native-finance-check
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_COLLECTOR_LIBTEST_BUILD_FAILED' }
           # Isolation / regression runners compile these Research-owned test
-          # binaries with narrower features than the broad all-targets seed.
-          # Prime their actual graph as well; do not run their timed witnesses.
+          # binaries with dedicated feature selections. Prime their actual
+          # graphs; do not run their timed witnesses.
           cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_ISOLATED_BIN_FAILED' }
           cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture

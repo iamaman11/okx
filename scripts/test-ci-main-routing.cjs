@@ -548,6 +548,19 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'WINDOWS_ISOLATION_RESEARCH_SINGLETON_GRAPH_MUST_BE_SEEDED');
   assert.match(testSeed, /cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture/,
     'WINDOWS_ISOLATION_LOAD_FIXTURE_GRAPH_MUST_BE_SEEDED');
+  const regressionPackages = "foreach ($package in @('okx-trading-engine','okx-trade-execution','okx-host-controller','okx-host-launcher','okx-host-protocol','okx-bridge-mcp')) {";
+  assert.ok(testSeed.includes(regressionPackages), 'WINDOWS_REGRESSION_SEED_MUST_COVER_EXACT_PACKAGES');
+  assert.match(testSeed, /cargo test --locked --no-run -p \$package/,
+    'WINDOWS_REGRESSION_SEED_MUST_USE_INDIVIDUAL_DEFAULT_TARGETS');
+  assert.match(testSeed, /cargo test --locked --no-run -p okx-research-protocol -p okx-strategy-core -p okx-research/,
+    'WINDOWS_RESEARCH_REGRESSION_GRAPH_MUST_BE_SEEDED');
+  assert.match(testSeed, /cargo clippy --locked -p okx-trading-engine -p okx-trade-execution --all-targets -- -D warnings/,
+    'WINDOWS_ENGINE_ONLY_CLIPPY_GRAPH_MUST_BE_SEEDED');
+  assert.doesNotMatch(testSeed, /cargo test --locked --no-run --all-targets/,
+    'WINDOWS_SEED_MUST_NOT_USE_UNMATCHED_FEATURE_UNION');
+  for (const line of testSeed.split('\n').filter(line => /^\s*cargo test /.test(line))) {
+    assert.ok(line.includes('--no-run'), 'WINDOWS_SEED_MUST_NOT_EXECUTE_TESTS');
+  }
   assert.doesNotMatch(testSeed, /gh release|actions\/upload-artifact/,
     'TRUSTED_TEST_SEED_MUST_NOT_PUBLISH_OR_INSTALL');
   for (const name of [
@@ -1412,7 +1425,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
       (failure === 'CLIPPY' ? 'CLIPPY_FAILED' : failure + '_FAILED') + "' }"),
     'RESEARCH_SEED_EXACT_PR_COMMAND_REQUIRED:' + command);
   }
-  assert.match(prime, /cargo test --locked --no-run --all-targets/);
+  assert.match(prime, /cargo test --locked --no-run -p \$package/);
   assert.match(prime, /cargo build --locked -p okx-native-finance-check/);
   assert.match(prime, /Prime Windows release compiler cache from trusted main/);
   assert.match(prime, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service/);
@@ -2809,5 +2822,14 @@ for (const [before, after, reason] of [
 for (const profile of ['DEV', 'TEST']) {
   assert.throws(() => validate(changeJobInput(source, 'trading_engine_build_windows',
     `CARGO_PROFILE_${profile}_DEBUG: 0`, `CARGO_PROFILE_${profile}_DEBUG: ''`), workflows));
+}
+for (const [before, after, reason] of [
+  ["'okx-host-protocol','okx-bridge-mcp')) {", "'okx-host-protocol')) {", 'EXACT_REGRESSION_PACKAGE_REQUIRED'],
+  ['cargo test --locked --no-run -p $package', 'cargo test --locked -p $package', 'COMPILE_ONLY_SEED_REQUIRED'],
+  ['cargo test --locked --no-run -p $package', 'cargo test --locked --no-run --all-targets -p $package', 'EXACT_TARGET_SELECTION_REQUIRED'],
+]) {
+  const mutated = changeJobInput(source, 'trusted_main_cache_prime', before, after);
+  assert.notEqual(mutated, source, reason);
+  assert.throws(() => validate(mutated, workflows), reason);
 }
 console.log('CI_LEAN_MAIN_ROUTING_CONTROLS=PASS');
