@@ -21,6 +21,8 @@ const trustedCargoFreshness = fs.readFileSync(path.join(root, '..', '..', 'scrip
   'research-trusted-cargo-freshness.cjs'), 'utf8').replaceAll('\r\n', '\n');
 const ipcProcess = fs.readFileSync(path.join(root, '..', '..', 'crates',
   'okx-research-service', 'tests', 'ipc_process.rs'), 'utf8').replaceAll('\r\n', '\n');
+const financeCollector = fs.readFileSync(path.join(root, '..', '..', 'crates',
+  'okx-native-finance-check', 'src', 'main.rs'), 'utf8').replaceAll('\r\n', '\n');
 const mainCacheWriter = "${{ github.ref == 'refs/heads/main' }}";
 const warmPrefix = "${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
 const warmSharedKey = "${{ matrix.profile == 'portable' && 'portable-tests-linux' || matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}";
@@ -268,6 +270,21 @@ const nativeCacheJobs = [
   ['research_component_release_windows', 'v3-research-sccache', 'research-service-windows', 'false'],
   ['trusted_main_cache_prime', warmPrefix, warmSharedKey, mainCacheWriter],
 ];
+
+function validateFinanceSeedGraph(seed, collector) {
+  // The Rust collector owns its package selection. No second accepted list:
+  // a changed declaration or mismatched compile-only command fails closed.
+  const matches = [...collector.matchAll(/^const PACKAGES: \[&str; (\d+)\] = \[\n((?:    "[a-z0-9-]+",\n)+)\];$/gm)];
+  assert.equal(matches.length, 1, 'FINANCE_COLLECTOR_PACKAGE_DECLARATION_INVALID');
+  const packages = [...matches[0][2].matchAll(/"([a-z0-9-]+)"/g)].map(match => match[1]);
+  assert.equal(packages.length, Number(matches[0][1]), 'FINANCE_COLLECTOR_PACKAGE_COUNT_INVALID');
+  assert.equal(new Set(packages).size, packages.length, 'FINANCE_COLLECTOR_PACKAGE_DUPLICATE');
+  const commands = seed.split('\n').map(line => line.trim())
+    .filter(line => /^cargo test --locked --no-run --lib -p /.test(line)
+      && line.includes(' -p okx-trading-engine') && line.includes(' -p okx-trade-execution'));
+  const expected = 'cargo test --locked --no-run --lib' + packages.map(p => ' -p ' + p).join('');
+  assert.deepEqual(commands, [expected], 'WINDOWS_FINANCE_LIBTEST_GRAPH_MUST_MATCH_COLLECTOR');
+}
 
 function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.ok(!fileNames.includes('publish-native-base.yml'), 'SECOND_PUBLICATION_WORKFLOW');
@@ -542,8 +559,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const testSeed = namedStep('trusted_main_cache_prime',
     'Prime Windows debug/test compiler cache from trusted main');
   assert.match(testSeed, /^        if: matrix\.profile == 'tests'$/m);
-  assert.match(testSeed, /cargo test --locked --no-run --lib -p okx-engine-domain -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime/,
-    'WINDOWS_FINANCE_LIBTEST_GRAPH_MUST_BE_SEEDED');
+  validateFinanceSeedGraph(testSeed, financeCollector);
   assert.match(testSeed, /cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton/,
     'WINDOWS_ISOLATION_RESEARCH_SINGLETON_GRAPH_MUST_BE_SEEDED');
   assert.match(testSeed, /cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture/,
@@ -2832,4 +2848,17 @@ for (const [before, after, reason] of [
   assert.notEqual(mutated, source, reason);
   assert.throws(() => validate(mutated, workflows), reason);
 }
+const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
+for (const [before, after] of [
+  ['--lib -p okx-trade-execution -p okx-trading-engine', '--lib -p okx-engine-domain -p okx-trade-execution -p okx-trading-engine'],
+  [' -p okx-ipc-contracts -p okx-market-runtime', ' -p okx-ipc-contracts'],
+]) {
+  const mutated = changeNamedStepInput(source, 'trusted_main_cache_prime',
+    'Prime Windows debug/test compiler cache from trusted main',
+    financeSeedCommand, financeSeedCommand.replace(before, after));
+  assert.throws(() => validate(mutated, workflows), /WINDOWS_FINANCE_LIBTEST_GRAPH_MUST_MATCH_COLLECTOR/);
+}
+assert.throws(() => validateFinanceSeedGraph(financeSeedCommand,
+  financeCollector.replace('const PACKAGES: [&str; 4]', 'const PACKAGES: [&str; 5]')),
+  /FINANCE_COLLECTOR_PACKAGE_COUNT_INVALID/);
 console.log('CI_LEAN_MAIN_ROUTING_CONTROLS=PASS');
