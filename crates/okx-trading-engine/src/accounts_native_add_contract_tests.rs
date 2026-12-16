@@ -2272,10 +2272,7 @@ fn inventory_for_side(
             feed,
             "fixture-observer-a",
             "/api/v5/trade/orders-algo-pending",
-            vec![
-                ("ordType", order_type),
-                ("limit", "100"),
-            ],
+            vec![("ordType", order_type), ("limit", "100")],
             data,
         );
     }

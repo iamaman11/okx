@@ -1521,7 +1521,9 @@ mod tests {
         all[0].1.push(pending_algo("extra", "conditional", "SWAP"));
         assert!(normalize_account_algo_risk_inventory(all).is_err());
         let mut dupe = all_account_scopes();
-        dupe[0].1.push(pending_algo("shared", "conditional", "SWAP"));
+        dupe[0]
+            .1
+            .push(pending_algo("shared", "conditional", "SWAP"));
         dupe[1].1.push(pending_algo("shared", "oco", "FUTURES"));
         assert!(normalize_account_algo_risk_inventory(dupe).is_err());
     }

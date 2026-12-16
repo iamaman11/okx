@@ -221,8 +221,7 @@ fn evaluate_cleanup_readback(
     if observed.uid != target.expected_uid {
         return Err(CleanupBlocker::WrongAccount);
     }
-    if !observed.inventory.is_complete()
-    {
+    if !observed.inventory.is_complete() {
         return Err(CleanupBlocker::IncompleteSource);
     }
     if observed.inventory.received_at_ms == 0
@@ -314,10 +313,7 @@ async fn observe_protection_cleanup_sources(
     target: ProtectionCleanupIdentity<'_>,
     trace: Option<(&ProtectionOperationTrace, CleanupOrderFacts<'_>)>,
 ) -> Result<(), String> {
-    let inventory = observer
-        .pending_account_algo_risk()
-        .await
-        .map_err(err)?;
+    let inventory = observer.pending_account_algo_risk().await.map_err(err)?;
     let snapshot = observer
         .snapshot_after_held_until(deadline())
         .await
@@ -462,8 +458,7 @@ pub(super) async fn cleanup_flat_protection(
         .pending_account_algo_risk()
         .await
         .map_err(err)?;
-    if !inventory.is_complete()
-    {
+    if !inventory.is_complete() {
         return Err("ALGO_INVENTORY_INCOMPLETE".into());
     }
     let live = inventory

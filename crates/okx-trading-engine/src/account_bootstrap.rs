@@ -3,8 +3,8 @@ use okx_api::account::SpotCashAccountConfig;
 use okx_api::{
     AccountApi, AccountConfig, AccountHistoryApi, AccountPositionRiskSnapshot, AssetApi, FeeRate,
     InstrumentType, LeverageInfo, MarginMode, OkxError, OkxRestClient,
-    PendingAccountAlgoRiskInventory,
-    PendingProtectiveAlgoInventory, PositionBuilderRequest, PositionBuilderSnapshot, TradeApi,
+    PendingAccountAlgoRiskInventory, PendingProtectiveAlgoInventory, PositionBuilderRequest,
+    PositionBuilderSnapshot, TradeApi,
 };
 use okx_observation::{
     AccountError, AccountLedgerError, AccountLedgerFacts, AccountSnapshot, ExecutionFillEvidence,

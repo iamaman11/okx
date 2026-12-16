@@ -547,7 +547,9 @@ impl Drop for CausalAlgoReadInFlight<'_> {
 }
 fn exact_account_algo_query(query: &[(String, String)]) -> bool {
     query.len() == 2
-        && query.iter().any(|(key, value)| key == "limit" && value == "100")
+        && query
+            .iter()
+            .any(|(key, value)| key == "limit" && value == "100")
         && query.iter().any(|(key, value)| {
             key == "ordType"
                 && [
@@ -1376,7 +1378,10 @@ impl RecordedAccountHttp {
             assert_eq!(page.path, path, "TRANSCRIPT_ALGO_ROUTE");
             let mut query = page.required_query;
             query.sort();
-            assert!(exact_account_algo_query(&query), "TRANSCRIPT_ALGO_QUERY_SHAPE");
+            assert!(
+                exact_account_algo_query(&query),
+                "TRANSCRIPT_ALGO_QUERY_SHAPE"
+            );
             assert!(
                 seen.insert(query.clone()),
                 "TRANSCRIPT_ALGO_DUPLICATE_SCOPE"
@@ -1667,7 +1672,10 @@ impl RecordedAccountHttp {
             assert_eq!(page.path, PATH, "TRANSCRIPT_ALGO_EVENT_ROUTE");
             let mut query = page.required_query.clone();
             query.sort();
-            assert!(exact_account_algo_query(&query), "TRANSCRIPT_ALGO_EVENT_QUERY_SHAPE");
+            assert!(
+                exact_account_algo_query(&query),
+                "TRANSCRIPT_ALGO_EVENT_QUERY_SHAPE"
+            );
             assert!(
                 expected.insert(query, page.raw_response.clone()).is_none(),
                 "TRANSCRIPT_ALGO_EVENT_DUPLICATE_SCOPE"
@@ -2566,7 +2574,8 @@ fn post_ack_signed_request(actor: &str, kind: &str) -> HttpRequest {
             "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"
         ))
         .header("OK-ACCESS-KEY", actor)
-        .build().expect("exact signed algo GET")
+        .build()
+        .expect("exact signed algo GET")
 }
 
 #[tokio::test]
@@ -3328,9 +3337,19 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
         "twap",
         "smart_iceberg",
     ] {
-        let request=client.get(format!(
-            "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"))
-            .header("OK-ACCESS-KEY","fixture-observer-b").build().unwrap();
+        let request = client
+            .get(format!(
+                "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"
+            ))
+            .header("OK-ACCESS-KEY", "fixture-observer-b")
+            .build()
+            .unwrap();
+        if kind == "smart_iceberg" {
+            assert_eq!(
+                feed.delivered_flat_algo_inventory_since("fixture-observer-b", since),
+                Err("SIGNED_ALGO_SCOPE_NOT_DELIVERED")
+            );
+        }
         feed.send(request, Instant::now() + std::time::Duration::from_secs(1))
             .await
             .unwrap();
@@ -3367,8 +3386,11 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
         ],
         raw_response: br#"{"code":"0","msg":"","data":[{"algoId":"unexpected"}]}"#.to_vec(),
     });
-    let request=client.get("https://www.okx.com/api/v5/trade/orders-algo-pending?ordType=conditional&limit=100")
-        .header("OK-ACCESS-KEY","fixture-observer-b").build().unwrap();
+    let request = client
+        .get("https://www.okx.com/api/v5/trade/orders-algo-pending?ordType=conditional&limit=100")
+        .header("OK-ACCESS-KEY", "fixture-observer-b")
+        .build()
+        .unwrap();
     feed.send(request, Instant::now() + std::time::Duration::from_secs(1))
         .await
         .unwrap();

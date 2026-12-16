@@ -539,6 +539,21 @@ impl TradeService {
                         {
                             return Err("PROTECTION_OR_RESERVATION_COVERAGE_INCOMPLETE".into());
                         }
+                        let expected_type = match okx_trade_execution::finance::LinearUsdtContract::parse(&instrument)
+                            .map_err(err)?
+                            .fill_partition()
+                        {
+                            "SWAP" => okx_api::PendingAlgoInstrumentType::Swap,
+                            "FUTURES" => okx_api::PendingAlgoInstrumentType::Futures,
+                            _ => return Err("COHORT_PROTECTION_INSTRUMENT_TYPE_INVALID".into()),
+                        };
+                        if inventory.samples.iter().any(|sample| {
+                            sample.algo_order_id == protection.algo_id
+                                && (sample.instrument_type != expected_type
+                                    || sample.instrument_id != instrument)
+                        }) {
+                            return Err("UNATTRIBUTED_CONDITIONAL_ORDER".into());
+                        }
                         if !managed_algos.insert(protection.algo_id) {
                             return Err("COHORT_PROTECTION_IDENTITY_CONFLICT".into());
                         }
@@ -916,6 +931,39 @@ mod cash_inventory_tests {
         fixture.finish().await;
     }
 
+    #[tokio::test]
+    async fn derivative_cohort_rejects_external_cash_algo_from_account_wide_source() {
+        use crate::accounts::native_trade_contracts::fixture::{envelope, fixture};
+        use crate::accounts::recorded_support::RecordedGet;
+        let fixture = fixture(&["a"]).await;
+        for kind in [
+            "conditional", "oco", "trigger", "move_order_stop",
+            "chase", "iceberg", "twap", "smart_iceberg",
+        ] {
+            let data = if kind == "conditional" {
+                serde_json::json!([{
+                    "instType":"SPOT","instId":"BTC-USDT","algoId":"external-cash",
+                    "ordType":kind,"state":"live"
+                }])
+            } else {
+                serde_json::json!([])
+            };
+            fixture.feed.expect_get(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: vec![
+                    ("ordType".into(), kind.into()),
+                    ("limit".into(), "100".into()),
+                ],
+                raw_response: envelope(data),
+            });
+        }
+        let result = fixture.trade.census(&fixture.authority).await;
+        assert_eq!(result.err().as_deref(), Some("UNATTRIBUTED_CONDITIONAL_ORDER"));
+        assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+        fixture.finish().await;
+    }
+
     #[test]
     fn protected_cash_inventory_requires_exact_live_identity() {
         let sample = okx_api::PendingProtectiveAlgoSample {
@@ -933,6 +981,10 @@ mod cash_inventory_tests {
         assert!(verify(&[]).is_err());
         assert!(verify(&[sample.clone(), sample.clone()]).is_err());
         for wrong in [
+            okx_api::PendingProtectiveAlgoSample {
+                instrument_type: okx_api::PendingAlgoInstrumentType::Margin,
+                ..sample.clone()
+            },
             okx_api::PendingProtectiveAlgoSample {
                 instrument_id: "ETH-USDT".into(),
                 ..sample.clone()

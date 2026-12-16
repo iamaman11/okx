@@ -546,11 +546,7 @@ async fn retire_exhausted_stop(
         }
         let venue_at = canceled_stop_without_child(opening, old, &live, source_request.venue_at)?;
         let detail_at = now();
-        let inventory = r
-            .observer
-            .pending_account_algo_risk()
-            .await
-            .map_err(err)?;
+        let inventory = r.observer.pending_account_algo_risk().await.map_err(err)?;
         let snapshot = r
             .observer
             .snapshot_after_held_until(deadline())
