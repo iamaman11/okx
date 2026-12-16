@@ -385,8 +385,8 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   // Engine finance, isolation and all four independent regression suites read
   // only the trusted-main *test* compile graph; they never share a writable
   // namespace with release or Research owner compilation.
-  const windowsTestSccacheJobs = ['trading_engine_acceptance_windows', 'trading_engine_isolation_windows',
-    'trading_engine_regressions_windows'];
+  const windowsTestSccacheJobs = ['host_controller_launcher_checks', 'trading_engine_acceptance_windows',
+    'trading_engine_isolation_windows', 'trading_engine_regressions_windows'];
   const sccacheJobs = [...researchSccacheJobs, ...releaseSccacheJobs, ...windowsTestSccacheJobs,
     'rust_tests_linux', 'trusted_main_cache_prime'];
   for (const [id, block] of map) {
@@ -584,6 +584,12 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'WINDOWS_ISOLATION_LOAD_FIXTURE_GRAPH_MUST_BE_SEEDED');
   const regressionPackages = "foreach ($package in @('okx-trading-engine','okx-trade-execution','okx-host-controller','okx-host-launcher','okx-host-protocol','okx-bridge-mcp')) {";
   assert.ok(testSeed.includes(regressionPackages), 'WINDOWS_REGRESSION_SEED_MUST_COVER_EXACT_PACKAGES');
+  assert.match(job('host_controller_launcher_checks'), /^      CARGO_INCREMENTAL: 0$/m,
+    'HOST_ONLY_TEST_COMPILER_PROFILE_MUST_MATCH_SEED');
+  for (const command of [
+    'cargo clippy --locked -p okx-host-protocol -p okx-host-launcher -p okx-host-controller -p okx-bridge-mcp --all-targets -- -D warnings',
+    'cargo test --locked --no-run -p okx-host-protocol -p okx-host-launcher -p okx-host-controller -p okx-bridge-mcp',
+  ]) assert.ok(testSeed.includes(command), 'WINDOWS_HOST_ONLY_SEED_MUST_MATCH_GROUPED_GRAPH:' + command);
   assert.match(testSeed, /cargo test --locked --no-run -p \$package/,
     'WINDOWS_REGRESSION_SEED_MUST_USE_INDIVIDUAL_DEFAULT_TARGETS');
   assert.match(testSeed, /cargo test --locked --no-run -p okx-research-protocol -p okx-strategy-core -p okx-research/,
@@ -2025,8 +2031,8 @@ assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
 assert.throws(() => validate(changeJobInput(source, 'trading_engine_isolation_windows',
   '    runs-on: windows-latest', '    runs-on: windows-latest\n    cache-mode: write'), workflows),
   'PR_ISOLATION_JOB_CANNOT_GET_CACHE_WRITE_TOKEN');
-for (const id of ['trading_engine_acceptance_windows', 'trading_engine_isolation_windows',
-  'trading_engine_regressions_windows']) {
+for (const id of ['host_controller_launcher_checks', 'trading_engine_acceptance_windows',
+  'trading_engine_isolation_windows', 'trading_engine_regressions_windows']) {
   for (const [before, after, reason] of [
     ['SCCACHE_GHA_RW_MODE=READ_ONLY', 'SCCACHE_GHA_RW_MODE=READ_WRITE', 'PR_TEST_COMPILER_WRITER'],
     ['SCCACHE_GHA_VERSION=okx-windows-test-sccache-v1',
@@ -2911,6 +2917,15 @@ for (const [job, step, before, after] of [
   const mutated = changeNamedStepInput(source, job, step, before, after);
   assert.notEqual(mutated, source);
   assert.throws(() => validate(mutated, workflows));
+}
+for (const command of [
+  'cargo clippy --locked -p okx-host-protocol -p okx-host-launcher -p okx-host-controller -p okx-bridge-mcp --all-targets -- -D warnings',
+  'cargo test --locked --no-run -p okx-host-protocol -p okx-host-launcher -p okx-host-controller -p okx-bridge-mcp',
+]) {
+  const mutated = changeNamedStepInput(source, 'trusted_main_cache_prime',
+    'Prime Windows debug/test compiler cache from trusted main', command, 'Write-Host SKIPPED_HOST_SEED');
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows), /WINDOWS_HOST_ONLY_SEED_MUST_MATCH_GROUPED_GRAPH/);
 }
 const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
 for (const [before, after] of [
