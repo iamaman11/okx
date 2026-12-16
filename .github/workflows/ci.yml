@@ -1324,8 +1324,10 @@ jobs:
           npm ci --prefix cloudflare/okx-mcp --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Engine+Edge still uses the two-cell Engine/Execution matrix, with
+      # no Research runner. Retain the real catalog witness in this scope.
       - name: Previous Research catalog through MCP with Engine absent
-        if: needs.component_impact.outputs.edge_required == 'true'
+        if: needs.component_impact.outputs.edge_required == 'true' && needs.component_impact.outputs.component_scope == 'engine'
         shell: pwsh
         run: |
           $output = & cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture 2>&1
@@ -1433,6 +1435,23 @@ jobs:
             ${{ runner.temp }}\mcp-native-load.json
           if-no-files-found: error
           retention-days: 14
+
+      # Run real process contracts after all exclusive Engine clock/load
+      # witnesses. Cargo creates the ordinary Research binary for this
+      # integration target; the feature-specific fixture copies are distinct.
+      - name: Research real IPC child contracts on full Windows
+        if: needs.component_impact.outputs.component_scope != 'engine'
+        shell: pwsh
+        run: |
+          # Each IPC case starts real Windows child processes and nested Jobs.
+          # Serialize cases; their own 10s Hello/command deadlines stay intact.
+          $output = & cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1 2>&1
+          $code = $LASTEXITCODE
+          $output | Out-Host
+          if ($code -ne 0) { exit $code }
+          if (($output -join "`n") -notmatch 'test result: ok\. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;') {
+            throw 'WORKER_IPC_ALL_TEN_TESTS_REQUIRED'
+          }
 
       - name: Upload isolation Cargo unit timing reports
         if: always()
@@ -1811,7 +1830,7 @@ jobs:
           }
 
       # K9 runs once on its own runner, not beside isolated OS/SQL clocks.
-      - name: Worker library regression and actual IPC child
+      - name: Worker library regression
         if: matrix.suite == 'research'
         shell: pwsh
         run: |
@@ -1831,15 +1850,6 @@ jobs:
             if ($workerTests -notmatch ('test [^\r\n]*' + [regex]::Escape($witness) + ' \.\.\. ok')) {
               throw "WINDOWS_RESEARCH_SECRET_OWNER_WITNESS_NOT_RUN_$witness"
             }
-          }
-          # Each IPC case starts real Windows child processes and nested Jobs.
-          # Serialize cases; their own 10s Hello/command deadlines stay intact.
-          $output = & cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1 2>&1
-          $code = $LASTEXITCODE
-          $output | Out-Host
-          if ($code -ne 0) { exit $code }
-          if (($output -join "`n") -notmatch 'test result: ok\. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;') {
-            throw 'WORKER_IPC_ALL_TEN_TESTS_REQUIRED'
           }
 
       - name: Engine rejects Research owner attempts to mutate Native finance
@@ -1889,6 +1899,33 @@ jobs:
           path: ${{ runner.temp }}\k9-native-evidence.json
           if-no-files-found: error
           retention-days: 14
+
+      # Reuse the Research libtest built by Worker library regression above.
+      # The ignored catalog case still runs alone with real workerd transport.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'
+        with:
+          node-version-file: cloudflare/okx-mcp/.node-version
+          cache: npm
+          cache-dependency-path: cloudflare/okx-mcp/package-lock.json
+      - name: Install locked Research catalog transport dependencies
+        if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'
+        shell: pwsh
+        run: |
+          npm ci --prefix cloudflare/okx-mcp --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Previous Research catalog through MCP with Engine absent
+        if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'
+        shell: pwsh
+        run: |
+          $output = & cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture 2>&1
+          $code = $LASTEXITCODE
+          $output | Out-Host
+          if ($code -ne 0) { exit $code }
+          if (($output -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed;') {
+            throw 'STANDALONE_RESEARCH_MCP_WITNESS_NOT_RUN'
+          }
 
       - name: Upload full Research Cargo unit timing reports
         if: always() && matrix.suite == 'research'
