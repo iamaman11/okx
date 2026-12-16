@@ -1293,7 +1293,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'FULL_RESEARCH_IPC_MUST_FOLLOW_EXCLUSIVE_ENGINE_LOAD_WITNESSES');
   const engineCatalog = namedStep('trading_engine_isolation_windows', 'Previous Research catalog through MCP with Engine absent');
   const fullCatalog = namedStep('trading_engine_regressions_windows', 'Previous Research catalog through MCP with Engine absent');
-  assert.ok(engineCatalog.includes('if: needs.component_impact.outputs.edge_required == 'true' && needs.component_impact.outputs.component_scope == 'engine''), 'ENGINE_EDGE_CATALOG_MUST_REMAIN');
+  assert.ok(engineCatalog.includes("if: needs.component_impact.outputs.edge_required == 'true' && needs.component_impact.outputs.component_scope == 'engine'\n"), 'ENGINE_EDGE_CATALOG_MUST_REMAIN');
   assert.ok(fullCatalog.includes("if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'"), 'FULL_RESEARCH_CATALOG_SCOPE');
   for (const step of [engineCatalog, fullCatalog]) {
     assert.ok(step.includes('cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture'), 'RESEARCH_CATALOG_EXACT_COMMAND');
