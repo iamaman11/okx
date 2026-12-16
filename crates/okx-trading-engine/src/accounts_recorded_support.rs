@@ -452,7 +452,7 @@ fn verified_fixture_uid(actor: &str) -> Option<&'static str> {
     }
 }
 
-// Each of 16 scopes has a predeclared budget for Status, post-ACK
+// Each of eight scopes has a predeclared budget for Status, post-ACK
 // verification, source capture and maintenance. A missing scope, extra
 // POST or exhausted bound fails closed, not as a financial denial.
 const CAUSAL_ALGO_READS_PER_SCOPE_AND_PHASE: usize = 12;
@@ -1221,7 +1221,7 @@ impl RecordedAccountHttp {
             if !row.empty_complete_page {
                 return Err("SIGNED_ALGO_SCOPE_NOT_PROVEN_EMPTY");
             }
-            proof.push((inst.to_owned(), kind.to_owned(), row.digest.clone()));
+            proof.push(("ACCOUNT_WIDE".to_owned(), kind.to_owned(), row.digest.clone()));
         }
         Ok(proof)
     }
@@ -1885,7 +1885,6 @@ mod causal_phase_transition_tests {
 
     fn exact_query(kind: &str) -> Vec<(String, String)> {
         vec![
-            ("instType".into(), inst_type.into()),
             ("ordType".into(), kind.into()),
             ("limit".into(), "100".into()),
         ]
@@ -2555,7 +2554,6 @@ async fn immutable_signed_source_event_supersedes_only_coherent_old_pages() {
 // module intentionally keeps its fixtures private.
 fn post_ack_exact_query(kind: &str) -> Vec<(String, String)> {
     vec![
-        ("instType".into(), inst.into()),
         ("ordType".into(), kind.into()),
         ("limit".into(), "100".into()),
     ]
@@ -3314,7 +3312,6 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
             access_key: "fixture-observer-b".into(),
             path: "/api/v5/trade/orders-algo-pending".into(),
             required_query: vec![
-                ("instType".into(), inst.into()),
                 ("ordType".into(), kind.into()),
                 ("limit".into(), "100".into()),
             ],
@@ -3380,7 +3377,6 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
         access_key: "fixture-observer-b".into(),
         path: "/api/v5/trade/orders-algo-pending".into(),
         required_query: vec![
-            ("instType".into(), "SWAP".into()),
             ("ordType".into(), "conditional".into()),
             ("limit".into(), "100".into()),
         ],
@@ -4679,7 +4675,6 @@ mod recorded_order_binding_tests {
             "smart_iceberg",
         ] {
             let query = vec![
-                ("instType".into(), inst_type.into()),
                 ("ordType".into(), kind.into()),
                 ("limit".into(), "100".into()),
             ];
@@ -5294,7 +5289,6 @@ mod recorded_order_binding_tests {
                 access_key: "fixture-observer-b".into(),
                 path: "/api/v5/trade/orders-algo-pending".into(),
                 required_query: vec![
-                    ("instType".into(), inst_type.into()),
                     ("ordType".into(), kind.into()),
                     ("limit".into(), "100".into()),
                 ],

@@ -551,10 +551,10 @@ impl TradeService {
                         {
                             return Err("PROTECTION_OR_RESERVATION_COVERAGE_INCOMPLETE".into());
                         }
-                        let expected_type = match okx_trade_execution::finance::LinearUsdtContract::parse(&instrument)
-                            .map_err(err)?
-                            .fill_partition()
-                        {
+                        let contract =
+                            okx_trade_execution::finance::LinearUsdtContract::parse(&instrument)
+                                .ok_or("COHORT_PROTECTION_INSTRUMENT_TYPE_INVALID")?;
+                        let expected_type = match contract.fill_partition() {
                             "SWAP" => okx_api::PendingAlgoInstrumentType::Swap,
                             "FUTURES" => okx_api::PendingAlgoInstrumentType::Futures,
                             _ => return Err("COHORT_PROTECTION_INSTRUMENT_TYPE_INVALID".into()),
