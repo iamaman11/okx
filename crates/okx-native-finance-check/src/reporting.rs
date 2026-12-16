@@ -1572,7 +1572,10 @@ mod tests {
             format!("{line} extra=SECRET"),
             line.replace("rate_wait_count=2", "rate_wait_count=-2"),
             line.replace("commit_us=400000", "commit_us=SECRET"),
-            line.replace("algo_pending_wait_us=1500000", "algo_pending_wait_us=2000001"),
+            line.replace(
+                "algo_pending_wait_us=1500000",
+                "algo_pending_wait_us=2000001",
+            ),
             line.replace("algo_pending_wait_count=1", "algo_pending_wait_count=3"),
             line.replace("rate_late_wakeups=0", "rate_late_wakeups=3"),
             line.replace(" algo_pending_wait_count=1", ""),
