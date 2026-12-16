@@ -766,14 +766,60 @@ impl HostExecutor {
         })
     }
 
+    /// No persistent compatibility cache: a proof belongs to this request
+    /// and is re-bound to the observed binary identities when consumed.
+    pub(crate) fn finance_compatibility_inputs(
+        &self,
+        operation: &HostControlOperation,
+    ) -> Option<(
+        crate::provenance::OwnerReleaseIdentity,
+        crate::provenance::OwnerReleaseIdentity,
+    )> {
+        if !matches!(
+            operation,
+            HostControlOperation::Status
+                | HostControlOperation::TransportStatus
+                | HostControlOperation::InitializeInstallation { .. }
+                | HostControlOperation::InitializeAccount { .. }
+                | HostControlOperation::RestoreAccount { .. }
+        ) {
+            return None;
+        }
+        let installed = self.agent_provenance().load().ok().flatten()?;
+        let launcher = okx_host_launcher::status_snapshot();
+        let version = launcher.active_version()?;
+        // Exact tree uses the original local path. Different compiler builds
+        // are not equivalent, even when the changed paths are CONTROL-only.
+        if installed.source_tree == version.source_tree {
+            return None;
+        }
+        if installed.rust_version != version.rust_version {
+            eprintln!("FINANCE_COMPATIBILITY_TOOLCHAIN_MISMATCH");
+            return None;
+        }
+        let engine = EngineEvidence::from_status(
+            &self
+                .agent_provenance()
+                .status_snapshot(&self.agent_binary()),
+        );
+        let controller = LauncherEvidence::from_snapshot(&launcher);
+        let running_sha = std::env::current_exe()
+            .ok()
+            .and_then(|path| okx_host_launcher::sha256_file(&path).ok());
+        let engine = engine.identity.as_ref()?;
+        let controller = controller.verified_identity(running_sha.as_deref())?;
+        Some((engine.clone(), controller.clone()))
+    }
+
     pub(crate) fn execute(
         &mut self,
         operation: HostControlOperation,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
     ) -> HostControlResult<LifecycleResult> {
         self.lifecycle_gate(&operation)?;
         match operation {
             HostControlOperation::Status => self
-                .status_snapshot()
+                .status_snapshot(compatibility)
                 .map(|value| LifecycleResult::Status(Box::new(value))),
             HostControlOperation::StatusResearch {} => self
                 .research
@@ -852,7 +898,13 @@ impl HostExecutor {
                 expected_release,
                 operation_id,
             } => self
-                .initialize_native(None, &installation_id, &expected_release, &operation_id)
+                .initialize_native(
+                    None,
+                    &installation_id,
+                    &expected_release,
+                    &operation_id,
+                    compatibility,
+                )
                 .map(LifecycleResult::Initialization),
             HostControlOperation::InitializeAccount {
                 account_key,
@@ -865,10 +917,11 @@ impl HostExecutor {
                     &installation_id,
                     &expected_release,
                     &operation_id,
+                    compatibility,
                 )
                 .map(LifecycleResult::Initialization),
             HostControlOperation::BackupAccount { account_key } => self
-                .storage_maintenance("backup-account", &account_key, None, None, None)
+                .storage_maintenance("backup-account", &account_key, None, None, None, None)
                 .map(LifecycleResult::Storage),
             HostControlOperation::RestoreAccount {
                 account_key,
@@ -882,6 +935,7 @@ impl HostExecutor {
                     Some(&snapshot_id),
                     Some(&expected_release),
                     Some(&operation_id),
+                    compatibility,
                 )
                 .map(LifecycleResult::Storage),
             HostControlOperation::InstallAutostart => {
@@ -899,7 +953,7 @@ impl HostExecutor {
                 ))
             }
             HostControlOperation::TransportStatus => self
-                .transport_status()
+                .transport_status(compatibility)
                 .map(|value| LifecycleResult::Transport(Box::new(value))),
         }
     }
@@ -1019,14 +1073,18 @@ impl HostExecutor {
         })
     }
 
-    fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
+    fn status_snapshot(
+        &mut self,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
+    ) -> HostControlResult<ControlStatusDetails> {
         let launcher = okx_host_launcher::status_snapshot();
-        self.status_snapshot_with_launcher(&launcher)
+        self.status_snapshot_with_launcher(&launcher, compatibility)
     }
 
     fn status_snapshot_with_launcher(
         &mut self,
         launcher: &okx_host_launcher::LauncherStatus,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
     ) -> HostControlResult<ControlStatusDetails> {
         let repo_present = self.repo_root.join(".git").is_dir();
         let mut head = None;
@@ -1058,6 +1116,7 @@ impl HostExecutor {
             &engine_evidence,
             &launcher_evidence,
             current_controller_sha256.as_deref(),
+            compatibility,
         );
         // One existing Status/TransportStatus request now yields the complete
         // LOCAL owner chain. Research status is a bounded, read-only process
@@ -1416,7 +1475,7 @@ impl HostExecutor {
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
     /// impossible to enter this branch while CONTROL desires an active Agent,
-    /// while its Job contains a process, or while release provenance differs.
+    /// while its Job contains a process, or without verified release compatibility.
     /// A crash leaves the desired state STOPPED, not an automatic restart.
     fn initialize_native(
         &mut self,
@@ -1424,9 +1483,10 @@ impl HostExecutor {
         installation: &str,
         release: &str,
         operation: &str,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
     ) -> HostControlResult<InitializationReceipt> {
         self.require_storage_stopped()?;
-        self.require_release(release)?;
+        self.require_release(release, compatibility)?;
         if let Some(key) = account {
             AccountCatalogStore::canonical().require_account(key, installation)?;
         }
@@ -1462,9 +1522,13 @@ impl HostExecutor {
         }
         Ok(())
     }
-    fn require_release(&self, release: &str) -> HostControlResult<()> {
+    fn require_release(
+        &self,
+        release: &str,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
+    ) -> HostControlResult<()> {
         self.require_agent_binary()?;
-        // Exact financial admission is independent of diagnostic projection,
+        // Financial admission is independent of diagnostic projection,
         // Research status, retained log files and optional workspace state.
         let installed = self
             .agent_provenance()
@@ -1477,10 +1541,11 @@ impl HostExecutor {
             &EngineEvidence::from_status(&installed),
             &LauncherEvidence::from_snapshot(&launcher),
             running_sha.as_deref(),
+            compatibility,
         );
-        if !parity.matched() || parity.source_tree.as_deref() != Some(release) {
+        if !parity.permits_engine_release(release) {
             return Err(HostControlError::ArtifactVerification(
-                "native operation requires exact matched ReleaseSet",
+                "native operation requires verified compatibility and exact Engine release",
             ));
         }
         Ok(())
@@ -1492,6 +1557,7 @@ impl HostExecutor {
         snapshot: Option<&str>,
         release: Option<&str>,
         operation: Option<&str>,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
     ) -> HostControlResult<StorageReceipt> {
         match (command_name, snapshot, release, operation) {
             ("backup-account", None, None, None)
@@ -1505,7 +1571,7 @@ impl HostExecutor {
         let c = AccountCatalogStore::canonical().load()?;
         AccountCatalogStore::canonical().require_account(key, &c.installation_id)?;
         let expected_release = if let Some(r) = release {
-            self.require_release(r)?;
+            self.require_release(r, compatibility)?;
             r.to_owned()
         } else {
             // Backup supplies no caller release argument, so bind the reply
@@ -1562,10 +1628,13 @@ impl HostExecutor {
         })
     }
 
-    fn transport_status(&mut self) -> HostControlResult<TransportStatusDetails> {
+    fn transport_status(
+        &mut self,
+        compatibility: Option<&artifact::FinanceCompatibilityProof>,
+    ) -> HostControlResult<TransportStatusDetails> {
         let launcher = controller_update::status_snapshot();
         Ok(TransportStatusDetails {
-            host: self.status_snapshot_with_launcher(&launcher)?,
+            host: self.status_snapshot_with_launcher(&launcher, compatibility)?,
             identity: self.read_agent_identity()?,
             autostart: autostart::status_snapshot()?,
             controller_update: launcher.clone(),
@@ -2583,8 +2652,8 @@ mod tests {
                 &"c".repeat(64),
             ),
         };
-        let matched = finance_release_parity(&engine, &proof, Some(&controller_hash));
-        assert!(matched.matched());
+        let matched = finance_release_parity(&engine, &proof, Some(&controller_hash), None);
+        assert!(matched.permits_native());
         assert_eq!(
             serde_json::to_value(matched).unwrap(),
             json!({
@@ -2596,8 +2665,8 @@ mod tests {
             })
         );
 
-        // Different independently verified trees cannot authorize native
-        // finance operations that require an exact ReleaseSet.
+        // Independent source identities alone are insufficient; a verified
+        // compatibility proof must bind this exact pair.
         let independent = EngineEvidence {
             identity: crate::provenance::OwnerReleaseIdentity::checked(
                 okx_github::REPOSITORY_ID,
@@ -2608,15 +2677,87 @@ mod tests {
                 &"c".repeat(64),
             ),
         };
-        let distinct = finance_release_parity(&independent, &proof, Some(&controller_hash));
-        assert!(!distinct.matched());
+        let distinct = finance_release_parity(&independent, &proof, Some(&controller_hash), None);
+        assert!(!distinct.permits_native());
         assert_eq!(
             serde_json::to_value(distinct).unwrap()["blockers"],
             json!(["CONTROLLER_AGENT_SOURCE_TREE_MISMATCH"])
         );
+        let compatibility = artifact::FinanceCompatibilityProof::fixture(
+            independent.identity.clone().unwrap(),
+            proof.identity.clone().unwrap(),
+        );
+        let compatible = finance_release_parity(
+            &independent,
+            &proof,
+            Some(&controller_hash),
+            Some(&compatibility),
+        );
+        assert_eq!(compatible.state, FinanceParityState::Compatible);
+        let engine_tree = "e".repeat(40);
+        assert!(compatible.permits_engine_release(&engine_tree));
+        assert!(!compatible.permits_engine_release(&tree));
+        assert_eq!(
+            serde_json::to_value(compatible).unwrap(),
+            json!({
+                "schema":"okx.host-control.release-parity/v1",
+                "state":"COMPATIBLE",
+                "source_tree":engine_tree,
+                "blockers":[],
+                "process_recovery_permitted":true
+            })
+        );
+        let mut changed = EngineEvidence {
+            identity: crate::provenance::OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID,
+                3,
+                4,
+                &"d".repeat(40),
+                &"e".repeat(40),
+                &"f".repeat(64),
+            ),
+        };
+        assert!(
+            !finance_release_parity(
+                &changed,
+                &proof,
+                Some(&controller_hash),
+                Some(&compatibility),
+            )
+            .permits_native()
+        );
+        changed.identity = None;
+        assert!(
+            !finance_release_parity(
+                &changed,
+                &proof,
+                Some(&controller_hash),
+                Some(&compatibility),
+            )
+            .permits_native()
+        );
+        assert!(
+            !finance_release_parity(
+                &independent,
+                &proof,
+                Some(&"f".repeat(64)),
+                Some(&compatibility),
+            )
+            .permits_native()
+        );
+
         proof.pending_state = LauncherSlotState::Invalid;
-        let blocked = finance_release_parity(&engine, &proof, None);
-        assert!(!blocked.matched());
+        assert!(
+            !finance_release_parity(
+                &independent,
+                &proof,
+                Some(&controller_hash),
+                Some(&compatibility),
+            )
+            .permits_native()
+        );
+        let blocked = finance_release_parity(&engine, &proof, None, None);
+        assert!(!blocked.permits_native());
         assert_eq!(
             serde_json::to_value(blocked).unwrap(),
             json!({
@@ -2989,10 +3130,13 @@ mod tests {
         engine.save(AgentDesiredState::running()).unwrap();
         let mut owner = open();
         assert!(matches!(
-            owner.execute(HostControlOperation::StartResearch {
-                expected_installed_worker_sha256: sha.clone(),
-                existing_catalog_scope_sha256: None,
-            }),
+            owner.execute(
+                HostControlOperation::StartResearch {
+                    expected_installed_worker_sha256: sha.clone(),
+                    existing_catalog_scope_sha256: None,
+                },
+                None,
+            ),
             Err(HostControlError::ArtifactVerification(
                 "installed research pointer missing"
             ))
@@ -3032,7 +3176,7 @@ mod tests {
             HostControlOperation::RestartAgent,
         ] {
             assert!(matches!(
-                owner.execute(command),
+                owner.execute(command, None),
                 Err(HostControlError::IndependentEngineRequired)
             ));
             assert_eq!(engine.load().unwrap(), AgentDesiredState::stopped());
@@ -3290,7 +3434,7 @@ mod tests {
     fn remote_local_build_is_not_a_valid_execution_path() {
         let mut executor = HostExecutor::canonical().expect("executor");
         let error = executor
-            .execute(HostControlOperation::BuildAgent)
+            .execute(HostControlOperation::BuildAgent, None)
             .err()
             .expect("remote local build must fail closed");
         assert!(matches!(error, HostControlError::InvalidExecutionPath));

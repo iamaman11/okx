@@ -33,6 +33,14 @@ impl OwnerReleaseIdentity {
         &self.source_tree
     }
 
+    pub(crate) fn source_head_sha(&self) -> &str {
+        &self.source_head_sha
+    }
+
+    pub(crate) fn run_id(&self) -> u64 {
+        self.run_id
+    }
+
     pub(crate) fn checked(
         repository_id: u64,
         run_id: u64,

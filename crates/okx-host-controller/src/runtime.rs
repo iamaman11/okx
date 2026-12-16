@@ -225,8 +225,16 @@ pub async fn run_until_shutdown(
                     NetworkWait::Shutdown => break,
                 };
 
-                match process_control_batch(github, executor, batch).await {
-                    Ok(_) => github_backoff.on_success(),
+                match process_control_batch(
+                    github,
+                    executor,
+                    batch,
+                    Some((&mut reconcile_ticker, &mut attestor_receiver)),
+                )
+                .await
+                {
+                    Ok(NetworkWait::Completed(_)) => github_backoff.on_success(),
+                    Ok(NetworkWait::Shutdown) => break,
                     Err(error) => {
                         if let HostControlError::Github(github_error) = &error {
                             let delay = github_backoff.on_error(github_error);
@@ -367,7 +375,8 @@ async fn process_control_batch(
     github: &GitHubClient,
     executor: &mut HostExecutor,
     batch: PendingControlBatch,
-) -> LocalResult<usize> {
+    mut owner_wait: Option<(&mut Interval, &mut mpsc::Receiver<ObservationRequest>)>,
+) -> LocalResult<NetworkWait<usize>> {
     let PendingControlBatch {
         cursor_store,
         checkpoint,
@@ -380,7 +389,7 @@ async fn process_control_batch(
         {
             cursor_store.save_checkpoint(cursor, &checkpoint.terminal_request_ids, true)?;
         }
-        return Ok(0);
+        return Ok(NetworkWait::Completed(0));
     }
 
     let mut terminal_ids = checkpoint.terminal_request_ids.clone();
@@ -509,7 +518,55 @@ async fn process_control_batch(
                     }),
                     ProcessTransition::Crash,
                 ),
-                _ => (executor.execute(operation.clone()), ProcessTransition::None),
+                _ => {
+                    let compatibility = if let Some((engine, controller)) =
+                        executor.finance_compatibility_inputs(&operation)
+                    {
+                        let check = async {
+                            match tokio::time::timeout(
+                                Duration::from_secs(20),
+                                crate::artifact::prove_finance_compatibility(
+                                    github,
+                                    &engine,
+                                    &controller,
+                                ),
+                            )
+                            .await
+                            {
+                                Ok(Ok(proof)) => Some(proof),
+                                Ok(Err(error)) => {
+                                    eprintln!("FINANCE_COMPATIBILITY_UNVERIFIED: {}", error.code());
+                                    None
+                                }
+                                Err(_) => {
+                                    eprintln!("FINANCE_COMPATIBILITY_DEADLINE_EXCEEDED");
+                                    None
+                                }
+                            }
+                        };
+                        if let Some((ticker, observations)) = owner_wait.as_mut() {
+                            match await_network_with_reconcile(
+                                check,
+                                executor,
+                                ticker,
+                                observations,
+                            )
+                            .await?
+                            {
+                                NetworkWait::Completed(proof) => proof,
+                                NetworkWait::Shutdown => return Ok(NetworkWait::Shutdown),
+                            }
+                        } else {
+                            check.await
+                        }
+                    } else {
+                        None
+                    };
+                    (
+                        executor.execute(operation.clone(), compatibility.as_ref()),
+                        ProcessTransition::None,
+                    )
+                }
             }
         };
         let (status, details, failure) = match execution.and_then(LifecycleResult::into_details) {
@@ -569,7 +626,7 @@ async fn process_control_batch(
         cursor_store.save_checkpoint(&cursor, &terminal_ids, true)?;
     }
 
-    Ok(processed)
+    Ok(NetworkWait::Completed(processed))
 }
 
 fn bounded_control_result(result: HostControlResult) -> LocalResult<HostControlResult> {
@@ -607,7 +664,10 @@ pub async fn process_pending(
     executor: &mut HostExecutor,
 ) -> LocalResult<usize> {
     let batch = fetch_pending_control(github).await?;
-    process_control_batch(github, executor, batch).await
+    match process_control_batch(github, executor, batch, None).await? {
+        NetworkWait::Completed(processed) => Ok(processed),
+        NetworkWait::Shutdown => Ok(0),
+    }
 }
 
 fn load_checkpoint_for_poll(store: &IssueCursorStore) -> LocalResult<IssueCheckpoint> {
