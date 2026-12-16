@@ -299,7 +299,19 @@ impl TradeService {
                 } else if held_received.is_some() {
                     return Err("POST_DEADLINE_MISSING".into());
                 } else {
-                    r.observer.pending_account_algo_risk().await
+                    // The mode hint selects only the original read budget,
+                    // never the scope or contents of this signed inventory.
+                    let cash_hint = r
+                        .latest_snapshot
+                        .read()
+                        .await
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.account_level == "1");
+                    if cash_hint {
+                        r.observer.pending_account_algo_risk_until(deadline()).await
+                    } else {
+                        r.observer.pending_account_algo_risk().await
+                    }
                 }
                 .map_err(|e| report("ALGO_INVENTORY_ACCOUNT", err(e)))?;
                 if terminal_cash && (!inventory.is_complete() || inventory.rows != 0) {
@@ -937,8 +949,14 @@ mod cash_inventory_tests {
         use crate::accounts::recorded_support::RecordedGet;
         let fixture = fixture().await;
         for kind in [
-            "conditional", "oco", "trigger", "move_order_stop",
-            "chase", "iceberg", "twap", "smart_iceberg",
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
         ] {
             let data = if kind == "conditional" {
                 serde_json::json!([{
@@ -959,7 +977,10 @@ mod cash_inventory_tests {
             });
         }
         let result = fixture.trade.census(&fixture.authority).await;
-        assert_eq!(result.err().as_deref(), Some("UNATTRIBUTED_CONDITIONAL_ORDER"));
+        assert_eq!(
+            result.err().as_deref(),
+            Some("UNATTRIBUTED_CONDITIONAL_ORDER")
+        );
         assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
         fixture.finish().await;
     }
