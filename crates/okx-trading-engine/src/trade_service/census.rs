@@ -997,6 +997,7 @@ mod cash_inventory_tests {
     #[test]
     fn protected_cash_inventory_requires_exact_live_identity() {
         let sample = okx_api::PendingProtectiveAlgoSample {
+            instrument_type: okx_api::PendingAlgoInstrumentType::Spot,
             instrument_id: "BTC-USDT".into(),
             algo_order_id: "123".into(),
             client_order_id: "cashstop001".into(),

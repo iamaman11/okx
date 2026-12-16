@@ -617,6 +617,7 @@ mod decision_tests {
         let mut live = inventory.clone();
         live.samples = (0..9)
             .map(|i| okx_api::PendingProtectiveAlgoSample {
+                instrument_type: okx_api::PendingAlgoInstrumentType::Swap,
                 instrument_id: "BTC-USDT-SWAP".into(),
                 algo_order_id: if i == 8 {
                     "stop-a".into()

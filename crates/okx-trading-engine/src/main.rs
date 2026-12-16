@@ -184,27 +184,22 @@ async fn inspect_venue(root: &Path, account: &str) -> AgentResult<serde_json::Va
             "VENUE_IDENTITY_MISMATCH".into(),
         ));
     }
-    let algos = observer
-        .pending_derivative_risk_algos_until(deadline)
-        .await
-        .map_err(|_| AgentError::FinancialCaptureTask("VENUE_ALGO_INVENTORY_INCOMPLETE".into()))?;
-    // Additional unaffiliated-asset coverage: omit instType to enumerate all
-    // documented algo types across SPOT/MARGIN/FUTURES/SWAP. This detects
-    // orders capable of creating future exposure outside this Agent's SWAP policy.
+    // One account-wide source covers all eight documented algo categories.
+    // Preserve actual signed instType for the derivative count. A full page
+    // is incomplete even if none of its visible rows are derivatives.
+    // This read-only command grants no trade, release or restart authority.
     let account_algos = observer
         .pending_account_algo_risk_until(deadline)
         .await
         .map_err(|_| {
             AgentError::FinancialCaptureTask("VENUE_ACCOUNT_ALGO_INVENTORY_INCOMPLETE".into())
         })?;
-    let complete_derivative = algos.complete_within_bound && algos.scopes_checked == 16;
-    let complete_account = account_algos.complete_within_bound && account_algos.scopes_checked == 8;
-    let complete = complete_derivative && complete_account;
+    let complete = account_algos.is_complete();
+    let derivative_rows = account_algos.derivative_rows();
     let state = if !complete {
         "INCOMPLETE"
     } else if snapshot.positions.is_empty()
         && snapshot.pending_orders.is_empty()
-        && algos.rows == 0
         && account_algos.rows == 0
     {
         "ACCOUNT_EXPOSURE_EMPTY"
@@ -212,21 +207,20 @@ async fn inspect_venue(root: &Path, account: &str) -> AgentResult<serde_json::Va
         "EXPOSURE_PRESENT"
     };
     Ok(serde_json::json!({
-        "schema": "okx.venue-opening-inventory/v1",
+        "schema": "okx.venue-opening-inventory/v2",
         "installation_id": catalog.installation_id,
         "account": entry.account_key.wire(),
         "state": state,
-        "complete_derivative_algo_inventory": complete_derivative,
-        "complete_account_algo_inventory": complete_account,
+        "complete_derivative_algo_inventory": complete,
+        "complete_account_algo_inventory": complete,
+        "derivative_algo_source": "ACCOUNT_WIDE",
         "position_rows": snapshot.positions.len(),
         "pending_order_rows": snapshot.pending_orders.len(),
-        "pending_derivative_algo_rows": algos.rows,
-        "derivative_algo_scopes_checked": algos.scopes_checked,
+        "pending_derivative_algo_rows": derivative_rows,
         "pending_account_algo_rows": account_algos.rows,
         "account_algo_scopes_checked": account_algos.scopes_checked,
         "account_algo_received_at_ms": account_algos.received_at_ms,
         "snapshot_received_at": snapshot.source_received_at,
-        "algo_received_at_ms": algos.received_at_ms,
         "observer_permissions": snapshot.api_key_permissions,
         "authenticated_get_only": true,
         "spot_algo_inventory": "INCLUDED_IN_ACCOUNT_ALGO_CENSUS",
