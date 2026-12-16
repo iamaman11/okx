@@ -38,9 +38,13 @@ const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 // writes elided and verified startup capture reused, run 49156193153 passed
 // all 127 witnesses at three-way concurrency, but took 268948 ms overall
 // (234683 ms in the 46-witness clock group). Direct CPU was only 24.52 s.
-// Measure four-way concurrency on the corrected implementation. Neither
-// production freshness, the roster nor the 240s acceptance ceiling changes.
-const CLOCK_SENSITIVE_TEST_THREADS: u64 = 4;
+// Controlled 38-witness group experiment after the partition and source
+// changes: compare three external fixtures against the 4/2 baseline
+// (190721, 192632, 212907 ms total). WAL V2 shows a steep contention
+// curve, but lower commit p95 does not imply lower whole-matrix wall time.
+// Keep the 12-witness pair group, every original witness, internal load,
+// real source clocks and the existing 240s hard ceiling unchanged.
+const CLOCK_SENSITIVE_TEST_THREADS: u64 = 3;
 // Independent fixture databases are not the application's internal concurrency.
 // Run the repeatedly contended protection/cohort/recovery families with two
 // simultaneous installations; retain all intra-witness caller/source races.
@@ -143,8 +147,8 @@ fn contended_owner_family(name: &str) -> bool {
     // Moving all four to two writers gave 131/131 PASS in 49455806473,
     // but the pair group alone took 122584ms and total wall 258108ms.
     // Bound the observed offender's unrelated fixture contention; retain
-    // original four-way scheduling for the three independently passing
-    // directions. No change to in-witness concurrency or acceptance limits.
+    // the primary clock group for the three independently passing directions.
+    // No change to in-witness concurrency or acceptance limits.
     if name
         == "accounts::native_trade_contracts::native_add::risk_book_contract_native_public_reduce_across_two_original_orders"
     {
@@ -850,7 +854,7 @@ mod timing_tests {
     #[test]
     fn clock_sensitive_partition_is_exact_and_never_drops_a_witness() {
         assert_eq!(FINANCIAL_WITNESS_TEST_THREADS, 4);
-        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 4);
+        assert_eq!(CLOCK_SENSITIVE_TEST_THREADS, 3);
         assert_eq!(CLOCK_OWNER_PAIR_TEST_THREADS, 2);
         let mut names: BTreeSet<String> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
@@ -918,7 +922,7 @@ mod timing_tests {
         assert!(!actual[0].names.contains(public_add));
         assert!(actual[1].names.contains(public_add));
         // The observed repeat failure stays isolated; the three passing
-        // directions remain mandatory in the original four-writer group.
+        // directions remain mandatory in the primary clock-sensitive group.
         let multi_origin: Vec<_> = CLOCK_SENSITIVE_AGENT_WITNESSES
             .iter()
             .copied()
