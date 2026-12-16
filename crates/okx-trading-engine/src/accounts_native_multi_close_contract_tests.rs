@@ -1333,6 +1333,7 @@ async fn two_closes(scenario: CloseScenario) {
     }
     assert!(!fixture.root.join("accounts").exists());
     fixture.registry.shutdown().await;
+    fixture.emit_fixture_totals();
     let root = fixture.root.clone();
     let installation = fixture.owner.installation_id().to_owned();
     let campaign = fixture.campaign.clone();

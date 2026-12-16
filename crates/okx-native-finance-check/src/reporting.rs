@@ -409,13 +409,15 @@ fn write_phase_evidence(section: &str) -> Vec<Value> {
 // is not zero; several fixtures in one witness may contribute separate rows.
 fn fixture_totals(line: &str) -> Option<Value> {
     let mut fields = line
-        .strip_prefix("OKX_FINANCE_FIXTURE_TOTALS_V1 ")?
+        .strip_prefix("OKX_FINANCE_FIXTURE_TOTALS_V2 ")?
         .split(' ');
     let mut totals = serde_json::Map::new();
     for key in [
         "rate_wait_us",
         "rate_wait_count",
         "rate_late_wakeups",
+        "algo_pending_wait_us",
+        "algo_pending_wait_count",
         "sql_jobs",
         "commits",
         "commit_errors",
@@ -429,7 +431,12 @@ fn fixture_totals(line: &str) -> Option<Value> {
         }
         totals.insert(key.into(), json!(value.parse::<u64>().ok()?));
     }
-    if fields.next().is_some() {
+    if fields.next().is_some()
+        || totals.get("algo_pending_wait_us")?.as_u64()? > totals.get("rate_wait_us")?.as_u64()?
+        || totals.get("algo_pending_wait_count")?.as_u64()?
+            > totals.get("rate_wait_count")?.as_u64()?
+        || totals.get("rate_late_wakeups")?.as_u64()? > totals.get("rate_wait_count")?.as_u64()?
+    {
         return None;
     }
     Some(Value::Object(totals))
@@ -1555,14 +1562,20 @@ mod tests {
 
     #[test]
     fn fixture_totals_preserve_fast_witnesses_without_raw_payload() {
-        let line = "OKX_FINANCE_FIXTURE_TOTALS_V1 rate_wait_us=2000000 rate_wait_count=2 rate_late_wakeups=0 sql_jobs=10 commits=8 commit_errors=0 commit_us=400000 apply_us=2000 queue_us=1000";
+        let line = "OKX_FINANCE_FIXTURE_TOTALS_V2 rate_wait_us=2000000 rate_wait_count=2 rate_late_wakeups=0 algo_pending_wait_us=1500000 algo_pending_wait_count=1 sql_jobs=10 commits=8 commit_errors=0 commit_us=400000 apply_us=2000 queue_us=1000";
         let value = fixture_totals(line).unwrap();
         assert_eq!(value["rate_wait_us"], 2000000);
+        assert_eq!(value["algo_pending_wait_us"], 1500000);
+        assert_eq!(value["algo_pending_wait_count"], 1);
         assert_eq!(value["commit_us"], 400000);
         for malformed in [
             format!("{line} extra=SECRET"),
             line.replace("rate_wait_count=2", "rate_wait_count=-2"),
             line.replace("commit_us=400000", "commit_us=SECRET"),
+            line.replace("algo_pending_wait_us=1500000", "algo_pending_wait_us=2000001"),
+            line.replace("algo_pending_wait_count=1", "algo_pending_wait_count=3"),
+            line.replace("rate_late_wakeups=0", "rate_late_wakeups=3"),
+            line.replace(" algo_pending_wait_count=1", ""),
         ] {
             assert!(fixture_totals(&malformed).is_none());
         }

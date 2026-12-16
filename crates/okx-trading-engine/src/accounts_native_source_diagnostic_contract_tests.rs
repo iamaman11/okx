@@ -148,6 +148,7 @@ async fn recovery_prepared_account_reopens_catalog_and_original_sql() {
         .unwrap();
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
     fixture.registry.shutdown().await;
+    fixture.emit_fixture_totals();
     let root = fixture.root.clone();
     let config = fixture.config.clone();
     let campaign = fixture.campaign.clone();

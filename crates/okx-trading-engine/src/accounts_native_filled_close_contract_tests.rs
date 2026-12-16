@@ -802,6 +802,7 @@ async fn filled_close(
         .unwrap()
         .unwrap();
     fixture.registry.shutdown().await;
+    fixture.emit_fixture_totals();
     drop(timer_capture);
     drop(account);
     let root = fixture.root.clone();
