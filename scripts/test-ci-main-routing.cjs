@@ -1425,7 +1425,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
       (failure === 'CLIPPY' ? 'CLIPPY_FAILED' : failure + '_FAILED') + "' }"),
     'RESEARCH_SEED_EXACT_PR_COMMAND_REQUIRED:' + command);
   }
-  assert.match(prime, /cargo test --locked --no-run --all-targets/);
+  assert.match(prime, /cargo test --locked --no-run -p \$package/);
   assert.match(prime, /cargo build --locked -p okx-native-finance-check/);
   assert.match(prime, /Prime Windows release compiler cache from trusted main/);
   assert.match(prime, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service/);
