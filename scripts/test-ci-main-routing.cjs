@@ -1157,8 +1157,14 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.match(isolation, /PROCESS_TREE_NOT_MEASURED/);
   assert.match(isolation, /ENGINE_RESEARCH_EXACT_TEST_MISSING/);
   assert.match(isolation, /MCP_NATIVE_LOAD_EXACT_TEST_MISSING/);
-  assert.match(isolation, /standalone_catalog_reopens_through_real_mcp_do_websocket -- --exact --ignored --nocapture/);
+  assert.match(isolation, /standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture/);
   assert.match(isolation, /STANDALONE_RESEARCH_MCP_WITNESS_NOT_RUN/);
+  for (const command of [
+    'cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture',
+    'cargo test --locked -p okx-trading-engine --lib accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once --timings -- --exact --test-threads 1',
+    'cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton --timings',
+    'cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture --timings',
+  ]) assert.ok(isolation.includes(command), 'ISOLATION_TIMING_MUST_MEASURE_EXISTING_COMMAND:' + command);
   assert.match(isolation, /cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton/);
   assert.match(isolation, /Resolve-Path 'target\/debug\/okx-research-service-test-isolated\.exe'/);
   assert.match(isolation, /cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture/);
@@ -1229,6 +1235,18 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const fullIpc = regression.split('      - name: Worker library regression and actual IPC child\n')[1]
     ?.split('      - name: Engine rejects Research owner attempts to mutate Native finance\n')[0];
   assert.ok(fullIpc, 'FULL_RESEARCH_IPC_STEP_REQUIRED');
+  assert.ok(fullIpc.includes('cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2'), 'FULL_RESEARCH_LIBTEST_TIMING_REQUIRED');
+  for (const [id, name, condition, artifact] of [
+    ['trading_engine_isolation_windows', 'Upload isolation Cargo unit timing reports', 'always()', 'windows-isolation-cargo-timings'],
+    ['trading_engine_regressions_windows', 'Upload full Research Cargo unit timing reports', "always() && matrix.suite == 'research'", 'windows-full-research-cargo-timings'],
+  ]) {
+    const report = namedStep(id, name);
+    assert.ok(report.includes('if: ' + condition + '\n'), 'CARGO_TIMING_REPORT_SCOPE:' + id);
+    assert.ok(report.includes('name: ' + artifact + '-${{ github.event.pull_request.head.sha || github.sha }}'), 'CARGO_TIMING_REPORT_PROVENANCE:' + id);
+    assert.ok(report.includes('path: target/cargo-timings/cargo-timing-*.html'), 'CARGO_TIMING_REPORT_PATH:' + id);
+    assert.match(report, /continue-on-error: true/);
+    assert.match(report, /if-no-files-found: warn/);
+  }
   assert.ok(fullIpc.includes(windowsIpcSummary), 'FULL_WINDOWS_IPC_REQUIRES_ALL_TEN_UNFILTERED_TESTS');
   assert.match(fullIpc, /WORKER_IPC_ALL_TEN_TESTS_REQUIRED/,
     'FULL_WINDOWS_IPC_MUST_FAIL_ON_INCOMPLETE_RUN');
@@ -1264,7 +1282,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'research_starts_only_after_finite_supervisor_job_receipt',
     'installed_research_bearer_is_pinned_to_control_edge_origin',
   ]) assert.match(regression, new RegExp(witness));
-  assert.match(regression, /cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1/);
+  assert.match(regression, /cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1/);
   assert.match(regression, /cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton/);
   assert.match(regression, /Resolve-Path 'target\/debug\/okx-research-service-test-isolated\.exe'/);
   assert.match(regression, /cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture/);
@@ -2926,6 +2944,14 @@ for (const command of [
     'Prime Windows debug/test compiler cache from trusted main', command, 'Write-Host SKIPPED_HOST_SEED');
   assert.notEqual(mutated, source);
   assert.throws(() => validate(mutated, workflows), /WINDOWS_HOST_ONLY_SEED_MUST_MATCH_GROUPED_GRAPH/);
+}
+for (const [id, command] of [
+  ['trading_engine_isolation_windows', 'cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture'],
+  ['trading_engine_isolation_windows', 'cargo test --locked -p okx-trading-engine --lib accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once --timings -- --exact --test-threads 1'],
+  ['trading_engine_regressions_windows', 'cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2'],
+  ['trading_engine_regressions_windows', 'cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1'],
+]) {
+  assert.throws(() => validate(changeJobInput(source, id, command, command.replace(' --timings', '')), workflows), 'TIMING_MUST_NOT_SILENTLY_DISAPPEAR:' + id);
 }
 const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
 for (const [before, after] of [

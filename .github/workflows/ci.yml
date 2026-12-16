@@ -1328,7 +1328,7 @@ jobs:
         if: needs.component_impact.outputs.edge_required == 'true'
         shell: pwsh
         run: |
-          $output = & cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket -- --exact --ignored --nocapture 2>&1
+          $output = & cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture 2>&1
           $code = $LASTEXITCODE
           $output | Out-Host
           if ($code -ne 0) { exit $code }
@@ -1342,17 +1342,17 @@ jobs:
           # The process-level production singleton remains strict. Legacy
           # T10 tests get an opt-in debug worker plus a non-shipping Research-
           # owned load fixture. The shipping release build enables neither.
-          cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton
+          cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton --timings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath 'target/debug/okx-research-service.exe' -Destination 'target/debug/okx-research-service-test-isolated.exe'
-          cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture
+          cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture --timings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath 'target/debug/okx-research-load-fixture.exe')) { throw 'RESEARCH_TEST_LOAD_FIXTURE_BINARY_MISSING' }
 
       - name: Isolated Native pending-fill crash recovery
         shell: pwsh
         run: |
-          cargo test --locked -p okx-trading-engine --lib accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once -- --exact --test-threads 1
+          cargo test --locked -p okx-trading-engine --lib accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once --timings -- --exact --test-threads 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The seven real SQL-owner cleanup transitions have bounded deadlines.
@@ -1432,6 +1432,16 @@ jobs:
             ${{ runner.temp }}\mcp-native-load.log
             ${{ runner.temp }}\mcp-native-load.json
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload isolation Cargo unit timing reports
+        if: always()
+        continue-on-error: true # Diagnostic reports are not acceptance evidence.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-isolation-cargo-timings-${{ github.event.pull_request.head.sha || github.sha }}
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Windows test compiler cache statistics
@@ -1805,7 +1815,7 @@ jobs:
         if: matrix.suite == 'research'
         shell: pwsh
         run: |
-          $output = & cargo test --locked -p okx-research-service --lib -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2 2>&1
+          $output = & cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2 2>&1
           $code = $LASTEXITCODE
           $output | Out-Host
           if ($code -ne 0) { exit $code }
@@ -1824,7 +1834,7 @@ jobs:
           }
           # Each IPC case starts real Windows child processes and nested Jobs.
           # Serialize cases; their own 10s Hello/command deadlines stay intact.
-          $output = & cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1 2>&1
+          $output = & cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1 2>&1
           $code = $LASTEXITCODE
           $output | Out-Host
           if ($code -ne 0) { exit $code }
@@ -1878,6 +1888,16 @@ jobs:
           name: k9-native-two-heavy-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}\k9-native-evidence.json
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload full Research Cargo unit timing reports
+        if: always() && matrix.suite == 'research'
+        continue-on-error: true # Diagnostic reports are not acceptance evidence.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-full-research-cargo-timings-${{ github.event.pull_request.head.sha || github.sha }}
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Windows test compiler cache statistics
