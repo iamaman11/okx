@@ -929,6 +929,8 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
         "SPOT_STOP_TERMINAL_PROOF_UNPROVEN",
         "SPOT_STOP_OWNED_BELOW_MINIMUM",
         "ACCOUNT_MUTATION_BUSY",
+        "EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN",
+        "SAFETY_CANCEL_ORDER_STATE_UNVERIFIED",
         "EXCHANGE_POST_OUTCOME_UNKNOWN",
     ];
     REASONS.iter().copied().find(|known| *known == reason)
@@ -936,6 +938,32 @@ fn known_lifecycle_reason(reason: &str) -> Option<&'static str> {
 
 fn lifecycle_failure_reason(output: &str, test: &str) -> Option<&'static str> {
     let section = witness_section(output, test)?;
+    // The failed emergency Status already emits a typed protective blocker.
+    // Preserve its reason without exporting intent IDs or the raw JSON.
+    // Prefer this causal observation over a later assertion on "attempted".
+    if test
+        == "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation"
+    {
+        let mut blockers = section
+            .lines()
+            .filter_map(|line| line.strip_prefix("T10_08_PROTECTIVE_BLOCKER_V1:"));
+        if let Some(first) = blockers.next() {
+            let parse = |payload: &str| {
+                let value: Value = serde_json::from_str(payload).ok()?;
+                if value["phase"] != "before_financial_capture"
+                    || value["retry_create"] != false
+                    || value["elapsed_ms"].as_u64()? > 3_600_000
+                {
+                    return None;
+                }
+                known_lifecycle_reason(value["reason_code"].as_str()?)
+            };
+            let reason = parse(first)?;
+            return blockers
+                .all(|other| parse(other) == Some(reason))
+                .then_some(reason);
+        }
+    }
     let mut reasons = section.lines().filter_map(|line| {
         if let Some(reason) = line.strip_prefix("NATIVE_FINANCE_ENTRY_FAILED reason=") {
             return known_lifecycle_reason(reason);
@@ -2053,6 +2081,51 @@ mod tests {
             let unknown = output.replace(reason, "SECRET_PASSWORD");
             assert!(lifecycle_failure_reason(&unknown, test).is_none());
         }
+    }
+
+    #[test]
+    fn emergency_close_failure_retains_the_original_bounded_blocker() {
+        let test = "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation";
+        let file = "crates/okx-trading-engine/src/accounts_native_filled_close_contract_tests.rs";
+        let heading = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nthread '{test}' panicked at {file}:523:9:\n"
+        );
+        let marker = "T10_08_PROTECTIVE_BLOCKER_V1:";
+        let proof = json!({
+            "intent_id":"SECRET_ACCOUNT",
+            "elapsed_ms":2001,
+            "reason_code":"EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN",
+            "phase":"before_financial_capture",
+            "retry_create":false
+        });
+        let output = format!("{heading}{marker}{proof}\n");
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        assert_eq!(
+            report["failed_witnesses"][0]["lifecycle_reason"],
+            "EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN"
+        );
+        assert!(!report.to_string().contains("SECRET_ACCOUNT"));
+        for (field, invalid) in [
+            ("reason_code", json!("SECRET_PASSWORD")),
+            ("retry_create", json!(true)),
+            ("phase", json!("after_financial_capture")),
+            ("elapsed_ms", json!(3_600_001)),
+        ] {
+            let mut malformed = proof.clone();
+            malformed[field] = invalid;
+            let output = format!("{heading}{marker}{malformed}\n");
+            assert!(lifecycle_failure_reason(&output, test).is_none());
+        }
+        let mut conflicting = proof.clone();
+        conflicting["reason_code"] = json!("UNIFIED_FINANCE_QUEUE_DEADLINE");
+        let output = format!("{heading}{marker}{proof}\n{marker}{conflicting}\n");
+        assert!(lifecycle_failure_reason(&output, test).is_none());
     }
 
     #[test]
