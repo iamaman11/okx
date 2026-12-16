@@ -1564,7 +1564,7 @@ jobs:
               throw 'NATIVE_WAL_DIAGNOSTIC_EVIDENCE_MISSING'
             }
             $evidence[0] | Out-Host
-            $contention = @($lines | Where-Object { $_ -cmatch '^OKX_SQLITE_WAL_CONTENTION_V1 samples=64 owners=4 serial_commit_us=[0-9]+:[0-9]+:[0-9]+ concurrent_commit_us=[0-9]+:[0-9]+:[0-9]+ serial_wall_us=[0-9]+ concurrent_wall_us=[0-9]+$' })
+            $contention = @($lines | Where-Object { $_ -cmatch '^OKX_SQLITE_WAL_CONTENTION_V2 samples=64 owners=4 serial_commit_us=[0-9]+:[0-9]+:[0-9]+ pair_commit_us=[0-9]+:[0-9]+:[0-9]+ concurrent_commit_us=[0-9]+:[0-9]+:[0-9]+ serial_wall_us=[0-9]+ pair_wall_us=[0-9]+ concurrent_wall_us=[0-9]+$' })
             if ($contention.Count -ne 1) { throw 'NATIVE_WAL_CONTENTION_EVIDENCE_MISSING' }
             $contention[0] | Out-Host
           }

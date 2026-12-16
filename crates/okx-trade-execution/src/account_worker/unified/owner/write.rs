@@ -192,9 +192,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    struct WriterArm {
+        samples: Vec<u64>,
+        wall_us: u64,
+    }
+
     // Equal write counts on the same four independent scratch files.
-    // Two rounds reverse the arm order to reduce drift across the runner.
-    fn independent_writers(root: &std::path::Path) -> (Vec<u64>, Vec<u64>, u64, u64) {
+    // Two rounds reverse the 1/2/4-writer order to reduce drift.
+    fn independent_writers(root: &std::path::Path) -> [WriterArm; 3] {
         use std::{sync::Barrier, thread};
 
         const OWNERS: usize = 4;
@@ -236,44 +241,49 @@ mod tests {
                 db
             })
             .collect();
-        let mut serial = Vec::with_capacity(64);
-        let mut concurrent = Vec::with_capacity(64);
-        let mut serial_wall = 0;
-        let mut concurrent_wall = 0;
+        let mut arms: [WriterArm; 3] = std::array::from_fn(|_| WriterArm {
+            samples: Vec::with_capacity(64),
+            wall_us: 0,
+        });
         for round in 0..2 {
-            for (arm, parallel) in [round != 0, round == 0].into_iter().enumerate() {
-                let base = (round * 2 + arm + 1) as i64 * PER_ROUND;
+            let order = if round == 0 {
+                [1_usize, 2, 4]
+            } else {
+                [4, 2, 1]
+            };
+            for (position, parallelism) in order.into_iter().enumerate() {
+                let base = (round * 3 + position + 1) as i64 * PER_ROUND;
+                let arm = &mut arms[parallelism.ilog2() as usize];
                 let started = Instant::now();
-                if parallel {
-                    let barrier = Barrier::new(OWNERS);
-                    let results = thread::scope(|scope| {
-                        let handles: Vec<_> = databases
-                            .drain(..)
-                            .map(|mut db| {
-                                let barrier = &barrier;
-                                scope.spawn(move || {
-                                    barrier.wait();
-                                    let timings = batch(&mut db, base);
-                                    (db, timings)
-                                })
-                            })
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|handle| handle.join().unwrap())
-                            .collect::<Vec<_>>()
-                    });
-                    concurrent_wall += micros(started.elapsed());
-                    for (db, timings) in results {
-                        databases.push(db);
-                        concurrent.extend(timings);
+                if parallelism == 1 {
+                    for db in &mut databases {
+                        arm.samples.extend(batch(db, base));
                     }
                 } else {
-                    for db in &mut databases {
-                        serial.extend(batch(db, base));
+                    for chunk in databases.chunks_mut(parallelism) {
+                        let barrier = Barrier::new(chunk.len());
+                        let results = thread::scope(|scope| {
+                            let barrier = &barrier;
+                            let handles: Vec<_> = chunk
+                                .iter_mut()
+                                .map(|db| {
+                                    scope.spawn(move || {
+                                        barrier.wait();
+                                        batch(db, base)
+                                    })
+                                })
+                                .collect();
+                            handles
+                                .into_iter()
+                                .map(|handle| handle.join().unwrap())
+                                .collect::<Vec<_>>()
+                        });
+                        for timings in results {
+                            arm.samples.extend(timings);
+                        }
                     }
-                    serial_wall += micros(started.elapsed());
                 }
+                arm.wall_us += micros(started.elapsed());
             }
         }
         for db in &databases {
@@ -282,7 +292,7 @@ mod tests {
                 .unwrap();
             assert_eq!(full, 2);
         }
-        (serial, concurrent, serial_wall, concurrent_wall)
+        arms
     }
 
     // Isolated measurement, not a financial acceptance witness or a time
@@ -418,12 +428,23 @@ mod tests {
         );
         drop(flush_file);
         drop(db);
-        let (serial, concurrent, serial_wall, concurrent_wall) = independent_writers(&root);
-        let serial = stats(serial);
-        let concurrent = stats(concurrent);
+        let [serial, pair, concurrent] = independent_writers(&root);
+        let (serial_wall, pair_wall, concurrent_wall) =
+            (serial.wall_us, pair.wall_us, concurrent.wall_us);
+        let serial = stats(serial.samples);
+        let pair = stats(pair.samples);
+        let concurrent = stats(concurrent.samples);
         println!(
-            "OKX_SQLITE_WAL_CONTENTION_V1 samples=64 owners=4 serial_commit_us={}:{}:{} concurrent_commit_us={}:{}:{} serial_wall_us={serial_wall} concurrent_wall_us={concurrent_wall}",
-            serial.0, serial.1, serial.2, concurrent.0, concurrent.1, concurrent.2
+            "OKX_SQLITE_WAL_CONTENTION_V2 samples=64 owners=4 serial_commit_us={}:{}:{} pair_commit_us={}:{}:{} concurrent_commit_us={}:{}:{} serial_wall_us={serial_wall} pair_wall_us={pair_wall} concurrent_wall_us={concurrent_wall}",
+            serial.0,
+            serial.1,
+            serial.2,
+            pair.0,
+            pair.1,
+            pair.2,
+            concurrent.0,
+            concurrent.1,
+            concurrent.2
         );
         std::fs::remove_dir_all(root).unwrap();
     }
