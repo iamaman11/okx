@@ -952,9 +952,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: host-test-cache
         with:
-          prefix-key: v2-rust
+          # Keep dependencies in Cargo's archive; workspace compilation is
+          # cached by content in the existing trusted compiler cache.
+          prefix-key: v3-rust
           shared-key: trading-engine-tests-windows
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           save-if: false
           cache-on-failure: false
       - name: Verify architecture and formatting
@@ -1030,9 +1032,11 @@ jobs:
         with:
           # Trusted accepted-main builds are the only cache writers.
           cache-on-failure: false
-          prefix-key: v2-rust
+          # Keep dependencies in Cargo's archive; workspace compilation is
+          # cached by content in the existing trusted compiler cache.
+          prefix-key: v3-rust
           shared-key: trading-engine-tests-windows
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           save-if: false
 
       - name: Export Windows test PR cache runtime credentials
@@ -1225,9 +1229,11 @@ jobs:
         id: isolation-test-cache
         with:
           cache-on-failure: false
-          prefix-key: v2-rust
+          # Keep dependencies in Cargo's archive; workspace compilation is
+          # cached by content in the existing trusted compiler cache.
+          prefix-key: v3-rust
           shared-key: trading-engine-tests-windows
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           save-if: false
       - name: Export Windows test PR cache runtime credentials
         if: github.event_name == 'pull_request'
@@ -1430,9 +1436,11 @@ jobs:
         with:
           # Separate runners restore the same accepted-main compiler cache.
           cache-on-failure: false
-          prefix-key: v2-rust
+          # Keep dependencies in Cargo's archive; workspace compilation is
+          # cached by content in the existing trusted compiler cache.
+          prefix-key: v3-rust
           shared-key: trading-engine-tests-windows
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           save-if: false
 
       - name: Export Windows test PR cache runtime credentials
@@ -2940,10 +2948,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: prime-cache
         with:
-          prefix-key: ${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}
+          prefix-key: ${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v3-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}
           shared-key: ${{ matrix.profile == 'portable' && 'portable-tests-linux' || matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}
           cache-directories: ${{ matrix.profile == 'research' && '.okx-research-cache-provenance' || '' }}
-          cache-workspace-crates: ${{ matrix.profile != 'portable' }}
+          cache-workspace-crates: ${{ matrix.profile != 'portable' && matrix.profile != 'tests' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
       - name: Export trusted Windows test cache runtime credentials
@@ -3081,14 +3089,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # An exact rust-cache hit otherwise elides every rustc invocation,
-          # yielding no sccache objects. Rebuild on this disposable runner in
-          # the SAME target/ directory used by PR readers; a temp target path
-          # would alter build-script and rustc fingerprints and defeat parity.
-          if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
-            cargo clean
-            if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_TEST_CLEAN_FAILED' }
-          }
+          # The v3 archive retains third-party dependencies only. Compile
+          # current workspace units on every explicit trusted seed, without
+          # discarding restored dependencies on an exact Cargo hit.
+          # Keep the SAME target/ and exact reader package/feature selections.
           cargo clippy --locked -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-trade-execution --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_CLIPPY_BUILD_FAILED' }
           # Match actual reader package selections, not a feature-unified
