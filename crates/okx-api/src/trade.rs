@@ -508,7 +508,9 @@ impl PendingAlgoInstrumentType {
             "MARGIN" => Ok(Self::Margin),
             "SWAP" => Ok(Self::Swap),
             "FUTURES" => Ok(Self::Futures),
-            _ => Err(OkxError::Response("invalid pending algo instrument type".into())),
+            _ => Err(OkxError::Response(
+                "invalid pending algo instrument type".into(),
+            )),
         }
     }
 

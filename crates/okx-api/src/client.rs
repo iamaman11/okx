@@ -1110,8 +1110,14 @@ mod tests {
         assert_eq!(
             *wire.0.lock().unwrap(),
             [
-                "conditional", "oco", "trigger", "move_order_stop",
-                "chase", "iceberg", "twap", "smart_iceberg",
+                "conditional",
+                "oco",
+                "trigger",
+                "move_order_stop",
+                "chase",
+                "iceberg",
+                "twap",
+                "smart_iceberg",
             ]
             .into_iter()
             .map(str::to_owned)
