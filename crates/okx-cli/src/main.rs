@@ -61,7 +61,7 @@ impl OpeningInventory {
         algo_received_at_ms: u64,
         complete_within_bound: bool,
     ) -> Self {
-        let complete = complete_within_bound && algo_scopes_checked == 16;
+        let complete = complete_within_bound && algo_scopes_checked == 8;
         let state = if !complete {
             OpeningInventoryState::Incomplete
         } else if position_rows == 0 && pending_order_rows == 0 && pending_derivative_algo_rows == 0
@@ -71,7 +71,7 @@ impl OpeningInventory {
             OpeningInventoryState::ExposurePresent
         };
         Self {
-            schema: "okx.readonly-opening-inventory/v1",
+            schema: "okx.readonly-opening-inventory/v2",
             state,
             complete,
             position_rows,
@@ -100,16 +100,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let positions = account.positions().await?;
         let orders = account.pending_orders().await?;
         let algos = TradeApi::new(client)
-            .pending_derivative_risk_algos_until(Instant::now() + Duration::from_secs(30))
+            .pending_account_algo_risk_until(Instant::now() + Duration::from_secs(30))
             .await?;
         // No UID, key, instrument, order ID, financial amounts or samples.
         let inventory = OpeningInventory::from_counts(
             positions.len(),
             orders.len(),
-            algos.rows,
+            algos.derivative_rows(),
             algos.scopes_checked,
             algos.received_at_ms,
-            algos.complete_within_bound,
+            algos.is_complete(),
         );
         println!("{}", serde_json::to_string(&inventory)?);
         return Ok(());
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn incomplete_census_never_claims_empty_exposure() {
-        for (scopes, bounded) in [(15, true), (16, false), (17, true)] {
+        for (scopes, bounded) in [(7, true), (8, false), (9, true)] {
             let report = OpeningInventory::from_counts(0, 0, 0, scopes, 123, bounded);
             assert_eq!(report.state, OpeningInventoryState::Incomplete);
             assert!(!report.complete);
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn every_returned_row_blocks_empty_exposure() {
         for (positions, orders, algos) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-            let report = OpeningInventory::from_counts(positions, orders, algos, 16, 123, true);
+            let report = OpeningInventory::from_counts(positions, orders, algos, 8, 123, true);
             assert_eq!(report.state, OpeningInventoryState::ExposurePresent);
             assert!(report.complete);
         }
@@ -146,17 +146,17 @@ mod tests {
 
     #[test]
     fn complete_empty_census_preserves_exact_wire_contract() {
-        let report = OpeningInventory::from_counts(0, 0, 0, 16, 123, true);
+        let report = OpeningInventory::from_counts(0, 0, 0, 8, 123, true);
         assert_eq!(
             serde_json::to_value(report).unwrap(),
             json!({
-                "schema": "okx.readonly-opening-inventory/v1",
+                "schema": "okx.readonly-opening-inventory/v2",
                 "state": "DERIVATIVES_EXPOSURE_EMPTY",
                 "complete": true,
                 "position_rows": 0,
                 "pending_order_rows": 0,
                 "pending_derivative_algo_rows": 0,
-                "algo_scopes_checked": 16,
+                "algo_scopes_checked": 8,
                 "algo_received_at_ms": 123,
                 "authenticated_reads_only": true
             })

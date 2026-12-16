@@ -6,7 +6,7 @@ use crate::accounts::native_trade_contracts::{
     filled_fixture as filled,
     fixture::{self as native, NativeFixture},
 };
-use okx_api::{PendingDerivativeAlgoRiskInventory, PendingProtectiveAlgoSample};
+use okx_api::{PendingAccountAlgoRiskInventory, PendingProtectiveAlgoSample};
 const INST: &str = "BTC-USDT-SWAP";
 const ALGO: &str = "owned-protection-001";
 
@@ -52,7 +52,7 @@ fn inventory(
     received_at_ms: u64,
     live: Option<(&str, &str)>,
     complete: bool,
-) -> PendingDerivativeAlgoRiskInventory {
+) -> PendingAccountAlgoRiskInventory {
     let samples = live
         .into_iter()
         .map(|(id, instrument)| PendingProtectiveAlgoSample {
@@ -64,11 +64,11 @@ fn inventory(
             state: "live".into(),
         })
         .collect::<Vec<_>>();
-    PendingDerivativeAlgoRiskInventory {
-        schema: "okx.pending-derivative-risk-algos/v1",
-        instrument_types: "SWAP,FUTURES",
+    PendingAccountAlgoRiskInventory {
+        schema: "okx.pending-account-risk-algos/v1",
+        instrument_types: "SPOT,MARGIN,SWAP,FUTURES",
         order_types: "conditional,oco,trigger,move_order_stop,chase,iceberg,twap,smart_iceberg",
-        scopes_checked: if complete { 16 } else { 15 },
+        scopes_checked: if complete { 8 } else { 7 },
         rows: samples.len(),
         complete_within_bound: complete,
         received_at_ms,
@@ -92,7 +92,7 @@ async fn readback(
     store: &ExecutionStore,
     key: &str,
     hash: &str,
-    inventory: &PendingDerivativeAlgoRiskInventory,
+    inventory: &PendingAccountAlgoRiskInventory,
     uid: &str,
     source_at: i64,
     qty: &str,
@@ -542,46 +542,43 @@ async fn pc_07_recorded_signed_http_cancel_ack_readback_and_sql_receipt() {
     // Exactly one conditional stop exists before ACK, and none after it.
     let mut before = Vec::new();
     let mut after = Vec::new();
-    for inst_type in ["SWAP", "FUTURES"] {
-        for kind in [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ] {
-            let query = vec![
-                ("instType".to_owned(), inst_type.to_owned()),
-                ("ordType".to_owned(), kind.to_owned()),
-                ("limit".to_owned(), "100".to_owned()),
-            ];
-            let live = if inst_type == "SWAP" && kind == "conditional" {
-                serde_json::json!([{
-                    "instType": "SWAP", "instId": INST, "ordType": "conditional",
-                    "algoId": WIRE_ALGO, "algoClOrdId": "s1234567890123456789012345678901",
-                    "state": "live", "side": "sell", "posSide": "long",
-                    "sz": "0.3", "tdMode": "cross",
-                    "slTriggerPx": "900", "slTriggerPxType": "mark", "slOrdPx": "-1"
-                }])
-            } else {
-                serde_json::json!([])
-            };
-            before.push(RecordedGet {
-                access_key: "fixture-observer-a".into(),
-                path: "/api/v5/trade/orders-algo-pending".into(),
-                required_query: query.clone(),
-                raw_response: raw(live),
-            });
-            after.push(RecordedGet {
-                access_key: "fixture-observer-a".into(),
-                path: "/api/v5/trade/orders-algo-pending".into(),
-                required_query: query,
-                raw_response: raw(serde_json::json!([])),
-            });
-        }
+    for kind in [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ] {
+        let query = vec![
+            ("ordType".to_owned(), kind.to_owned()),
+            ("limit".to_owned(), "100".to_owned()),
+        ];
+        let live = if kind == "conditional" {
+            serde_json::json!([{
+                "instType": "SWAP", "instId": INST, "ordType": "conditional",
+                "algoId": WIRE_ALGO, "algoClOrdId": "s1234567890123456789012345678901",
+                "state": "live", "side": "sell", "posSide": "long",
+                "sz": "0.3", "tdMode": "cross",
+                "slTriggerPx": "900", "slTriggerPxType": "mark", "slOrdPx": "-1"
+            }])
+        } else {
+            serde_json::json!([])
+        };
+        before.push(RecordedGet {
+            access_key: "fixture-observer-a".into(),
+            path: "/api/v5/trade/orders-algo-pending".into(),
+            required_query: query.clone(),
+            raw_response: raw(live),
+        });
+        after.push(RecordedGet {
+            access_key: "fixture-observer-a".into(),
+            path: "/api/v5/trade/orders-algo-pending".into(),
+            required_query: query,
+            raw_response: raw(serde_json::json!([])),
+        });
     }
     feed.expect_causal_algo_inventory(WIRE_ALGO, before, after);
     feed.expect_post(RecordedPost {
@@ -685,7 +682,7 @@ async fn pc_07_recorded_signed_http_cancel_ack_readback_and_sql_receipt() {
     let old_feed = feed.clone();
     let delayed_get = tokio::spawn(async move {
         let request = reqwest::Client::new()
-            .get("https://www.okx.com/api/v5/trade/orders-algo-pending?instType=SWAP&ordType=conditional&limit=100")
+            .get("https://www.okx.com/api/v5/trade/orders-algo-pending?ordType=conditional&limit=100")
             .header("OK-ACCESS-KEY", "fixture-observer-a")
             .build()
             .unwrap();

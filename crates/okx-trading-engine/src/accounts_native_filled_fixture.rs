@@ -1108,47 +1108,44 @@ pub(super) fn cleanup_stop_with_peers(
         .fill_partition();
     let mut before = vec![];
     let mut after = vec![];
-    for kind in ["SWAP", "FUTURES"] {
-        for order_type in [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ] {
-            let query = vec![
-                ("instType".into(), kind.into()),
-                ("ordType".into(), order_type.into()),
-                ("limit".into(), "100".into()),
-            ];
-            let page = |data| RecordedGet {
-                access_key: "fixture-observer-a".into(),
-                path: "/api/v5/trade/orders-algo-pending".into(),
-                required_query: query.clone(),
-                raw_response: envelope(data),
-            };
-            let row = |(id, client, quantity): (&str, &str, &str)| {
-                json!({
-                    "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
-                    "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
-                    "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
-                })
-            };
-            let remaining: Vec<_> = if kind == product && order_type == "conditional" {
-                peers.iter().copied().map(row).collect()
-            } else {
-                vec![]
-            };
-            let mut original = remaining.clone();
-            if kind == product && order_type == "conditional" {
-                original.push(row(stop));
-            }
-            before.push(page(json!(original)));
-            after.push(page(json!(remaining)));
+    for order_type in [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ] {
+        let query = vec![
+            ("ordType".into(), order_type.into()),
+            ("limit".into(), "100".into()),
+        ];
+        let page = |data| RecordedGet {
+            access_key: "fixture-observer-a".into(),
+            path: "/api/v5/trade/orders-algo-pending".into(),
+            required_query: query.clone(),
+            raw_response: envelope(data),
+        };
+        let row = |(id, client, quantity): (&str, &str, &str)| {
+            json!({
+                "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
+                "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "sz":quantity,"slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
+            })
+        };
+        let remaining: Vec<_> = if order_type == "conditional" {
+            peers.iter().copied().map(row).collect()
+        } else {
+            vec![]
+        };
+        let mut original = remaining.clone();
+        if order_type == "conditional" {
+            original.push(row(stop));
         }
+        before.push(page(json!(original)));
+        after.push(page(json!(remaining)));
     }
     feed.expect_causal_algo_inventory(algo_id, before, after);
     feed.expect_current_public_clock();

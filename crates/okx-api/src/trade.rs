@@ -540,24 +540,6 @@ pub struct PendingProtectiveAlgoInventory {
     pub samples: Vec<PendingProtectiveAlgoSample>,
 }
 
-/// Read-only account-wide Futures/SWAP census, not a protection-only sample.
-/// A pending non-protective algo may open risk without an ordinary live order.
-/// More than one page in any scope yields INCOMPLETE, not a false empty source.
-/// The risk evidence retains every returned row; only the separate
-/// diagnostic protective inventory is sample-limited.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PendingDerivativeAlgoRiskInventory {
-    pub schema: &'static str,
-    pub instrument_types: &'static str,
-    pub order_types: &'static str,
-    pub scopes_checked: usize,
-    pub rows: usize,
-    pub complete_within_bound: bool,
-    /// Earliest actual REST response receipt across all scopes; zero on synthetic test data.
-    pub received_at_ms: u64,
-    pub samples: Vec<PendingProtectiveAlgoSample>,
-}
-
 /** Account-wide pending OKX algo orders across all documented instrument types.
  * An absent instType parameter is a venue account-wide query; a full page is
  * incomplete because subsequent pages have not been enumerated.
@@ -673,107 +655,6 @@ fn inventory_wait(until: Instant) -> Result<Duration, OkxError> {
         .ok_or_else(|| OkxError::Clock("ALGO_INVENTORY_ADMISSION_EXPIRED".into()))
 }
 
-async fn read_derivative_scope(
-    client: OkxRestClient,
-    kind: String,
-    order_type: String,
-    admission_deadline: Instant,
-) -> Result<ReceiptedDerivativeScope, OkxError> {
-    let rows: Vec<PendingAlgoOrderDetails> = client
-        .private_get_until(
-            ALGO_PENDING_PATH,
-            &[
-                ("ordType", order_type.clone()),
-                ("instType", kind.clone()),
-                ("limit", PROTECTIVE_ALGO_PAGE_LIMIT.to_string()),
-            ],
-            admission_deadline,
-        )
-        .await?;
-    Ok((
-        (kind, order_type, rows),
-        jiff::Timestamp::now().as_millisecond().max(1) as u64,
-    ))
-}
-type ReceiptedDerivativeScope = ((String, String, Vec<PendingAlgoOrderDetails>), u64);
-fn receipted_derivative_inventory(
-    responses: Vec<ReceiptedDerivativeScope>,
-) -> Result<PendingDerivativeAlgoRiskInventory, OkxError> {
-    let earliest = responses
-        .iter()
-        .map(|(_, received)| *received)
-        .min()
-        .unwrap_or(0);
-    let mut batches = responses
-        .into_iter()
-        .map(|(batch, _)| batch)
-        .collect::<Vec<_>>();
-    batches.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let mut result = normalize_derivative_algo_risk_inventory(batches)?;
-    result.received_at_ms = earliest;
-    Ok(result)
-}
-fn normalize_derivative_algo_risk_inventory(
-    batches: Vec<(String, String, Vec<PendingAlgoOrderDetails>)>,
-) -> Result<PendingDerivativeAlgoRiskInventory, OkxError> {
-    let mut ids = BTreeSet::<String>::new();
-    let mut seen = BTreeSet::<(String, String)>::new();
-    let mut rows_total = 0_usize;
-    let mut complete = true;
-    let mut samples = Vec::new();
-    for (instrument_type, order_type, rows) in batches {
-        if !matches!(instrument_type.as_str(), "SWAP" | "FUTURES")
-            || !DERIVATIVE_ALGO_TYPES.contains(&order_type.as_str())
-            || !seen.insert((instrument_type.clone(), order_type.clone()))
-            || rows.len() > PROTECTIVE_ALGO_PAGE_LIMIT
-        {
-            return Err(OkxError::Response(
-                "invalid or repeated derivatives risk algo query scope".to_owned(),
-            ));
-        }
-        if rows.len() == PROTECTIVE_ALGO_PAGE_LIMIT {
-            complete = false;
-        }
-        for item in rows {
-            if item.instrument_type != instrument_type
-                || item.order_type != order_type
-                || item.algo_order_id.is_empty()
-                || item.instrument_id.is_empty()
-                || !matches!(item.state.as_str(), "live" | "pause")
-                || !ids.insert(item.algo_order_id.clone())
-            {
-                return Err(OkxError::Response(
-                    "inconsistent or duplicate derivatives pending algo".to_owned(),
-                ));
-            }
-            rows_total += 1;
-            samples.push(PendingProtectiveAlgoSample {
-                instrument_type: PendingAlgoInstrumentType::parse(&item.instrument_type)?,
-                instrument_id: item.instrument_id,
-                algo_order_id: item.algo_order_id,
-                client_order_id: item.client_order_id,
-                order_type: item.order_type,
-                state: item.state,
-            });
-        }
-    }
-    if seen.len() != DERIVATIVE_ALGO_TYPES.len() * 2 {
-        return Err(OkxError::Response(
-            "one or more derivatives pending algo categories are missing".to_owned(),
-        ));
-    }
-    Ok(PendingDerivativeAlgoRiskInventory {
-        schema: "okx.pending-derivative-risk-algos/v1",
-        instrument_types: "SWAP,FUTURES",
-        order_types: "conditional,oco,trigger,move_order_stop,chase,iceberg,twap,smart_iceberg",
-        scopes_checked: seen.len(),
-        rows: rows_total,
-        complete_within_bound: complete,
-        received_at_ms: 0,
-        samples,
-    })
-}
-
 fn normalize_protective_algo_inventory(
     batches: Vec<(String, String, Vec<PendingAlgoOrderDetails>)>,
 ) -> Result<PendingProtectiveAlgoInventory, OkxError> {
@@ -879,59 +760,6 @@ impl TradeApi {
             .rate_budget()
             .check_private_batch(ALGO_PENDING_PATH, scopes, until)
             .map_err(|evidence| OkxError::RateLimited { evidence })
-    }
-
-    /// Native read-only derivatives risk inventory, including all algo
-    /// categories capable of creating future exposure. Separate from the
-    /// cheaper conditional/OCO-only protection inventory for normal preflight.
-    pub async fn pending_derivative_risk_algos(
-        &self,
-    ) -> Result<PendingDerivativeAlgoRiskInventory, OkxError> {
-        // Ordinary callers retain the existing five-second bounded inventory.
-        self.pending_derivative_risk_algos_until(Instant::now() + Duration::from_millis(5_000))
-            .await
-    }
-
-    /// Source-backed admission shares the trade owner's ORIGINAL deadline
-    /// across all 16 authenticated scopes. Do not replace it with an
-    /// internal five-second window: LOCAL/no-send rate admission can otherwise
-    /// reject a fully authorized census before its caller's deadline.
-    /// This grants no venue POST and never retries a sent HTTP request.
-    pub async fn pending_derivative_risk_algos_until(
-        &self,
-        admission_deadline: Instant,
-    ) -> Result<PendingDerivativeAlgoRiskInventory, OkxError> {
-        use futures_util::{StreamExt, TryStreamExt, stream};
-        let scopes = ["SWAP", "FUTURES"]
-            .into_iter()
-            .flat_map(|kind| {
-                DERIVATIVE_ALGO_TYPES
-                    .iter()
-                    .map(move |order_type| (kind, *order_type))
-            })
-            .collect::<Vec<_>>();
-        self.check_inventory_budget(scopes.len(), admission_deadline)?;
-        // One total admission budget for the entire risk inventory, not
-        // another 2.5 seconds for every parallel scope. The same signed
-        // GETs and parser are used: only local no-send defers can wait.
-        // After HELD, the central causal fence still independently limits
-        // this read and rejects it if too slow.
-        let calls = scopes
-            .into_iter()
-            .map(|(kind, order_type)| {
-                read_derivative_scope(
-                    self.client.clone(),
-                    kind.to_owned(),
-                    order_type.to_owned(),
-                    admission_deadline,
-                )
-            })
-            .collect::<Vec<_>>();
-        let responses = stream::iter(calls)
-            .buffer_unordered(4)
-            .try_collect::<Vec<_>>()
-            .await?;
-        receipted_derivative_inventory(responses)
     }
 
     /// Signed account-wide GET census of every documented pending algo type,
@@ -1622,14 +1450,11 @@ mod tests {
         .expect("fixture")
     }
 
-    fn all_derivative_scopes() -> Vec<(String, String, Vec<PendingAlgoOrderDetails>)> {
-        ["SWAP", "FUTURES"]
+    fn all_account_scopes() -> Vec<(String, Vec<PendingAlgoOrderDetails>, u64)> {
+        DERIVATIVE_ALGO_TYPES
             .iter()
-            .flat_map(|instrument| {
-                DERIVATIVE_ALGO_TYPES
-                    .iter()
-                    .map(move |kind| ((*instrument).to_owned(), (*kind).to_owned(), Vec::new()))
-            })
+            .enumerate()
+            .map(|(i, kind)| ((*kind).to_owned(), Vec::new(), 1000 + i as u64))
             .collect()
     }
 
@@ -1643,84 +1468,64 @@ mod tests {
 
     #[test]
     fn derivative_inventory_retains_earliest_scope_receipt() {
-        let responses = all_derivative_scopes()
-            .into_iter()
-            .enumerate()
-            .map(|(i, batch)| (batch, 1000 + i as u64))
-            .collect();
-        let inventory = receipted_derivative_inventory(responses).unwrap();
-        assert!(inventory.complete_within_bound);
-        assert_eq!(inventory.scopes_checked, 16);
+        let inventory = normalize_account_algo_risk_inventory(all_account_scopes()).unwrap();
+        assert!(inventory.is_complete());
+        assert_eq!(inventory.scopes_checked, 8);
         assert_eq!(inventory.received_at_ms, 1000);
     }
 
     #[test]
     fn derivatives_risk_census_covers_non_protective_algos_without_phantom_zero() {
-        let mut all = all_derivative_scopes();
-        assert_eq!(all.len(), 16);
+        let mut all = all_account_scopes();
         all.iter_mut()
-            .find(|(_, kind, _)| kind == "twap")
+            .find(|(kind, _, _)| kind == "twap")
             .unwrap()
-            .2
+            .1
             .push(pending_algo("twap_01", "twap", "SWAP"));
-        let inv = normalize_derivative_algo_risk_inventory(all.clone()).unwrap();
-        assert_eq!(inv.scopes_checked, 16);
+        let inv = normalize_account_algo_risk_inventory(all.clone()).unwrap();
+        assert_eq!(inv.scopes_checked, 8);
         assert_eq!(inv.rows, 1);
-        assert!(inv.complete_within_bound);
+        assert_eq!(inv.derivative_rows(), 1);
+        assert!(inv.is_complete());
         assert_eq!(inv.samples[0].order_type, "twap");
         all.pop();
-        assert!(normalize_derivative_algo_risk_inventory(all).is_err());
+        assert!(normalize_account_algo_risk_inventory(all).is_err());
     }
 
     #[test]
     fn risk_inventories_retain_every_returned_algo_beyond_diagnostic_sample_limit() {
-        let mut derivatives = all_derivative_scopes();
-        let rows = (0..=PROTECTIVE_ALGO_SAMPLE_LIMIT)
+        let mut account = all_account_scopes();
+        account[0].1 = (0..=PROTECTIVE_ALGO_SAMPLE_LIMIT)
             .map(|i| pending_algo(&format!("algo_{i}"), "conditional", "SWAP"))
-            .collect::<Vec<_>>();
-        derivatives[0].2 = rows;
-        let mut account = DERIVATIVE_ALGO_TYPES
-            .iter()
-            .map(|kind| ((*kind).to_owned(), Vec::new(), 1000_u64))
-            .collect::<Vec<_>>();
-        account[0].1 = derivatives[0].2.clone();
-        let derivatives = normalize_derivative_algo_risk_inventory(derivatives).unwrap();
+            .collect();
         let account = normalize_account_algo_risk_inventory(account).unwrap();
-        for (complete, count, evidence) in [
-            (
-                derivatives.complete_within_bound,
-                derivatives.rows,
-                derivatives.samples,
-            ),
-            (account.complete_within_bound, account.rows, account.samples),
-        ] {
-            assert!(complete);
-            assert_eq!(count, PROTECTIVE_ALGO_SAMPLE_LIMIT + 1);
-            assert_eq!(evidence.len(), count);
-            assert_eq!(
-                evidence.last().unwrap().algo_order_id,
-                format!("algo_{PROTECTIVE_ALGO_SAMPLE_LIMIT}")
-            );
-        }
+        assert!(account.is_complete());
+        assert_eq!(account.rows, PROTECTIVE_ALGO_SAMPLE_LIMIT + 1);
+        assert_eq!(account.derivative_rows(), account.rows);
+        assert_eq!(account.samples.len(), account.rows);
+        assert_eq!(
+            account.samples.last().unwrap().algo_order_id,
+            format!("algo_{PROTECTIVE_ALGO_SAMPLE_LIMIT}")
+        );
     }
 
     #[test]
     fn derivatives_risk_census_rejects_duplicates_and_full_pages() {
-        let mut all = all_derivative_scopes();
-        all[0].2 = (0..PROTECTIVE_ALGO_PAGE_LIMIT)
+        let mut all = all_account_scopes();
+        all[0].1 = (0..PROTECTIVE_ALGO_PAGE_LIMIT)
             .map(|i| pending_algo(&format!("algo_{i}"), "conditional", "SWAP"))
             .collect();
-        let inv = normalize_derivative_algo_risk_inventory(all.clone()).unwrap();
-        assert!(!inv.complete_within_bound);
+        let inv = normalize_account_algo_risk_inventory(all.clone()).unwrap();
+        assert!(!inv.is_complete());
         assert_eq!(inv.rows, PROTECTIVE_ALGO_PAGE_LIMIT);
-        all[0].2.push(pending_algo("extra", "conditional", "SWAP"));
-        assert!(normalize_derivative_algo_risk_inventory(all).is_err());
-        let mut dupe = all_derivative_scopes();
+        all[0].1.push(pending_algo("extra", "conditional", "SWAP"));
+        assert!(normalize_account_algo_risk_inventory(all).is_err());
+        let mut dupe = all_account_scopes();
         dupe[0]
-            .2
+            .1
             .push(pending_algo("shared", "conditional", "SWAP"));
-        dupe[1].2.push(pending_algo("shared", "oco", "SWAP"));
-        assert!(normalize_derivative_algo_risk_inventory(dupe).is_err());
+        dupe[1].1.push(pending_algo("shared", "oco", "FUTURES"));
+        assert!(normalize_account_algo_risk_inventory(dupe).is_err());
     }
 
     #[test]

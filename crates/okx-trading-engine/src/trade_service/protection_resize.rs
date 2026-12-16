@@ -546,11 +546,7 @@ async fn retire_exhausted_stop(
         }
         let venue_at = canceled_stop_without_child(opening, old, &live, source_request.venue_at)?;
         let detail_at = now();
-        let inventory = r
-            .observer
-            .pending_derivative_risk_algos()
-            .await
-            .map_err(err)?;
+        let inventory = r.observer.pending_account_algo_risk().await.map_err(err)?;
         let snapshot = r
             .observer
             .snapshot_after_held_until(deadline())
@@ -561,9 +557,7 @@ async fn retire_exhausted_stop(
             .as_millisecond();
         let inventory_at = i64::try_from(inventory.received_at_ms)
             .map_err(|_| "PROTECTION_RETIREMENT_TIME_UNVERIFIED")?;
-        if !inventory.complete_within_bound
-            || inventory.scopes_checked != 16
-            || inventory.rows != inventory.samples.len()
+        if !inventory.is_complete()
             || inventory
                 .samples
                 .iter()
@@ -574,6 +568,7 @@ async fn retire_exhausted_stop(
                     .iter()
                     .filter(|a| {
                         a.algo_order_id == *algo
+                            && a.instrument_type.is_derivative()
                             && a.instrument_id == *instrument
                             && a.client_order_id == *client
                             && a.state == "live"
