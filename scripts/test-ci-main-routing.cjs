@@ -1199,7 +1199,9 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     ['Serial native account catalog and writer-termination regressions', "matrix.suite == 'engine'"],
     ['Serial terminal release source-frontier regression', "matrix.suite == 'engine'"],
     ['Engine rejects Research owner attempts to mutate Native finance', "matrix.suite == 'engine'"],
-    ['Worker library regression and actual IPC child', "matrix.suite == 'research'"],
+    ['Worker library regression', "matrix.suite == 'research'"],
+    ['Previous Research catalog through MCP with Engine absent', "matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'"],
+    ['Install locked Research catalog transport dependencies', "matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'"],
     ['K9 worker two-heavy cancellation latency evidence', "matrix.suite == 'research'"],
     ['Upload K9 native latency evidence', "matrix.suite == 'research'"],
   ]) assert.ok(regression.includes(`      - name: ${name}\n        if: ${scope}\n`), `NATIVE_REGRESSION_SUITE:${name}`);
@@ -1232,10 +1234,11 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'NATIVE_REGRESSION_MUST_REQUIRE_POSITIVE_TEST_COUNT_PER_PACKAGE');
   assert.match(packageRegression, /NATIVE_REGRESSION_PACKAGE_ZERO_EXECUTED_TESTS_\$package/,
     'NATIVE_REGRESSION_MUST_DENY_ZERO_EXECUTED_PACKAGE');
-  const fullIpc = regression.split('      - name: Worker library regression and actual IPC child\n')[1]
-    ?.split('      - name: Engine rejects Research owner attempts to mutate Native finance\n')[0];
-  assert.ok(fullIpc, 'FULL_RESEARCH_IPC_STEP_REQUIRED');
-  assert.ok(fullIpc.includes('cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2'), 'FULL_RESEARCH_LIBTEST_TIMING_REQUIRED');
+  const fullWorker = namedStep('trading_engine_regressions_windows', 'Worker library regression');
+  const fullIpc = namedStep('trading_engine_isolation_windows', 'Research real IPC child contracts on full Windows');
+  assert.match(fullIpc, /^        if: needs\.component_impact\.outputs\.component_scope != 'engine'$/m,
+    'FULL_RESEARCH_IPC_SCOPE_MUST_MATCH_ORIGINAL_MATRIX');
+  assert.ok(fullWorker.includes('cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2'), 'FULL_RESEARCH_LIBTEST_TIMING_REQUIRED');
   for (const [id, name, condition, artifact] of [
     ['trading_engine_isolation_windows', 'Upload isolation Cargo unit timing reports', 'always()', 'windows-isolation-cargo-timings'],
     ['trading_engine_regressions_windows', 'Upload full Research Cargo unit timing reports', "always() && matrix.suite == 'research'", 'windows-full-research-cargo-timings'],
@@ -1282,7 +1285,25 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'research_starts_only_after_finite_supervisor_job_receipt',
     'installed_research_bearer_is_pinned_to_control_edge_origin',
   ]) assert.match(regression, new RegExp(witness));
-  assert.match(regression, /cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1/);
+  assert.ok(fullIpc.includes('cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1'), 'FULL_RESEARCH_IPC_EXACT_COMMAND');
+  assert.doesNotMatch(regression, /cargo test --locked -p okx-research-service --test ipc_process --timings/,
+    'FULL_RESEARCH_IPC_MUST_NOT_EXECUTE_TWICE');
+  assert.ok(isolation.indexOf('      - name: Research real IPC child contracts on full Windows') >
+    isolation.indexOf('      - name: Upload isolated MCP DO WSS Native load observation'),
+    'FULL_RESEARCH_IPC_MUST_FOLLOW_EXCLUSIVE_ENGINE_LOAD_WITNESSES');
+  const engineCatalog = namedStep('trading_engine_isolation_windows', 'Previous Research catalog through MCP with Engine absent');
+  const fullCatalog = namedStep('trading_engine_regressions_windows', 'Previous Research catalog through MCP with Engine absent');
+  assert.ok(engineCatalog.includes('if: needs.component_impact.outputs.edge_required == 'true' && needs.component_impact.outputs.component_scope == 'engine''), 'ENGINE_EDGE_CATALOG_MUST_REMAIN');
+  assert.ok(fullCatalog.includes("if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'"), 'FULL_RESEARCH_CATALOG_SCOPE');
+  for (const step of [engineCatalog, fullCatalog]) {
+    assert.ok(step.includes('cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture'), 'RESEARCH_CATALOG_EXACT_COMMAND');
+    assert.match(step, /STANDALONE_RESEARCH_MCP_WITNESS_NOT_RUN/);
+  }
+  assert.ok(regression.indexOf('      - name: Previous Research catalog through MCP with Engine absent') >
+    regression.indexOf('      - name: Worker library regression'), 'RESEARCH_CATALOG_MUST_REUSE_LIBRARY_BUILD');
+  const fullCatalogDeps = namedStep('trading_engine_regressions_windows', 'Install locked Research catalog transport dependencies');
+  assert.ok(fullCatalogDeps.includes('npm ci --prefix cloudflare/okx-mcp --ignore-scripts --no-audit --no-fund'),
+    'FULL_RESEARCH_CATALOG_REQUIRES_LOCKED_TRANSPORT');
   assert.match(regression, /cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton/);
   assert.match(regression, /Resolve-Path 'target\/debug\/okx-research-service-test-isolated\.exe'/);
   assert.match(regression, /cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture/);
@@ -2949,9 +2970,20 @@ for (const [id, command] of [
   ['trading_engine_isolation_windows', 'cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture'],
   ['trading_engine_isolation_windows', 'cargo test --locked -p okx-trading-engine --lib accounts::native_trade_contracts::native_crash::risk_book_contract_native_os_kill_pending_fill_projects_once --timings -- --exact --test-threads 1'],
   ['trading_engine_regressions_windows', 'cargo test --locked -p okx-research-service --lib --timings -- --skip analytics::cpu_executor::heavy_fixtures::two_heavy_research_jobs_ingestion_stop_and_cancel_latency --test-threads 2'],
-  ['trading_engine_regressions_windows', 'cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1'],
+  ['trading_engine_isolation_windows', 'cargo test --locked -p okx-research-service --test ipc_process --timings -- --nocapture --test-threads 1'],
+  ['trading_engine_regressions_windows', 'cargo test --locked -p okx-research-service --lib edge_runtime::standalone_mcp_tests::standalone_catalog_reopens_through_real_mcp_do_websocket --timings -- --exact --ignored --nocapture'],
 ]) {
   assert.throws(() => validate(changeJobInput(source, id, command, command.replace(' --timings', '')), workflows), 'TIMING_MUST_NOT_SILENTLY_DISAPPEAR:' + id);
+}
+for (const [id, name, before, after] of [
+  ['trading_engine_isolation_windows', 'Previous Research catalog through MCP with Engine absent', "if: needs.component_impact.outputs.edge_required == 'true' && needs.component_impact.outputs.component_scope == 'engine'", "if: needs.component_impact.outputs.edge_required == 'true'"],
+  ['trading_engine_regressions_windows', 'Previous Research catalog through MCP with Engine absent', "if: matrix.suite == 'research' && needs.component_impact.outputs.edge_required == 'true'", "if: false"],
+  ['trading_engine_isolation_windows', 'Research real IPC child contracts on full Windows', "if: needs.component_impact.outputs.component_scope != 'engine'", "if: false"],
+  ['trading_engine_isolation_windows', 'Research real IPC child contracts on full Windows', 'WORKER_IPC_ALL_TEN_TESTS_REQUIRED', 'MISSING_IPC_ALLOWED'],
+]) {
+  const mutated = changeNamedStepInput(source, id, name, before, after);
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows), 'RESEARCH_WITNESS_SCHEDULE_MUST_FAIL_CLOSED');
 }
 const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
 for (const [before, after] of [
