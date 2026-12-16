@@ -941,7 +941,8 @@ fn lifecycle_failure_reason(output: &str, test: &str) -> Option<&'static str> {
     // The failed emergency Status already emits a typed protective blocker.
     // Preserve its reason without exporting intent IDs or the raw JSON.
     // Prefer this causal observation over a later assertion on "attempted".
-    if test == "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation"
+    if test
+        == "accounts::native_trade_contracts::native_filled_close::risk_book_contract_native_failed_stop_emergency_close_and_verified_remediation"
     {
         let mut blockers = section
             .lines()
