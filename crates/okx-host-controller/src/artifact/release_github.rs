@@ -215,10 +215,8 @@ impl<'a> ReleaseGitHub<'a> {
         head: &str,
         tree: &str,
     ) -> HostControlResult<String> {
-        let (main, merged) = tokio::try_join!(
-            self.main_sha(),
-            self.accepted_component_merge(head, tree),
-        )?;
+        let (main, merged) =
+            tokio::try_join!(self.main_sha(), self.accepted_component_merge(head, tree),)?;
         if merged != main {
             let comparison: RepositoryComparison = self
                 .get_json(

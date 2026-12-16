@@ -535,10 +535,7 @@ async fn process_control_batch(
                             {
                                 Ok(Ok(proof)) => Some(proof),
                                 Ok(Err(error)) => {
-                                    eprintln!(
-                                        "FINANCE_COMPATIBILITY_UNVERIFIED: {}",
-                                        error.code()
-                                    );
+                                    eprintln!("FINANCE_COMPATIBILITY_UNVERIFIED: {}", error.code());
                                     None
                                 }
                                 Err(_) => {

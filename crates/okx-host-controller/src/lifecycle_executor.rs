@@ -798,7 +798,9 @@ impl HostExecutor {
             return None;
         }
         let engine = EngineEvidence::from_status(
-            &self.agent_provenance().status_snapshot(&self.agent_binary()),
+            &self
+                .agent_provenance()
+                .status_snapshot(&self.agent_binary()),
         );
         let controller = LauncherEvidence::from_snapshot(&launcher);
         let running_sha = std::env::current_exe()
