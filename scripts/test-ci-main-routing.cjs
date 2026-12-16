@@ -1176,6 +1176,22 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const packageRegression = regression.split('      - name: Remaining native regression tests for this suite\n')[1]
     ?.split('      - name: Serial native account catalog and writer-termination regressions\n')[0];
   assert.ok(packageRegression, 'REMAINING_REGRESSION_PACKAGE_STEP_REQUIRED');
+  // Both lifecycle partitions are excluded from the broad libtest and
+  // executed exactly once, with exact positive evidence for each witness.
+  for (const required of [
+    '$lifecycleWitnesses = @($cashLifecycle + $serialLifecycle)',
+    '$cashLifecycle.Count -ne 6 -or $serialLifecycle.Count -ne 4',
+    '@($lifecycleWitnesses | Sort-Object -Unique).Count -ne 10',
+    'foreach ($testName in $lifecycleWitnesses)',
+    'cargo test --locked -p okx-trading-engine --lib -- --exact --test-threads 2 @cashLifecycle',
+    'foreach ($testName in $cashLifecycle)',
+    'NATIVE_CASH_LIFECYCLE_WITNESS_NOT_EXECUTED_$testName',
+    'NATIVE_CASH_LIFECYCLE_ALL_SIX_REQUIRED',
+    'foreach ($testName in $serialLifecycle)',
+    'cargo test --locked -p okx-trading-engine --lib $testName -- --exact --test-threads 1',
+    'NATIVE_SERIAL_LIFECYCLE_WITNESS_NOT_EXECUTED_$testName',
+  ]) assert.ok(packageRegression.includes(required), 'NATIVE_LIFECYCLE_PARTITION_REQUIRED:' + required);
+
   assert.match(packageRegression, /\$passedByTarget = \[System\.Collections\.Generic\.List\[int\]\]::new\(\)/,
     'NATIVE_REGRESSION_MUST_COUNT_ACTUALLY_EXECUTED_TESTS');
   assert.match(packageRegression, /\$line -cmatch '\^test result: ok\\\. \(\[0-9\]\+\) passed; 0 failed;'/,
@@ -2847,6 +2863,16 @@ for (const [before, after, reason] of [
   const mutated = changeJobInput(source, 'trusted_main_cache_prime', before, after);
   assert.notEqual(mutated, source, reason);
   assert.throws(() => validate(mutated, workflows), reason);
+}
+for (const [before, after] of [
+  ['--exact --test-threads 2 @cashLifecycle', '--exact --test-threads 4 @cashLifecycle'],
+  ['foreach ($testName in $lifecycleWitnesses)', 'foreach ($testName in $serialLifecycle)'],
+  ['NATIVE_CASH_LIFECYCLE_ALL_SIX_REQUIRED', 'NATIVE_CASH_LIFECYCLE_COUNT_UNCHECKED'],
+]) {
+  const mutated = changeNamedStepInput(source, 'trading_engine_regressions_windows',
+    'Remaining native regression tests for this suite', before, after);
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows), /NATIVE_LIFECYCLE_PARTITION_REQUIRED/);
 }
 const financeSeedCommand = 'cargo test --locked --no-run --lib -p okx-trade-execution -p okx-trading-engine -p okx-ipc-contracts -p okx-market-runtime';
 for (const [before, after] of [
