@@ -41,7 +41,9 @@ pub(crate) async fn capture_opening(
         let inventory = observer
             .pending_account_algo_risk_until(inventory_deadline.into_std())
             .await
-            .map_err(|_| AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into()))?;
+            .map_err(|_| {
+                AgentError::FinancialCaptureTask("ACCOUNT_ALGO_SOURCE_UNAVAILABLE".into())
+            })?;
         let last = observer.snapshot().await.map_err(|error| {
             AgentError::FinancialCaptureTask(
                 crate::source_capture::snapshot_failure_code(&error).into(),

@@ -4278,22 +4278,41 @@ impl HttpTransport for RecordedAccountHttp {
                 | "/api/v5/trade/orders-algo-pending" => {
                     if path == "/api/v5/trade/orders-algo-pending" {
                         let params = request.url().query_pairs().collect::<Vec<_>>();
-                        let category = params.iter().filter(|(k, v)| {
-                            k == "ordType"
-                                && [
-                                    "conditional", "oco", "trigger", "move_order_stop",
-                                    "chase", "iceberg", "twap", "smart_iceberg",
-                                ]
-                                .contains(&v.as_ref())
-                        }).count() == 1;
-                        let limit = params.iter().filter(|(k, v)| k == "limit" && v == "100").count() == 1;
+                        let category = params
+                            .iter()
+                            .filter(|(k, v)| {
+                                k == "ordType"
+                                    && [
+                                        "conditional",
+                                        "oco",
+                                        "trigger",
+                                        "move_order_stop",
+                                        "chase",
+                                        "iceberg",
+                                        "twap",
+                                        "smart_iceberg",
+                                    ]
+                                    .contains(&v.as_ref())
+                            })
+                            .count()
+                            == 1;
+                        let limit = params
+                            .iter()
+                            .filter(|(k, v)| k == "limit" && v == "100")
+                            .count()
+                            == 1;
                         // The opening now uses the real account-wide GET.
                         // Existing derivative census still has its exact
                         // independent product scopes until migrated.
-                        let scope = params.len() == 2 || (params.len() == 3
-                            && params.iter().filter(|(k, v)| {
-                                k == "instType" && (v == "SWAP" || v == "FUTURES")
-                            }).count() == 1);
+                        let scope = params.len() == 2
+                            || (params.len() == 3
+                                && params
+                                    .iter()
+                                    .filter(|(k, v)| {
+                                        k == "instType" && (v == "SWAP" || v == "FUTURES")
+                                    })
+                                    .count()
+                                    == 1);
                         if !category || !limit || !scope {
                             return Err(OkxError::Response(
                                 "TRANSCRIPT_ALGO_SCOPE_MISMATCH".into(),

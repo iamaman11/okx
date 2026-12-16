@@ -1302,10 +1302,12 @@ pub(crate) mod tests {
             for kind in OPENING_ALGO_CATEGORIES {
                 let data = if kind == "conditional" {
                     (0..rows)
-                        .map(|i| serde_json::json!({
-                            "instType":"SPOT","instId":"BTC-USDT",
-                            "algoId":format!("external-{i}"),"ordType":kind,"state":"live"
-                        }))
+                        .map(|i| {
+                            serde_json::json!({
+                                "instType":"SPOT","instId":"BTC-USDT",
+                                "algoId":format!("external-{i}"),"ordType":kind,"state":"live"
+                            })
+                        })
                         .collect::<Vec<_>>()
                 } else {
                     Vec::new()
