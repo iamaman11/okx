@@ -1887,8 +1887,10 @@ assert.throws(() => validate(source.replace('      - name: Test portable crates'
 assert.throws(() => validate(source.replace('      - name: Test portable crates',
   '      - run: npm ci --ignore-scripts --no-audit --no-fund\n      - name: Test portable crates'), workflows));
 assert.throws(() => validate(source.replace('        default: true', '        default: false'), workflows));
-assert.throws(() => validate(source.replace('options: [tests, release, research, both]', 'options: [tests, release, both]'), workflows),
+assert.throws(() => validate(source.replace('options: [tests, release, research, portable, both]', 'options: [tests, release, portable, both]'), workflows),
   'MANUAL_CACHE_INPUT_MUST_RETAIN_RESEARCH_CHOICE');
+assert.throws(() => validate(source.replace('options: [tests, release, research, portable, both]', 'options: [tests, release, research, both]'), workflows),
+  'MANUAL_CACHE_INPUT_MUST_RETAIN_PORTABLE_CHOICE');
 assert.throws(() => validate(source.replace('        default: both', '        default: tests'), workflows),
   'MANUAL_CACHE_PROFILE_DEFAULT_MUST_WARM_BOTH');
 for (const [id, before, after, reason] of [
