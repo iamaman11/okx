@@ -1221,7 +1221,11 @@ impl RecordedAccountHttp {
             if !row.empty_complete_page {
                 return Err("SIGNED_ALGO_SCOPE_NOT_PROVEN_EMPTY");
             }
-            proof.push(("ACCOUNT_WIDE".to_owned(), kind.to_owned(), row.digest.clone()));
+            proof.push((
+                "ACCOUNT_WIDE".to_owned(),
+                kind.to_owned(),
+                row.digest.clone(),
+            ));
         }
         Ok(proof)
     }
