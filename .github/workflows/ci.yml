@@ -9,17 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       prime_windows_cargo_cache:
-        description: 'One-time trusted main Windows Cargo test/release cache seed (no acceptance or publish)'
+        description: 'One-time trusted main Cargo cache seed (no acceptance or publish)'
         required: true
         type: boolean
         # Manual CI dispatch exists to seed the trusted main cache. The old
         # false default produced a green run with both prime jobs skipped.
         default: true
       cache_profile:
-        description: 'Select which trusted main Windows Cargo cache to warm'
+        description: 'Select which trusted main Cargo cache to warm'
         required: true
         type: choice
-        options: [tests, release, research, both]
+        options: [tests, release, research, portable, both]
         default: both
 
 concurrency:
@@ -648,6 +648,10 @@ jobs:
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && ((needs.component_impact.outputs.native_required == 'true' && needs.component_impact.outputs.research_only != 'true') || needs.component_impact.outputs.component_scope == 'edge-tools')
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -658,9 +662,19 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt, clippy
 
+      # Restore only dependencies from the explicitly seeded accepted main.
+      # Workspace units are always compiled from the checked-out source.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        id: portable-cache
         with:
-          cache-on-failure: true
+          prefix-key: v1-portable
+          shared-key: portable-tests-linux
+          cache-workspace-crates: false
+          save-if: false
+          cache-on-failure: false
+      - name: Record portable cache observation
+        shell: bash
+        run: echo 'PORTABLE_CACHE_EXACT_HIT=${{ steps.portable-cache.outputs.cache-hit }}' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -2830,8 +2844,8 @@ jobs:
         # runners here so a single profile does not launch the other runner.
         # An invalid dispatcher value must fail matrix expansion, not launch
         # both expensive Windows profiles as an accidental fallback.
-        profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '["tests"]' || inputs.cache_profile == 'release' && '["release"]' || inputs.cache_profile == 'research' && '["research"]' || inputs.cache_profile == 'both' && '["tests","release"]' || '[]') }}
-    runs-on: windows-latest
+        profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '["tests"]' || inputs.cache_profile == 'release' && '["release"]' || inputs.cache_profile == 'research' && '["research"]' || inputs.cache_profile == 'portable' && '["portable"]' || inputs.cache_profile == 'both' && '["tests","release"]' || '[]') }}
+    runs-on: ${{ matrix.profile == 'portable' && 'ubuntu-latest' || 'windows-latest' }}
     # This entire job is reachable only from explicitly dispatched, already
     # accepted main with a matching PR tree. Every other job is cache-read-only.
     cache-mode: write
@@ -2854,25 +2868,26 @@ jobs:
           if ('${{ github.ref }}' -cne 'refs/heads/main' -or
               (git rev-parse HEAD).Trim() -cne '${{ github.sha }}' -or
               @(git status --porcelain).Count -ne 0) { throw 'UNTRUSTED_CACHE_SEED_CHECKOUT' }
-      - name: Match non-incremental Windows test compiler cache keys
-        if: matrix.profile == 'tests'
+      - name: Match non-incremental test compiler cache keys
+        if: matrix.profile == 'tests' || matrix.profile == 'portable'
         shell: pwsh
         run: |
           'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
-          components: ${{ matrix.profile != 'release' && 'clippy' || '' }}
+          components: ${{ matrix.profile == 'portable' && 'rustfmt, clippy' || matrix.profile != 'release' && 'clippy' || '' }}
       - name: Pin Windows compiler cache toolchain inventory
+        if: matrix.profile != 'portable'
         shell: pwsh
         run: ./scripts/ci-pin-windows-rust.ps1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         id: prime-cache
         with:
-          prefix-key: ${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}
-          shared-key: ${{ matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}
+          prefix-key: ${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}
+          shared-key: ${{ matrix.profile == 'portable' && 'portable-tests-linux' || matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}
           cache-directories: ${{ matrix.profile == 'research' && '.okx-research-cache-provenance' || '' }}
-          cache-workspace-crates: true
+          cache-workspace-crates: ${{ matrix.profile != 'portable' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
       - name: Export trusted Windows test cache runtime credentials
@@ -2968,6 +2983,18 @@ jobs:
           'SCCACHE_GHA_VERSION=okx-research-sccache-v1' >> $env:GITHUB_ENV
           'SCCACHE_GHA_RW_MODE=READ_WRITE' >> $env:GITHUB_ENV
           'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
+      - name: Prime portable Linux dependency cache from trusted main
+        if: matrix.profile == 'portable' && steps.prime-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Identical full portable Cargo selections; compile only.
+          # The read-only Ready job still executes all tests and Clippy.
+          cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings
+          cargo test --locked --no-run --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service
+          cargo build --locked -p okx-research-service --bin okx-research-service
+          cargo test --locked --no-run -p okx-research-service --lib
+          cargo test --locked --no-run -p okx-research-service --test ipc_process
       - name: Prime Windows debug/test compiler cache from trusted main
         if: matrix.profile == 'tests'
         shell: pwsh

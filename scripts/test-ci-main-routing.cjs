@@ -22,14 +22,14 @@ const trustedCargoFreshness = fs.readFileSync(path.join(root, '..', '..', 'scrip
 const ipcProcess = fs.readFileSync(path.join(root, '..', '..', 'crates',
   'okx-research-service', 'tests', 'ipc_process.rs'), 'utf8').replaceAll('\r\n', '\n');
 const mainCacheWriter = "${{ github.ref == 'refs/heads/main' }}";
-const warmPrefix = "${{ matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
-const warmSharedKey = "${{ matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}";
+const warmPrefix = "${{ matrix.profile == 'portable' && 'v1-portable' || matrix.profile == 'tests' && 'v2-rust' || matrix.profile == 'research' && 'v3-research-sccache' || 'v1-rust' }}";
+const warmSharedKey = "${{ matrix.profile == 'portable' && 'portable-tests-linux' || matrix.profile == 'research' && 'research-service-windows' || format('trading-engine-{0}-windows', matrix.profile) }}";
 // Mixed Research+Host must keep its live transport witnesses in the owner
 // runner; Research-only executes them in the separately required IPC runner.
 const researchTransportCondition = "needs.component_impact.outputs.component_scope == 'research-host'";
 // Unknown/missing manual choices produce an empty matrix (hard CI failure),
 // never an implicit two-runner cache warmup.
-const selectedCacheMatrix = "        profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '[\"tests\"]' || inputs.cache_profile == 'release' && '[\"release\"]' || inputs.cache_profile == 'research' && '[\"research\"]' || inputs.cache_profile == 'both' && '[\"tests\",\"release\"]' || '[]') }}";
+const selectedCacheMatrix = "        profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '[\"tests\"]' || inputs.cache_profile == 'release' && '[\"release\"]' || inputs.cache_profile == 'research' && '[\"research\"]' || inputs.cache_profile == 'portable' && '[\"portable\"]' || inputs.cache_profile == 'both' && '[\"tests\",\"release\"]' || '[]') }}";
 // Full CI requires all four owner cells. Pure Engine changes use only
 // Engine/Execution; Clippy remains mandatory in the corresponding owner cell.
 const regressionSuites = ['engine', 'host', 'execution', 'research'];
@@ -288,7 +288,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.doesNotMatch(header, /^cache-mode: write$/m);
   assert.match(header, /^      prime_windows_cargo_cache:$/m);
   assert.match(header, /^        default: true$/m);
-  assert.match(header, /^      cache_profile:\n        description: 'Select which trusted main Windows Cargo cache to warm'\n        required: true\n        type: choice\n        options: \[tests, release, research, both\]\n        default: both$/m,
+  assert.match(header, /^      cache_profile:\n        description: 'Select which trusted main Cargo cache to warm'\n        required: true\n        type: choice\n        options: \[tests, release, research, portable, both\]\n        default: both$/m,
     'MANUAL_CACHE_MUST_EXPOSE_ALL_PROFILES_WITH_SAFE_BOTH_DEFAULT');
   assert.doesNotMatch(header, /recover_research_660|RECOVER_660/,
     'COMPLETED_HISTORICAL_RECOVERY_MUST_NOT_RETURN');
@@ -334,13 +334,15 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     const end = block.indexOf('\n      - ', starts[0].index + starts[0][0].length);
     const step = block.slice(starts[0].index, end < 0 ? undefined : end);
     const pin = '      - name: Pin Windows compiler cache toolchain inventory\n' +
+      (id === 'trusted_main_cache_prime' ? "        if: matrix.profile != 'portable'\n" : '') +
       '        shell: pwsh\n        run: ./scripts/ci-pin-windows-rust.ps1\n';
     assert.equal(block.split(pin).length, 2, `SINGLE_WINDOWS_TOOLCHAIN_PIN:${id}`);
     assert.ok(block.slice(0, starts[0].index).endsWith(pin), `PIN_BEFORE_NATIVE_CACHE:${id}`);
     assert.ok(block.indexOf('toolchain: 1.100.0') < block.indexOf(pin),
       `PIN_AFTER_TOOLCHAIN_INSTALL:${id}`);
     assert.ok(step.split('\n').includes(`          prefix-key: ${prefix}`), `NATIVE_CACHE_GENERATION:${id}`);
-    assert.match(step, /^          cache-workspace-crates: true$/m, `NATIVE_WORKSPACE_CACHE:${id}`);
+    const workspaceCache = id === 'trusted_main_cache_prime' ? "${{ matrix.profile != 'portable' }}" : 'true';
+    assert.ok(step.split('\n').includes(`          cache-workspace-crates: ${workspaceCache}`), `NATIVE_WORKSPACE_CACHE:${id}`);
     assert.ok(step.split('\n').includes(`          shared-key: ${shared}`), `NATIVE_CACHE_PROFILE:${id}`);
     assert.ok(step.split('\n').includes(`          save-if: ${save}`), `SCOPED_CACHE_WRITER:${id}`);
     assert.match(step, /^          cache-on-failure: false$/m);
@@ -1037,6 +1039,12 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   const linux = job('rust_tests_linux');
   const edge = job('cloudflare_mcp_contracts');
   const architecture = job('architecture_contracts');
+  assert.match(linux, /^    runs-on: ubuntu-latest$/m);
+  for (const setting of ['CARGO_PROFILE_DEV_DEBUG: 0', 'CARGO_PROFILE_TEST_DEBUG: 0', 'CARGO_INCREMENTAL: 0'])
+    assert.ok(linux.includes('      ' + setting), 'PORTABLE_PROFILE_PARITY:' + setting);
+  const portableCache = linux.slice(linux.indexOf('      - uses: Swatinem/rust-cache@'), linux.indexOf('      - name: Record portable cache observation'));
+  for (const setting of ['prefix-key: v1-portable', 'shared-key: portable-tests-linux', 'cache-workspace-crates: false', 'save-if: false', 'cache-on-failure: false'])
+    assert.ok(portableCache.includes('          ' + setting), 'PORTABLE_READ_ONLY_DEPENDENCY_CACHE:' + setting);
   assert.match(linux, /cargo fmt --all -- --check/);
   assert.ok(linux.includes("needs.component_impact.outputs.component_scope == 'edge-tools'"));
   assert.ok(linux.includes('cargo clippy --locked -p okx-bridge-mcp -p okx-cli --all-targets -- -D warnings'));
@@ -1373,6 +1381,19 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   }
   assert.match(prime, /cache-on-failure: false/);
   assert.match(prime, /matrix.profile != 'release' && 'clippy' \|\| ''/);
+  assert.ok(prime.includes("runs-on: ${{ matrix.profile == 'portable' && 'ubuntu-latest' || 'windows-latest' }}"));
+  assert.ok(prime.includes("components: ${{ matrix.profile == 'portable' && 'rustfmt, clippy' || matrix.profile != 'release' && 'clippy' || '' }}"));
+  assert.ok(prime.includes("if: matrix.profile == 'tests' || matrix.profile == 'portable'"));
+  const portableSeed = namedStep('trusted_main_cache_prime', 'Prime portable Linux dependency cache from trusted main');
+  assert.ok(portableSeed.includes("if: matrix.profile == 'portable' && steps.prime-cache.outputs.cache-hit != 'true'"));
+  for (const command of [
+    'cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings',
+    'cargo test --locked --no-run --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service',
+    'cargo build --locked -p okx-research-service --bin okx-research-service',
+    'cargo test --locked --no-run -p okx-research-service --lib',
+    'cargo test --locked --no-run -p okx-research-service --test ipc_process',
+  ]) assert.ok(portableSeed.includes(command), 'PORTABLE_SEED_GRAPH:' + command);
+  assert.ok(!portableSeed.split('\n').some(line => /^\s*cargo test /.test(line) && !line.includes('--no-run')), 'PORTABLE_SEED_MUST_NOT_EXECUTE_TESTS');
   const researchSeed = namedStep('trusted_main_cache_prime',
     'Prime Research Windows compiler cache from trusted main');
   assert.match(researchSeed, /^        if: matrix\.profile == 'research'$/m,
@@ -1891,6 +1912,14 @@ assert.throws(() => validate(source.replace("inputs.cache_profile == 'release' &
   'MANUAL_RELEASE_CACHE_PROFILE_MUST_NOT_BE_IGNORED');
 assert.throws(() => validate(source.replace("inputs.cache_profile == 'research' && '[\"research\"]'", 'false'), workflows),
   'MANUAL_RESEARCH_CACHE_PROFILE_MUST_NOT_BE_IGNORED');
+assert.throws(() => validate(source.replace("inputs.cache_profile == 'portable' && '[\"portable\"]'", 'false'), workflows),
+  'MANUAL_PORTABLE_CACHE_PROFILE_MUST_NOT_BE_IGNORED');
+assert.throws(() => validate(changeJobInput(source, 'rust_tests_linux', 'cache-workspace-crates: false', 'cache-workspace-crates: true'), workflows),
+  'PORTABLE_CACHE_MUST_NOT_RESTORE_WORKSPACE_UNITS');
+assert.throws(() => validate(changeJobInput(source, 'rust_tests_linux', 'save-if: false', 'save-if: true'), workflows),
+  'PORTABLE_READER_MUST_NOT_WRITE_CACHE');
+assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime', 'cargo test --locked --no-run -p okx-research-service --test ipc_process', 'cargo test --locked -p okx-research-service --test ipc_process'), workflows),
+  'PORTABLE_PRIME_MUST_NOT_RUN_IPC_TEST');
 assert.throws(() => validate(source.replace("inputs.cache_profile == 'both' && '[\"tests\",\"release\"]'", 'false'), workflows),
   'MANUAL_BOTH_CACHE_PROFILE_MUST_INCLUDE_RELEASE');
 assert.throws(() => validate(source.replace("|| '[]') }}", "|| '[\"tests\",\"release\"]') }}"), workflows),
@@ -2628,7 +2657,7 @@ for (const [owner, name] of [
 for (const [id, prefix, , save] of nativeCacheJobs) {
   for (const [before, after] of [
     [`prefix-key: ${prefix}`, `prefix-key: ${prefix === 'v0-rust' ? 'v1-rust' : 'v0-rust'}`],
-    ['cache-workspace-crates: true', 'cache-workspace-crates: false'],
+    [id === 'trusted_main_cache_prime' ? "cache-workspace-crates: ${{ matrix.profile != 'portable' }}" : 'cache-workspace-crates: true', 'cache-workspace-crates: false'],
     [`save-if: ${save}`, 'save-if: true'],
   ]) {
     assert.throws(() => validate(changeJobInput(source, id, before, after), workflows));
