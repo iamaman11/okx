@@ -1055,6 +1055,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_account_algo_inventory_supplies_both_counts_in_eight_signed_reads() {
+        #[derive(Default)]
+        struct AccountAlgoDelivery(std::sync::Mutex<std::collections::BTreeSet<String>>);
+        impl HttpTransport for AccountAlgoDelivery {
+            fn send(
+                &self,
+                request: reqwest::Request,
+                _deadline: Instant,
+            ) -> crate::transport::HttpSend<'_> {
+                Box::pin(async move {
+                    assert_eq!(request.method(), reqwest::Method::GET);
+                    assert_eq!(request.url().path(), "/api/v5/trade/orders-algo-pending");
+                    assert!(request.headers().contains_key("OK-ACCESS-SIGN"));
+                    let query: std::collections::BTreeMap<_, _> =
+                        request.url().query_pairs().into_owned().collect();
+                    assert_eq!(query.len(), 2);
+                    assert_eq!(query.get("limit").map(String::as_str), Some("100"));
+                    let kind = query.get("ordType").expect("required algo category");
+                    assert!(self.0.lock().unwrap().insert(kind.clone()));
+                    let data = if kind == "conditional" {
+                        serde_json::json!([
+                            {"instType":"SWAP","instId":"BTC-USDT-SWAP","algoId":"1","ordType":kind,"state":"live"},
+                            {"instType":"FUTURES","instId":"BTC-USDT-271231","algoId":"2","ordType":kind,"state":"pause"},
+                            {"instType":"SPOT","instId":"BTC-USDT","algoId":"3","ordType":kind,"state":"live"},
+                            {"instType":"MARGIN","instId":"BTC-USDT","algoId":"4","ordType":kind,"state":"live"}
+                        ])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    let body = serde_json::to_vec(&serde_json::json!({
+                        "code":"0","msg":"","data":data
+                    }))
+                    .unwrap();
+                    Ok(reply(StatusCode::OK, &body))
+                })
+            }
+        }
+        let wire = Arc::new(AccountAlgoDelivery::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(crate::config::Region::Global, false),
+            Credentials::new("key".into(), "secret".into(), "pass".into()).unwrap(),
+            RateBudget::new(),
+            wire.clone(),
+        )
+        .unwrap();
+        let inventory = crate::TradeApi::new(client)
+            .pending_account_algo_risk_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(inventory.is_complete());
+        assert_eq!(inventory.rows, 4);
+        assert_eq!(inventory.derivative_rows(), 2);
+        assert_eq!(
+            *wire.0.lock().unwrap(),
+            [
+                "conditional", "oco", "trigger", "move_order_stop",
+                "chase", "iceberg", "twap", "smart_iceberg",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+    }
+
+    #[tokio::test]
     async fn impossible_algo_census_preserves_remaining_slots_and_sends_nothing() {
         let path = "/api/v5/trade/orders-algo-pending";
         let budget = RateBudget::new().for_authenticated_user("test-user");

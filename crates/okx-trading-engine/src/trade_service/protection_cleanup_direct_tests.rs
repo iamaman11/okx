@@ -56,6 +56,7 @@ fn inventory(
     let samples = live
         .into_iter()
         .map(|(id, instrument)| PendingProtectiveAlgoSample {
+            instrument_type: okx_api::PendingAlgoInstrumentType::Swap,
             instrument_id: instrument.into(),
             algo_order_id: id.into(),
             client_order_id: "owned-protection-client".into(),

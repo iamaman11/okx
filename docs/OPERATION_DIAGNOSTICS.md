@@ -389,3 +389,18 @@ owner; later independent reopened-owner operations are not included in that
 receipt. No request count, rate limit, deadline, census scope or trading
 admission changes. Do not infer the exclusive wall-time reduction from the
 sum of concurrent waits.
+
+
+### One-shot account-wide pending-algo inspection
+
+The existing read-only `inspect-venue` command uses one account-wide pending
+algo inventory (eight signed category GETs, no `instType` filter) instead of
+separate sixteen derivative and eight account-wide GETs. Every retained row
+now preserves the exact validated signed instrument class as a Rust enum.
+The derivative count is a projection of this same inventory, not an
+independent observation. `okx.venue-opening-inventory/v2` reports the actual
+account scope count and timestamp once, with `derivative_algo_source` set to
+`ACCOUNT_WIDE`. Full pages, missing categories and invalid rows cannot prove
+flatness. No grant to trade, release or restart; `safe_to_restart` remains
+false. Independent pre-reserve, post-HELD and terminal-release census calls
+and protection cleanup retain their existing contract in this slice.

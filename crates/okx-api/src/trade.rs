@@ -491,8 +491,35 @@ pub struct PendingAlgoOrderDetails {
     pub state: String,
 }
 
+/// Exact instrument class from the signed pending-algo response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PendingAlgoInstrumentType {
+    Spot,
+    Margin,
+    Swap,
+    Futures,
+}
+
+impl PendingAlgoInstrumentType {
+    fn parse(value: &str) -> Result<Self, OkxError> {
+        match value {
+            "SPOT" => Ok(Self::Spot),
+            "MARGIN" => Ok(Self::Margin),
+            "SWAP" => Ok(Self::Swap),
+            "FUTURES" => Ok(Self::Futures),
+            _ => Err(OkxError::Response("invalid pending algo instrument type".into())),
+        }
+    }
+
+    pub fn is_derivative(self) -> bool {
+        matches!(self, Self::Swap | Self::Futures)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingProtectiveAlgoSample {
+    pub instrument_type: PendingAlgoInstrumentType,
     pub instrument_id: String,
     pub algo_order_id: String,
     pub client_order_id: String,
@@ -545,6 +572,25 @@ pub struct PendingAccountAlgoRiskInventory {
     pub samples: Vec<PendingProtectiveAlgoSample>,
 }
 
+impl PendingAccountAlgoRiskInventory {
+    /// Complete, untruncated account-wide source, never a partial page.
+    pub fn is_complete(&self) -> bool {
+        self.complete_within_bound
+            && self.scopes_checked == DERIVATIVE_ALGO_TYPES.len()
+            && self.rows == self.samples.len()
+            && self.received_at_ms > 0
+    }
+
+    /// Observed derivative rows only. Completeness is a separate source fact.
+    /// No instrument-ID suffix inference or second exchange request.
+    pub fn derivative_rows(&self) -> usize {
+        self.samples
+            .iter()
+            .filter(|row| row.instrument_type.is_derivative())
+            .count()
+    }
+}
+
 fn normalize_account_algo_risk_inventory(
     batches: Vec<(String, Vec<PendingAlgoOrderDetails>, u64)>,
 ) -> Result<PendingAccountAlgoRiskInventory, OkxError> {
@@ -586,6 +632,7 @@ fn normalize_account_algo_risk_inventory(
             }
             rows_total += 1;
             samples.push(PendingProtectiveAlgoSample {
+                instrument_type: PendingAlgoInstrumentType::parse(&item.instrument_type)?,
                 instrument_id: item.instrument_id,
                 algo_order_id: item.algo_order_id,
                 client_order_id: item.client_order_id,
@@ -699,6 +746,7 @@ fn normalize_derivative_algo_risk_inventory(
             }
             rows_total += 1;
             samples.push(PendingProtectiveAlgoSample {
+                instrument_type: PendingAlgoInstrumentType::parse(&item.instrument_type)?,
                 instrument_id: item.instrument_id,
                 algo_order_id: item.algo_order_id,
                 client_order_id: item.client_order_id,
@@ -762,6 +810,7 @@ fn normalize_protective_algo_inventory(
             total += 1;
             if samples.len() < PROTECTIVE_ALGO_SAMPLE_LIMIT {
                 samples.push(PendingProtectiveAlgoSample {
+                    instrument_type: PendingAlgoInstrumentType::parse(&item.instrument_type)?,
                     instrument_id: item.instrument_id,
                     algo_order_id: item.algo_order_id,
                     client_order_id: item.client_order_id,
@@ -1689,9 +1738,12 @@ mod tests {
             .1
             .push(pending_algo("margin-1", "twap", "MARGIN"));
         let inv = normalize_account_algo_risk_inventory(all.clone()).unwrap();
+        // The signed class is authoritative even when the instrument ID
+        // in a recorded row would suggest a different product.
         assert_eq!(inv.scopes_checked, 8);
         assert_eq!(inv.rows, 2);
-        assert!(inv.complete_within_bound);
+        assert!(inv.is_complete());
+        assert_eq!(inv.derivative_rows(), 0);
         assert_eq!(inv.received_at_ms, 1000);
         all.pop();
         assert!(normalize_account_algo_risk_inventory(all).is_err());
@@ -1715,6 +1767,20 @@ mod tests {
         }
         let second = normalize_account_algo_risk_inventory(batches.clone()).unwrap();
         assert_eq!(first, second);
+        assert!(first.is_complete());
+        assert_eq!(first.derivative_rows(), 2);
+        assert_eq!(
+            first
+                .samples
+                .iter()
+                .map(|row| row.instrument_type)
+                .collect::<Vec<_>>(),
+            [
+                PendingAlgoInstrumentType::Futures,
+                PendingAlgoInstrumentType::Swap,
+                PendingAlgoInstrumentType::Spot,
+            ]
+        );
         assert_eq!(
             first
                 .samples
@@ -1743,11 +1809,13 @@ mod tests {
         all[0].1 = (0..PROTECTIVE_ALGO_PAGE_LIMIT)
             .map(|i| pending_algo(&format!("spot-{i}"), "conditional", "SPOT"))
             .collect();
-        assert!(
-            !normalize_account_algo_risk_inventory(all.clone())
-                .unwrap()
-                .complete_within_bound
-        );
+        let incomplete = normalize_account_algo_risk_inventory(all.clone()).unwrap();
+        assert!(!incomplete.is_complete());
+        assert_eq!(incomplete.derivative_rows(), 0);
+        // No derivative rows on a full account page is not proof of flatness.
+        let mut unknown = all.clone();
+        unknown[0].1[0].instrument_type = "OPTION".into();
+        assert!(normalize_account_algo_risk_inventory(unknown).is_err());
         all[1].1.push(pending_algo("spot-0", "oco", "MARGIN"));
         assert!(normalize_account_algo_risk_inventory(all).is_err());
     }
