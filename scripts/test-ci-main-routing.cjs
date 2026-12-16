@@ -2628,15 +2628,15 @@ assert.throws(() => validate(changeJobInput(source, 'trading_engine_regressions_
   "$env:OKX_RESEARCH_LOAD_FIXTURE_EXE = (Resolve-Path 'target/debug/okx-research-load-fixture.exe').Path",
   '$env:OKX_RESEARCH_LOAD_FIXTURE_EXE = $null'), workflows),
   'ENGINE_REGRESSION_TESTS_MUST_USE_REAL_FIXTURE_PATH');
-for (const [before, after, reason] of [
-  ['NATIVE_REGRESSION_PACKAGE_ZERO_EXECUTED_TESTS_$package', 'NATIVE_REGRESSION_ZERO_TESTS_ALLOWED', 'ZERO_TEST_PACKAGE_MUST_NOT_GO_GREEN'],
-  ['Where-Object { $_ -gt 0 }', 'Where-Object { $_ -ge 0 }', 'ZERO_TEST_TARGETS_MUST_NOT_COUNT_AS_COVERAGE'],
-  ['$passedByTarget.Add([int]$Matches[1])', 'Write-Host "ignoring passed count"', 'PACKAGE_TEST_COUNTER_CANNOT_BE_SKIPPED'],
-  [windowsIpcSummary, String.raw`test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`, 'FULL_WINDOWS_IPC_NINE_CANNOT_PASS'],
-  [windowsIpcSummary, String.raw`test result: ok\. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`, 'FULL_WINDOWS_IPC_ELEVEN_CANNOT_PASS'],
-  [windowsIpcSummary, String.raw`test result: ok\. [1-9][0-9]* passed;`, 'FULL_WINDOWS_IPC_VAGUE_COUNT_CANNOT_PASS'],
+for (const [job, before, after, reason] of [
+  ['trading_engine_regressions_windows', 'NATIVE_REGRESSION_PACKAGE_ZERO_EXECUTED_TESTS_$package', 'NATIVE_REGRESSION_ZERO_TESTS_ALLOWED', 'ZERO_TEST_PACKAGE_MUST_NOT_GO_GREEN'],
+  ['trading_engine_regressions_windows', 'Where-Object { $_ -gt 0 }', 'Where-Object { $_ -ge 0 }', 'ZERO_TEST_TARGETS_MUST_NOT_COUNT_AS_COVERAGE'],
+  ['trading_engine_regressions_windows', '$passedByTarget.Add([int]$Matches[1])', 'Write-Host "ignoring passed count"', 'PACKAGE_TEST_COUNTER_CANNOT_BE_SKIPPED'],
+  ['trading_engine_isolation_windows', windowsIpcSummary, String.raw`test result: ok\. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`, 'FULL_WINDOWS_IPC_NINE_CANNOT_PASS'],
+  ['trading_engine_isolation_windows', windowsIpcSummary, String.raw`test result: ok\. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`, 'FULL_WINDOWS_IPC_ELEVEN_CANNOT_PASS'],
+  ['trading_engine_isolation_windows', windowsIpcSummary, String.raw`test result: ok\. [1-9][0-9]* passed;`, 'FULL_WINDOWS_IPC_VAGUE_COUNT_CANNOT_PASS'],
 ]) {
-  const mutated = changeJobInput(source, 'trading_engine_regressions_windows', before, after);
+  const mutated = changeJobInput(source, job, before, after);
   assert.notEqual(mutated, source, `MISSING_REGRESSION_MUTATION:${reason}`);
   assert.throws(() => validate(mutated, workflows), reason);
 }
