@@ -2249,38 +2249,35 @@ fn inventory_for_side(
     let product = okx_trade_execution::finance::LinearUsdtContract::parse(instrument)
         .unwrap()
         .fill_partition();
-    for kind in ["SWAP", "FUTURES"] {
-        for order_type in [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ] {
-            let data = if kind == product && order_type == "conditional" {
-                Value::Array(stops.iter().map(|(id, client)| json!({
-                    "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
-                    "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
-                    "sz":"0.1","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
-                })).collect())
-            } else {
-                json!([])
-            };
-            get(
-                feed,
-                "fixture-observer-a",
-                "/api/v5/trade/orders-algo-pending",
-                vec![
-                    ("instType", kind),
-                    ("ordType", order_type),
-                    ("limit", "100"),
-                ],
-                data,
-            );
-        }
+    for order_type in [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ] {
+        let data = if order_type == "conditional" {
+            Value::Array(stops.iter().map(|(id, client)| json!({
+                "instType":product,"instId":instrument,"algoId":id,"algoClOrdId":client,
+                "ordType":"conditional","state":"live","side":direction.exit(),"posSide":direction.position(),"tdMode":"cross",
+                "sz":"0.1","slTriggerPx":direction.stop(),"slTriggerPxType":"mark","slOrdPx":"-1"
+            })).collect())
+        } else {
+            json!([])
+        };
+        get(
+            feed,
+            "fixture-observer-a",
+            "/api/v5/trade/orders-algo-pending",
+            vec![
+                ("ordType", order_type),
+                ("limit", "100"),
+            ],
+            data,
+        );
     }
 }
 

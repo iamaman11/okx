@@ -1145,25 +1145,21 @@ mod tests {
                 reply(StatusCode::OK, br#"{"code":"0","msg":"","data":[]}"#),
             ));
         }
-        let first = trade
-            .pending_derivative_risk_algos_until(Instant::now() + Duration::from_secs(5))
-            .await
-            .unwrap();
-        assert_eq!(first.scopes_checked, 16);
-        assert!(first.complete_within_bound);
+        for _ in 0..2 {
+            let inventory = trade
+                .pending_account_algo_risk_until(Instant::now() + Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert_eq!(inventory.scopes_checked, 8);
+            assert!(inventory.is_complete());
+        }
         let deadline = Instant::now() + Duration::from_millis(500);
-        let derivative = trade
-            .pending_derivative_risk_algos_until(deadline)
-            .await
-            .unwrap_err();
-        let account = trade
+        let error = trade
             .pending_account_algo_risk_until(deadline)
             .await
             .unwrap_err();
-        for error in [derivative, account] {
-            assert!(matches!(error, OkxError::RateLimited { evidence }
-                if !evidence.request_sent && evidence.local_defer_ms > 0));
-        }
+        assert!(matches!(error, OkxError::RateLimited { evidence }
+            if !evidence.request_sent && evidence.local_defer_ms > 0));
         assert_eq!(wire.requests.lock().unwrap().len(), 16);
         for _ in 0..4 {
             budget.admit(&plan).unwrap();

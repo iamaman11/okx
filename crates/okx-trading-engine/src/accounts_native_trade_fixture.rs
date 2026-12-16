@@ -194,10 +194,7 @@ impl HttpTransport for ExecuteMarketBoundary {
                 gate.release.notified().await;
             }
             let last_inventory = request.url().path() == "/api/v5/trade/orders-algo-pending"
-                && request
-                    .url()
-                    .query_pairs()
-                    .any(|(k, v)| k == "instType" && v == "FUTURES")
+                && !request.url().query_pairs().any(|(k, _)| k == "instType")
                 && request
                     .url()
                     .query_pairs()

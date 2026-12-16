@@ -290,75 +290,21 @@ impl TradeService {
                     );
                     reason
                 };
-                // Inventory can span several bounded REST scopes. Read the
-                // authenticated account snapshot AFTER inventory so source
-                // freshness is checked at the final census proof, not before
-                // a potentially rate-admitted sequence of algo GETs.
-                // The last signed account mode is a routing hint only.
-                // A fresh cash-mode snapshot below requires account-wide
-                // inventory even if that hint was missing or had changed.
+                // One account-wide source per census invocation. PRE-RESERVE,
+                // post-HELD and terminal reads remain independent, with the
+                // original caller deadline and the final source-age fence.
                 let terminal_cash = release_scope.is_some_and(|s| s.cash_base.is_some());
-                let cash_hint = r
-                    .latest_snapshot
-                    .read()
-                    .await
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.account_level == "1");
-                let cash_algos = if terminal_cash || cash_hint {
-                    let inventory = r
-                        .observer
-                        .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
-                        .await
-                        .map_err(|e| report("ALGO_INVENTORY_CASH", err(e)))?;
-                    if terminal_cash
-                        && (!inventory.complete_within_bound
-                            || inventory.rows != 0
-                            || !inventory.samples.is_empty())
-                    {
-                        return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
-                    }
-                    Some(inventory)
+                let inventory = if let Some(until) = until {
+                    r.observer.pending_account_algo_risk_until(until).await
+                } else if held_received.is_some() {
+                    return Err("POST_DEADLINE_MISSING".into());
                 } else {
-                    None
-                };
-                let algos = if cash_algos.is_some() {
-                    None
-                } else if held_received.is_none() {
-                    Some(if let Some(until) = until {
-                        r.observer
-                            .pending_derivative_risk_algos_until(until)
-                            .await
-                            .map_err(|e| report("ALGO_INVENTORY_DEADLINE_OWNED", err(e)))?
-                    } else {
-                        r.observer
-                            .pending_derivative_risk_algos()
-                            .await
-                            .map_err(|e| report("ALGO_INVENTORY_NORMAL", err(e)))?
-                    })
-                } else {
-                    // POST-HELD retains the original bounded read budget.
-                    Some(
-                        r.observer
-                            .pending_derivative_risk_algos_until(
-                                until.ok_or("POST_DEADLINE_MISSING")?,
-                            )
-                            .await
-                            .map_err(|e| report("ALGO_INVENTORY_POST_HELD", err(e)))?,
-                    )
-                };
-                let (algo_complete, algo_received, algo_samples) = match (&algos, &cash_algos) {
-                    (Some(a), None) => (
-                        a.complete_within_bound && a.rows == a.samples.len(),
-                        a.received_at_ms,
-                        &a.samples,
-                    ),
-                    (None, Some(a)) => (
-                        a.complete_within_bound && a.rows == a.samples.len(),
-                        a.received_at_ms,
-                        &a.samples,
-                    ),
-                    _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
-                };
+                    r.observer.pending_account_algo_risk().await
+                }
+                .map_err(|e| report("ALGO_INVENTORY_ACCOUNT", err(e)))?;
+                if terminal_cash && (!inventory.is_complete() || inventory.rows != 0) {
+                    return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
+                }
                 let snapshot_start = Instant::now();
                 let snapshot = if let Some(witness) = selected {
                     verify_post_held_selected(
@@ -412,7 +358,7 @@ impl TradeService {
                     terminal = terminal_release.is_some(),
                     "census sources acquired"
                 );
-                if !algo_complete || snapshot.account_uid_fingerprint != c.uid_fingerprint {
+                if !inventory.is_complete() || snapshot.account_uid_fingerprint != c.uid_fingerprint {
                     return Err("COHORT_EVIDENCE_INCOMPLETE".into());
                 }
                 // Use only the selected account's authenticated snapshot from
@@ -428,9 +374,9 @@ impl TradeService {
                     _ => None,
                 };
                 // This is the earliest REST response across every pending
-                // derivative-algo scope. Complete coverage is insufficient
+                // account-wide algo category. Complete coverage is insufficient
                 // if the underlying source timestamp is absent or stale.
-                let mut algo_source_floor = verified_algo_source_time(algo_received, now())
+                let mut algo_source_floor = verified_algo_source_time(inventory.received_at_ms, now())
                     .map_err(|e| report("ALGO_SOURCE_FRESHNESS", e))?;
                 let mut managed_algos = std::collections::BTreeSet::new();
                 // Native reads all local obligations and financial facts in
@@ -464,30 +410,14 @@ impl TradeService {
                 if terminal_cash && !cash_protections.is_empty() {
                     return Err("SPOT_TERMINAL_ACCOUNT_ALGOS_UNRESOLVED".into());
                 }
-                // Even before the first local cash intent, a cash account
-                // may have external SPOT algos. The fresh signed mode and
-                // retained SQL cash intents independently require full scope.
-                let active_cash_algos = if cash_algos.is_none()
+                // Cash ownership proofs are still required by the current
+                // signed account mode or retained local cash obligations.
+                // All other external algo rows also participate in the
+                // complete managed-ID comparison below.
+                if !terminal_cash
                     && (snapshot.account_level == "1" || !native_census.cash_intents.is_empty())
                 {
-                    Some(
-                        r.observer
-                            .pending_account_algo_risk_until(until.unwrap_or_else(deadline))
-                            .await
-                            .map_err(err)?,
-                    )
-                } else {
-                    None
-                };
-                let whole_account_algos = cash_algos.as_ref().or(active_cash_algos.as_ref());
-                if let Some(inventory) = whole_account_algos.filter(|_| !terminal_cash) {
                     let read_deadline = until.unwrap_or_else(deadline);
-                    if !inventory.complete_within_bound || inventory.rows != inventory.samples.len()
-                    {
-                        return Err("COHORT_SPOT_ALGO_INVENTORY_INCOMPLETE".into());
-                    }
-                    algo_source_floor = algo_source_floor
-                        .min(verified_algo_source_time(inventory.received_at_ms, now())?);
                     let cash_balances = super::recovery::recovery_cash_balances(
                         &snapshot.balance,
                         &cash_protections,
@@ -530,8 +460,7 @@ impl TradeService {
                     }
                     cash_reads.push(digest(&cash_balances)?);
                 }
-                let algo_samples =
-                    whole_account_algos.map_or(algo_samples, |inventory| &inventory.samples);
+                let algo_samples = &inventory.samples;
                 // Identifiers here are populated ONLY after the independently
                 // observed venue position, SQL lots, central reserve and
                 // verified protective algo have been matched.
@@ -690,7 +619,6 @@ impl TradeService {
                 if let Some(base) = release_scope.and_then(|scope| scope.cash_base) {
                     if !cash_release_matched
                         || !snapshot.pending_orders.is_empty()
-                        || cash_algos.is_none()
                     {
                         return Err("SPOT_TERMINAL_ACCOUNT_OBLIGATIONS_UNRESOLVED".into());
                     }
@@ -774,7 +702,8 @@ impl TradeService {
                 // content proof as the account and conditional-order reads.
                 let data = digest(&(
                     &snapshot,
-                    &algos,
+                    &inventory,
+                    &cash_reads,
                     &local_intent_digest,
                     &native_census.cash_intents,
                     financial.0.source_as_of,
@@ -782,14 +711,6 @@ impl TradeService {
                     &financial.0.drawdown_ratio,
                     &financial.1,
                 ))?;
-                let data = match (&cash_algos, &active_cash_algos) {
-                    (Some(inventory), None) if terminal_cash => digest(&(&data, inventory))?,
-                    (Some(inventory), None) | (None, Some(inventory)) => {
-                        digest(&(&data, inventory, &cash_reads))?
-                    }
-                    (None, None) => data,
-                    _ => return Err("COHORT_ALGO_SOURCE_SCOPE_INVALID".into()),
-                };
                 // Exactly matched native positions, venue orders and
                 // protection algos are already covered by independently held
                 // central RiskBook reservations. External occupancy is zero
@@ -956,6 +877,7 @@ fn verify_cash_pending_stop(
         .next()
         .ok_or("COHORT_SPOT_PROTECTION_NOT_PENDING")?;
     if matching.next().is_some()
+        || sample.instrument_type != okx_api::PendingAlgoInstrumentType::Spot
         || sample.instrument_id != instrument
         || sample.client_order_id != client
         || sample.order_type != "conditional"

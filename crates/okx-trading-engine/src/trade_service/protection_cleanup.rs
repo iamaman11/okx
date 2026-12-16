@@ -189,7 +189,7 @@ struct ProtectionCleanupIdentity<'a> {
     expected_uid: &'a str,
 }
 struct ProtectionCleanupObservation<'a> {
-    inventory: &'a okx_api::PendingDerivativeAlgoRiskInventory,
+    inventory: &'a okx_api::PendingAccountAlgoRiskInventory,
     uid: &'a str,
     position_received_at_ms: i64,
     positions: &'a [(String, String)],
@@ -221,9 +221,7 @@ fn evaluate_cleanup_readback(
     if observed.uid != target.expected_uid {
         return Err(CleanupBlocker::WrongAccount);
     }
-    if !observed.inventory.complete_within_bound
-        || observed.inventory.scopes_checked != 16
-        || observed.inventory.rows != observed.inventory.samples.len()
+    if !observed.inventory.is_complete()
     {
         return Err(CleanupBlocker::IncompleteSource);
     }
@@ -247,7 +245,7 @@ fn evaluate_cleanup_readback(
         .iter()
         .find(|a| a.algo_order_id == target.algo_id)
     {
-        if algo.instrument_id != target.instrument_id {
+        if !algo.instrument_type.is_derivative() || algo.instrument_id != target.instrument_id {
             return Err(CleanupBlocker::WrongAlgoInstrument);
         }
         return Err(CleanupBlocker::LiveAlgo);
@@ -317,7 +315,7 @@ async fn observe_protection_cleanup_sources(
     trace: Option<(&ProtectionOperationTrace, CleanupOrderFacts<'_>)>,
 ) -> Result<(), String> {
     let inventory = observer
-        .pending_derivative_risk_algos()
+        .pending_account_algo_risk()
         .await
         .map_err(err)?;
     let snapshot = observer
@@ -461,12 +459,10 @@ pub(super) async fn cleanup_flat_protection(
 
     let inventory = deps
         .observer
-        .pending_derivative_risk_algos()
+        .pending_account_algo_risk()
         .await
         .map_err(err)?;
-    if !inventory.complete_within_bound
-        || inventory.scopes_checked != 16
-        || inventory.rows != inventory.samples.len()
+    if !inventory.is_complete()
     {
         return Err("ALGO_INVENTORY_INCOMPLETE".into());
     }
@@ -478,7 +474,7 @@ pub(super) async fn cleanup_flat_protection(
         trace_cleanup(&deps, facts, ProtectionTraceEvent::NoLiveStop);
         return Ok(());
     };
-    if live.instrument_id != facts.instrument_id {
+    if !live.instrument_type.is_derivative() || live.instrument_id != facts.instrument_id {
         return Err("PROTECTION_CLEANUP_ALGO_INSTRUMENT_MISMATCH".into());
     }
     let snapshot = deps
@@ -572,11 +568,11 @@ mod decision_tests {
             algo_id: "stop-a",
             expected_uid: "uid-a",
         };
-        let inventory = okx_api::PendingDerivativeAlgoRiskInventory {
-            schema: "okx.pending-derivative-risk-algos/v1",
-            instrument_types: "SWAP,FUTURES",
+        let inventory = okx_api::PendingAccountAlgoRiskInventory {
+            schema: "okx.pending-account-risk-algos/v1",
+            instrument_types: "SPOT,MARGIN,SWAP,FUTURES",
             order_types: "conditional,oco,trigger,move_order_stop,chase,iceberg,twap,smart_iceberg",
-            scopes_checked: 16,
+            scopes_checked: 8,
             rows: 0,
             complete_within_bound: true,
             received_at_ms: 10_001,

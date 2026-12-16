@@ -3,7 +3,7 @@ use okx_api::account::SpotCashAccountConfig;
 use okx_api::{
     AccountApi, AccountConfig, AccountHistoryApi, AccountPositionRiskSnapshot, AssetApi, FeeRate,
     InstrumentType, LeverageInfo, MarginMode, OkxError, OkxRestClient,
-    PendingAccountAlgoRiskInventory, PendingDerivativeAlgoRiskInventory,
+    PendingAccountAlgoRiskInventory,
     PendingProtectiveAlgoInventory, PositionBuilderRequest, PositionBuilderSnapshot, TradeApi,
 };
 use okx_observation::{
@@ -521,39 +521,12 @@ impl AccountBootstrapper {
         Ok(self.trade.pending_protective_algos().await?)
     }
 
-    /// Complete bounded derivatives algo enumeration for central Risk Census.
-    /// It uses the same authenticated observer client and Read permission.
-    /// A full page is marked incomplete; no retry, guessed zero or fallback.
-    pub async fn pending_derivative_risk_algos(
+    /// One complete account-wide source under the ordinary five-second budget.
+    pub async fn pending_account_algo_risk(
         &self,
-    ) -> Result<PendingDerivativeAlgoRiskInventory, AccountLedgerBootstrapError> {
-        let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
-            .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
-        Ok(self.trade.pending_derivative_risk_algos().await?)
-    }
-
-    /// A managed-position protection read must never treat a LOCAL/NO-SEND
-    /// private config rate defer as proof that a live stop is missing. Only
-    /// the authenticated read can proceed, within the caller's finite
-    /// deadline. No cached algo coverage or substitute risk authority.
-    pub async fn pending_derivative_risk_algos_until(
-        &self,
-        until: Instant,
-    ) -> Result<PendingDerivativeAlgoRiskInventory, AccountLedgerBootstrapError> {
-        if Instant::now() >= until {
-            return Err(AccountLedgerBootstrapError::SourceDeadline);
-        }
-        let (config, _) = self.observer_config_until(until).await?;
-        strict_read_only_permissions(&config.perm)
-            .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
-        tokio::time::timeout_at(
-            until.into(),
-            self.trade.pending_derivative_risk_algos_until(until),
-        )
-        .await
-        .map_err(|_| AccountLedgerBootstrapError::SourceDeadline)?
-        .map_err(AccountLedgerBootstrapError::from)
+    ) -> Result<PendingAccountAlgoRiskInventory, AccountLedgerBootstrapError> {
+        self.pending_account_algo_risk_until(Instant::now() + Duration::from_secs(5))
+            .await
     }
 
     /// Account-wide pending algo inventory using the same strict read-only

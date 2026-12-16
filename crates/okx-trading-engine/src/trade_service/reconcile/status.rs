@@ -1946,7 +1946,7 @@ impl TradeService {
             // A changing position/order during this I/O interval cannot prove
             // stable flat state; a mismatched UID or incomplete algo page denies.
             let first = r.observer.snapshot_until(deadline()).await;
-            let algos = r.observer.pending_derivative_risk_algos().await;
+            let algos = r.observer.pending_account_algo_risk().await;
             let last = r.observer.snapshot_until(deadline()).await;
             match (first, algos, last) {
                 (Ok(first), Ok(algos), Ok(last))
@@ -1963,9 +1963,7 @@ impl TradeService {
                                 .map(|p| (p.instrument_id.as_str(), p.position.as_str())),
                         )
                         .is_ok()
-                        && algos.complete_within_bound
-                        && algos.scopes_checked == 16
-                        && algos.rows == algos.samples.len()
+                        && algos.is_complete()
                         && !algos
                             .samples
                             .iter()
@@ -1980,7 +1978,7 @@ impl TradeService {
                     let release_digest_wire =
                         serde_json::to_value(&central_release).map_err(err)?;
                     let source_digest = digest(&(
-                        "protection-flat-source-proof/v1",
+                        "protection-flat-source-proof/v2",
                         &i.intent_id,
                         &i.plan_hash,
                         &first.account_uid_fingerprint,

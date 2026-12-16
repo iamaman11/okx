@@ -419,3 +419,18 @@ The existing finite empty-account test transcript accepts the two exact
 query shapes used by the current production callers; explicit causal phase
 transcripts remain exact and unchanged. Core cohort and protection
 inventory migration is separate; no claim of its speedup yet.
+
+
+### Unified trading algo inventory
+
+Every central census invocation independently reads the original signed
+account-wide eight-category inventory. The same source serves protection
+cleanup/retirement and terminal proofs. The separate sixteen-request full
+derivative reader is removed; the small protection-only diagnostic retains
+its distinct narrow contract. New risk rejects unmatched algo IDs across
+all products, and full pages remain incomplete. PRE-RESERVE, POST-HELD,
+terminal and cancellation event boundaries, original deadlines and durable
+financial owners are unchanged. Recorded sources explicitly contain eight
+raw pages; no conversion of old narrow responses or widened replay budget.
+The derivative-only read-only CLI reports its projection from the full
+source and actual eight categories in its v2 contract.

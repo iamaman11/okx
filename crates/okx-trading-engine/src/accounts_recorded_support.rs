@@ -545,6 +545,25 @@ impl Drop for CausalAlgoReadInFlight<'_> {
         phase.inflight_held_reads -= 1;
     }
 }
+fn exact_account_algo_query(query: &[(String, String)]) -> bool {
+    query.len() == 2
+        && query.iter().any(|(key, value)| key == "limit" && value == "100")
+        && query.iter().any(|(key, value)| {
+            key == "ordType"
+                && [
+                    "conditional",
+                    "oco",
+                    "trigger",
+                    "move_order_stop",
+                    "chase",
+                    "iceberg",
+                    "twap",
+                    "smart_iceberg",
+                ]
+                .contains(&value.as_str())
+        })
+}
+
 impl RecordedAccountHttp {
     pub(crate) fn status_post_boundary(
         &self,
@@ -1135,14 +1154,12 @@ impl RecordedAccountHttp {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        let Some(inst) = query.get("instType") else {
-            return;
-        };
         let Some(kind) = query.get("ordType") else {
             return;
         };
         if verified_fixture_uid(actor).is_none()
-            || !["SWAP", "FUTURES"].contains(&inst.as_str())
+            || query.len() != 2
+            || query.get("limit").map(String::as_str) != Some("100")
             || ![
                 "conditional",
                 "oco",
@@ -1158,13 +1175,13 @@ impl RecordedAccountHttp {
             return;
         }
         let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
-        let empty_complete_page = query.len() == 3
+        let empty_complete_page = query.len() == 2
             && query.get("limit").map(String::as_str) == Some("100")
             && parsed.as_ref().is_some_and(|v| {
                 v["code"] == "0" && v["data"].as_array().is_some_and(Vec::is_empty)
             });
         self.delivered_algo_scopes.lock().unwrap().insert(
-            (actor.to_owned(), inst.clone(), kind.clone()),
+            (actor.to_owned(), "ACCOUNT_WIDE".into(), kind.clone()),
             SignedAlgoDelivery {
                 received_at: Instant::now(),
                 digest: format!("{:x}", sha2::Sha256::digest(body)),
@@ -1182,29 +1199,27 @@ impl RecordedAccountHttp {
         since: Instant,
     ) -> Result<Vec<(String, String, String)>, &'static str> {
         let delivered = self.delivered_algo_scopes.lock().unwrap();
-        let mut proof = Vec::with_capacity(16);
-        for inst in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                let row = delivered
-                    .get(&(actor.to_owned(), inst.to_owned(), kind.to_owned()))
-                    .ok_or("SIGNED_ALGO_SCOPE_NOT_DELIVERED")?;
-                if row.received_at < since {
-                    return Err("SIGNED_ALGO_SCOPE_BEFORE_EVENT");
-                }
-                if !row.empty_complete_page {
-                    return Err("SIGNED_ALGO_SCOPE_NOT_PROVEN_EMPTY");
-                }
-                proof.push((inst.to_owned(), kind.to_owned(), row.digest.clone()));
+        let mut proof = Vec::with_capacity(8);
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            let row = delivered
+                .get(&(actor.to_owned(), "ACCOUNT_WIDE".to_owned(), kind.to_owned()))
+                .ok_or("SIGNED_ALGO_SCOPE_NOT_DELIVERED")?;
+            if row.received_at < since {
+                return Err("SIGNED_ALGO_SCOPE_BEFORE_EVENT");
             }
+            if !row.empty_complete_page {
+                return Err("SIGNED_ALGO_SCOPE_NOT_PROVEN_EMPTY");
+            }
+            proof.push((inst.to_owned(), kind.to_owned(), row.digest.clone()));
         }
         Ok(proof)
     }
@@ -1351,17 +1366,17 @@ impl RecordedAccountHttp {
         after: Vec<RecordedGet>,
     ) {
         let path = "/api/v5/trade/orders-algo-pending";
-        assert_eq!(before.len(), 16, "TRANSCRIPT_ALGO_PRE_SCOPE_COUNT");
-        assert_eq!(after.len(), 16, "TRANSCRIPT_ALGO_POST_SCOPE_COUNT");
+        assert_eq!(before.len(), 8, "TRANSCRIPT_ALGO_PRE_SCOPE_COUNT");
+        assert_eq!(after.len(), 8, "TRANSCRIPT_ALGO_POST_SCOPE_COUNT");
         let account = "fixture-observer-a";
-        let mut scopes = Vec::with_capacity(16);
+        let mut scopes = Vec::with_capacity(8);
         let mut seen = std::collections::BTreeSet::new();
         for page in before {
             assert_eq!(page.access_key, account, "TRANSCRIPT_ALGO_ACCOUNT");
             assert_eq!(page.path, path, "TRANSCRIPT_ALGO_ROUTE");
             let mut query = page.required_query;
             query.sort();
-            assert_eq!(query.len(), 3, "TRANSCRIPT_ALGO_QUERY_SHAPE");
+            assert!(exact_account_algo_query(&query), "TRANSCRIPT_ALGO_QUERY_SHAPE");
             assert!(
                 seen.insert(query.clone()),
                 "TRANSCRIPT_ALGO_DUPLICATE_SCOPE"
@@ -1414,7 +1429,7 @@ impl RecordedAccountHttp {
             source_received_at_ms: jiff::Timestamp::now().as_millisecond(),
         });
         trace.push(format!(
-            "event=INVENTORY_ARMED uid=account-001 actor={account} cancel_id={cancel_id} scopes=16"
+            "event=INVENTORY_ARMED uid=account-001 actor={account} cancel_id={cancel_id} scopes=8"
         ));
     }
 
@@ -1540,14 +1555,14 @@ impl RecordedAccountHttp {
         &self,
         account: &str,
         pages: Vec<RecordedGet>,
-        account_wide: bool,
+        allow_nonempty: bool,
     ) {
         const PATH: &str = "/api/v5/trade/orders-algo-pending";
         assert!(
             matches!(account, "fixture-observer-a" | "fixture-observer-b"),
             "TRANSCRIPT_STATIC_ALGO_ACCOUNT"
         );
-        let scope_count = if account_wide { 8 } else { 16 };
+        let scope_count = 8;
         assert_eq!(
             pages.len(),
             scope_count,
@@ -1560,29 +1575,10 @@ impl RecordedAccountHttp {
             assert_eq!(page.path, PATH, "TRANSCRIPT_STATIC_ALGO_ROUTE");
             let mut query = page.required_query;
             query.sort();
-            let query_len = if account_wide { 2 } else { 3 };
-            assert_eq!(query.len(), query_len, "TRANSCRIPT_STATIC_ALGO_QUERY_SHAPE");
-            if account_wide {
-                assert!(
-                    query
-                        .iter()
-                        .any(|(key, value)| key == "limit" && value == "100")
-                );
-                assert!(query.iter().any(|(key, value)| {
-                    key == "ordType"
-                        && [
-                            "conditional",
-                            "oco",
-                            "trigger",
-                            "move_order_stop",
-                            "chase",
-                            "iceberg",
-                            "twap",
-                            "smart_iceberg",
-                        ]
-                        .contains(&value.as_str())
-                }));
-            }
+            assert!(
+                exact_account_algo_query(&query),
+                "TRANSCRIPT_STATIC_ALGO_QUERY_SHAPE"
+            );
             assert!(
                 seen.insert(query.clone()),
                 "TRANSCRIPT_STATIC_ALGO_DUP_SCOPE"
@@ -1590,7 +1586,7 @@ impl RecordedAccountHttp {
             let source: serde_json::Value = serde_json::from_slice(&page.raw_response)
                 .expect("TRANSCRIPT_STATIC_ALGO_RAW_SOURCE");
             assert_eq!(source["code"], "0", "TRANSCRIPT_STATIC_ALGO_SOURCE_CODE");
-            if account_wide {
+            if allow_nonempty {
                 assert!(
                     source["data"].is_array(),
                     "TRANSCRIPT_STATIC_ALGO_SOURCE_ROWS"
@@ -1642,7 +1638,7 @@ impl RecordedAccountHttp {
     /// Replace A's exhausted page-queue model only at the observed
     /// A order ACK + B central no-send decision boundary. All prior
     /// signed pages must be EXACTLY the same empty raw inventory for
-    /// each of the sixteen scopes; neither a live stop nor a different
+    /// each of the eight account categories; neither a live stop nor a different
     /// account/query can be silently superseded. The new immutable
     /// snapshot is finite (STATIC_ALGO_READS_PER_SCOPE), not refreshed
     /// on background GET and never mutates SQL/Worker/venue state.
@@ -1664,14 +1660,14 @@ impl RecordedAccountHttp {
                 .any(|(actor, _, order_id)| actor == EXECUTOR && order_id == acknowledged_order_id),
             "TRANSCRIPT_ALGO_POST_ACK_NOT_OBSERVED"
         );
-        assert_eq!(pages.len(), 16, "TRANSCRIPT_ALGO_EVENT_SCOPE_COUNT");
+        assert_eq!(pages.len(), 8, "TRANSCRIPT_ALGO_EVENT_SCOPE_COUNT");
         let mut expected = std::collections::BTreeMap::new();
         for page in &pages {
             assert_eq!(page.access_key, ACTOR, "TRANSCRIPT_ALGO_EVENT_ACTOR");
             assert_eq!(page.path, PATH, "TRANSCRIPT_ALGO_EVENT_ROUTE");
             let mut query = page.required_query.clone();
             query.sort();
-            assert_eq!(query.len(), 3, "TRANSCRIPT_ALGO_EVENT_QUERY_SHAPE");
+            assert!(exact_account_algo_query(&query), "TRANSCRIPT_ALGO_EVENT_QUERY_SHAPE");
             assert!(
                 expected.insert(query, page.raw_response.clone()).is_none(),
                 "TRANSCRIPT_ALGO_EVENT_DUPLICATE_SCOPE"
@@ -1713,7 +1709,7 @@ impl RecordedAccountHttp {
         drop(optional);
         drop(required);
         self.causal_algo_trace.lock().unwrap().push(format!(
-            "event=POST_ACK_FLAT_ALGO_SOURCE actor={ACTOR} order_id={acknowledged_order_id} cause={event_id} retired_pages={retired_count} scopes=16 max_reads_per_scope={STATIC_ALGO_READS_PER_SCOPE}"
+            "event=POST_ACK_FLAT_ALGO_SOURCE actor={ACTOR} order_id={acknowledged_order_id} cause={event_id} retired_pages={retired_count} scopes=8 max_reads_per_scope={STATIC_ALGO_READS_PER_SCOPE}"
         ));
         retired_count
     }
@@ -1879,7 +1875,7 @@ mod causal_phase_transition_tests {
         );
     }
 
-    fn exact_query(inst_type: &str, kind: &str) -> Vec<(String, String)> {
+    fn exact_query(kind: &str) -> Vec<(String, String)> {
         vec![
             ("instType".into(), inst_type.into()),
             ("ordType".into(), kind.into()),
@@ -1901,44 +1897,42 @@ mod causal_phase_transition_tests {
     fn causal_fixture_for(feed: &RecordedAccountHttp, cancel_id: &str) {
         let mut before = Vec::new();
         let mut after = Vec::new();
-        for inst in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                let raw = if inst == "SWAP" && kind == "conditional" {
-                    serde_json::json!([{"algoId": "900000002"}, {"algoId": "900000003"}])
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            let raw = if kind == "conditional" {
+                serde_json::json!([{"algoId": "900000002"}, {"algoId": "900000003"}])
+            } else {
+                serde_json::json!([])
+            };
+            let remaining = if kind == "conditional" {
+                serde_json::json!([{"algoId": if cancel_id == "900000002" {
+                    "900000003"
                 } else {
-                    serde_json::json!([])
-                };
-                let remaining = if inst == "SWAP" && kind == "conditional" {
-                    serde_json::json!([{"algoId": if cancel_id == "900000002" {
-                        "900000003"
-                    } else {
-                        "900000002"
-                    }}])
-                } else {
-                    serde_json::json!([])
-                };
-                before.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: exact_query(inst, kind),
-                    raw_response: recorded_envelope(raw),
-                });
-                after.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: exact_query(inst, kind),
-                    raw_response: recorded_envelope(remaining),
-                });
-            }
+                    "900000002"
+                }}])
+            } else {
+                serde_json::json!([])
+            };
+            before.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: exact_query(kind),
+                raw_response: recorded_envelope(raw),
+            });
+            after.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: exact_query(kind),
+                raw_response: recorded_envelope(remaining),
+            });
         }
         feed.expect_causal_algo_inventory(cancel_id, before, after);
         feed.expect_post(RecordedPost {
@@ -1956,7 +1950,7 @@ mod causal_phase_transition_tests {
     fn signed_inventory_request(actor: &str, kind: &str) -> HttpRequest {
         reqwest::Client::new()
             .get(format!(
-                "https://www.okx.com/api/v5/trade/orders-algo-pending?instType=SWAP&ordType={kind}&limit=100"
+                "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"
             ))
             .header("OK-ACCESS-KEY", actor)
             .build()
@@ -2551,7 +2545,7 @@ async fn immutable_signed_source_event_supersedes_only_coherent_old_pages() {
 
 // Helpers local to these transport tests: the older causal-algo
 // module intentionally keeps its fixtures private.
-fn post_ack_exact_query(inst: &str, kind: &str) -> Vec<(String, String)> {
+fn post_ack_exact_query(kind: &str) -> Vec<(String, String)> {
     vec![
         ("instType".into(), inst.into()),
         ("ordType".into(), kind.into()),
@@ -2569,7 +2563,7 @@ fn post_ack_raw_envelope(data: serde_json::Value) -> Vec<u8> {
 fn post_ack_signed_request(actor: &str, kind: &str) -> HttpRequest {
     reqwest::Client::new()
         .get(format!(
-            "https://www.okx.com/api/v5/trade/orders-algo-pending?instType=SWAP&ordType={kind}&limit=100"
+            "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"
         ))
         .header("OK-ACCESS-KEY", actor)
         .build().expect("exact signed algo GET")
@@ -2579,24 +2573,22 @@ fn post_ack_signed_request(actor: &str, kind: &str) -> HttpRequest {
 async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
     fn pages() -> Vec<RecordedGet> {
         let mut result = Vec::new();
-        for inst in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                result.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: post_ack_exact_query(inst, kind),
-                    raw_response: post_ack_raw_envelope(serde_json::json!([])),
-                });
-            }
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            result.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: post_ack_exact_query(kind),
+                raw_response: post_ack_raw_envelope(serde_json::json!([])),
+            });
         }
         result
     }
@@ -2613,7 +2605,7 @@ async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
     ));
     assert_eq!(
         feed.publish_post_ack_flat_algo_inventory("A_ACK_B_CENTRAL_DENIAL", "venue-a-ack", pages()),
-        16
+        8
     );
     assert_eq!(feed.unconsumed_reads(), 0);
     for _ in 0..18 {
@@ -2648,13 +2640,13 @@ async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
     assert_eq!(feed.outbound_posts.lock().unwrap().len(), 0);
     let phase = feed.static_algos.lock().unwrap();
     let static_source = phase.as_ref().unwrap();
-    assert_eq!(static_source.scopes.len(), 16);
+    assert_eq!(static_source.scopes.len(), 8);
     assert_eq!(
         static_source
             .scopes
             .iter()
             .find(|row| row.query == {
-                let mut q = post_ack_exact_query("SWAP", "conditional");
+                let mut q = post_ack_exact_query("conditional");
                 q.sort();
                 q
             })
@@ -2668,7 +2660,7 @@ async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
             .unwrap()
             .iter()
             .any(|line| line.contains("event=POST_ACK_FLAT_ALGO_SOURCE")
-                && line.contains("retired_pages=16"))
+                && line.contains("retired_pages=8"))
     );
 }
 
@@ -2676,24 +2668,22 @@ async fn post_ack_flat_algo_event_reuses_one_bounded_signed_source_per_scope() {
 fn post_ack_flat_algo_event_rejects_unobserved_ack_and_changed_old_stop() {
     fn empty_pages() -> Vec<RecordedGet> {
         let mut result = Vec::new();
-        for inst in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                result.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: post_ack_exact_query(inst, kind),
-                    raw_response: post_ack_raw_envelope(serde_json::json!([])),
-                });
-            }
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            result.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: post_ack_exact_query(kind),
+                raw_response: post_ack_raw_envelope(serde_json::json!([])),
+            });
         }
         result
     }
@@ -2721,7 +2711,7 @@ fn post_ack_flat_algo_event_rejects_unobserved_ack_and_changed_old_stop() {
     changed_old.expect_get(RecordedGet {
         access_key: "fixture-observer-a".into(),
         path: "/api/v5/trade/orders-algo-pending".into(),
-        required_query: post_ack_exact_query("SWAP", "conditional"),
+        required_query: post_ack_exact_query("conditional"),
         raw_response: post_ack_raw_envelope(serde_json::json!([{
             "algoId": "still-live", "state": "live"
         }])),
@@ -3301,28 +3291,26 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
         feed.delivered_flat_algo_inventory_since("fixture-observer-b", since)
             .is_err()
     );
-    for inst in ["SWAP", "FUTURES"] {
-        for kind in [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ] {
-            feed.expect_get(RecordedGet {
-                access_key: "fixture-observer-b".into(),
-                path: "/api/v5/trade/orders-algo-pending".into(),
-                required_query: vec![
-                    ("instType".into(), inst.into()),
-                    ("ordType".into(), kind.into()),
-                    ("limit".into(), "100".into()),
-                ],
-                raw_response: br#"{"code":"0","msg":"","data":[]}"#.to_vec(),
-            });
-        }
+    for kind in [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ] {
+        feed.expect_get(RecordedGet {
+            access_key: "fixture-observer-b".into(),
+            path: "/api/v5/trade/orders-algo-pending".into(),
+            required_query: vec![
+                ("instType".into(), inst.into()),
+                ("ordType".into(), kind.into()),
+                ("limit".into(), "100".into()),
+            ],
+            raw_response: br#"{"code":"0","msg":"","data":[]}"#.to_vec(),
+        });
     }
     // Fixture registration is not evidence that any source was read.
     assert!(
@@ -3330,30 +3318,28 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
             .is_err()
     );
     let client = reqwest::Client::new();
-    for inst in ["SWAP", "FUTURES"] {
-        for kind in [
-            "conditional",
-            "oco",
-            "trigger",
-            "move_order_stop",
-            "chase",
-            "iceberg",
-            "twap",
-            "smart_iceberg",
-        ] {
-            let request=client.get(format!(
-                "https://www.okx.com/api/v5/trade/orders-algo-pending?instType={inst}&ordType={kind}&limit=100"))
-                .header("OK-ACCESS-KEY","fixture-observer-b").build().unwrap();
-            feed.send(request, Instant::now() + std::time::Duration::from_secs(1))
-                .await
-                .unwrap();
-        }
+    for kind in [
+        "conditional",
+        "oco",
+        "trigger",
+        "move_order_stop",
+        "chase",
+        "iceberg",
+        "twap",
+        "smart_iceberg",
+    ] {
+        let request=client.get(format!(
+            "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType={kind}&limit=100"))
+            .header("OK-ACCESS-KEY","fixture-observer-b").build().unwrap();
+        feed.send(request, Instant::now() + std::time::Duration::from_secs(1))
+            .await
+            .unwrap();
     }
     let before = feed.requests.lock().unwrap().len();
     let proof = feed
         .delivered_flat_algo_inventory_since("fixture-observer-b", since)
         .unwrap();
-    assert_eq!(proof.len(), 16);
+    assert_eq!(proof.len(), 8);
     assert_eq!(
         feed.requests.lock().unwrap().len(),
         before,
@@ -3381,7 +3367,7 @@ async fn recorded_terminal_algo_witness_requires_delivered_complete_account_scop
         ],
         raw_response: br#"{"code":"0","msg":"","data":[{"algoId":"unexpected"}]}"#.to_vec(),
     });
-    let request=client.get("https://www.okx.com/api/v5/trade/orders-algo-pending?instType=SWAP&ordType=conditional&limit=100")
+    let request=client.get("https://www.okx.com/api/v5/trade/orders-algo-pending?ordType=conditional&limit=100")
         .header("OK-ACCESS-KEY","fixture-observer-b").build().unwrap();
     feed.send(request, Instant::now() + std::time::Duration::from_secs(1))
         .await
@@ -4660,47 +4646,45 @@ mod recorded_order_binding_tests {
         };
         let mut before = Vec::new();
         let mut after = Vec::new();
-        for inst_type in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                let query = vec![
-                    ("instType".into(), inst_type.into()),
-                    ("ordType".into(), kind.into()),
-                    ("limit".into(), "100".into()),
-                ];
-                let active = inst_type == "SWAP" && kind == "conditional";
-                before.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: query.clone(),
-                    raw_response: raw(if active {
-                        serde_json::json!([
-                            {"algoId": "900000002"},
-                            {"algoId": "900000003"}
-                        ])
-                    } else {
-                        serde_json::json!([])
-                    }),
-                });
-                after.push(RecordedGet {
-                    access_key: "fixture-observer-a".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: query,
-                    raw_response: raw(if active {
-                        serde_json::json!([{"algoId": "900000003"}])
-                    } else {
-                        serde_json::json!([])
-                    }),
-                });
-            }
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            let query = vec![
+                ("instType".into(), inst_type.into()),
+                ("ordType".into(), kind.into()),
+                ("limit".into(), "100".into()),
+            ];
+            let active = kind == "conditional";
+            before.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: query.clone(),
+                raw_response: raw(if active {
+                    serde_json::json!([
+                        {"algoId": "900000002"},
+                        {"algoId": "900000003"}
+                    ])
+                } else {
+                    serde_json::json!([])
+                }),
+            });
+            after.push(RecordedGet {
+                access_key: "fixture-observer-a".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: query,
+                raw_response: raw(if active {
+                    serde_json::json!([{"algoId": "900000003"}])
+                } else {
+                    serde_json::json!([])
+                }),
+            });
         }
         feed.expect_causal_algo_inventory("900000002", before, after);
         feed.expect_post(RecordedPost {
@@ -4718,7 +4702,7 @@ mod recorded_order_binding_tests {
 
     fn causal_get(account: &'static str, limit: &str) -> okx_api::HttpRequest {
         let url = reqwest::Url::parse(&format!(
-            "https://www.okx.com/api/v5/trade/orders-algo-pending?instType=SWAP&ordType=conditional&limit={limit}"
+            "https://www.okx.com/api/v5/trade/orders-algo-pending?ordType=conditional&limit={limit}"
         ))
         .unwrap();
         let mut request = reqwest::Request::new(reqwest::Method::GET, url);
@@ -5274,28 +5258,26 @@ mod recorded_order_binding_tests {
         }))
         .unwrap();
         let mut pages = Vec::new();
-        for inst_type in ["SWAP", "FUTURES"] {
-            for kind in [
-                "conditional",
-                "oco",
-                "trigger",
-                "move_order_stop",
-                "chase",
-                "iceberg",
-                "twap",
-                "smart_iceberg",
-            ] {
-                pages.push(RecordedGet {
-                    access_key: "fixture-observer-b".into(),
-                    path: "/api/v5/trade/orders-algo-pending".into(),
-                    required_query: vec![
-                        ("instType".into(), inst_type.into()),
-                        ("ordType".into(), kind.into()),
-                        ("limit".into(), "100".into()),
-                    ],
-                    raw_response: raw.clone(),
-                });
-            }
+        for kind in [
+            "conditional",
+            "oco",
+            "trigger",
+            "move_order_stop",
+            "chase",
+            "iceberg",
+            "twap",
+            "smart_iceberg",
+        ] {
+            pages.push(RecordedGet {
+                access_key: "fixture-observer-b".into(),
+                path: "/api/v5/trade/orders-algo-pending".into(),
+                required_query: vec![
+                    ("instType".into(), inst_type.into()),
+                    ("ordType".into(), kind.into()),
+                    ("limit".into(), "100".into()),
+                ],
+                raw_response: raw.clone(),
+            });
         }
         feed.expect_static_algo_inventory("fixture-observer-b", pages);
         for actor in ["fixture-observer-b", "fixture-executor-b"] {
