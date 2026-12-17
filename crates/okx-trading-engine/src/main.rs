@@ -22,7 +22,7 @@ use okx_trading_engine::{
 };
 use std::{
     fs::OpenOptions,
-    io::{self, Read},
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     str::FromStr,
     time::{Duration, Instant},
@@ -58,6 +58,7 @@ enum Command {
     IdentityProbe,
     SetGithubToken,
     SetCloudflareToken,
+    /// Store the one v2 bundle via redirected stdin (use the local masked-input script).
     SetAccountCredentials {
         #[arg(long)]
         credential_ref: String,
@@ -170,10 +171,10 @@ async fn inspect_venue(root: &Path, account: &str) -> AgentResult<serde_json::Va
             "VENUE_ENVIRONMENT_MISMATCH".into(),
         ));
     }
-    let client = OkxRestClient::new(credentials.environment, credentials.observer)?;
+    let client = OkxRestClient::new(credentials.environment, credentials.credentials)?;
     let observer = AccountBootstrapper::new(client);
     let deadline = Instant::now() + Duration::from_secs(45);
-    // snapshot_until validates that the credential is strictly read-only and
+    // snapshot_until validates exact Read + Trade permissions, uses only reads and
     // fetches authenticated account/positions/ordinary-orders from the venue.
     let snapshot = observer
         .snapshot_until(deadline)
@@ -317,6 +318,11 @@ async fn run(cli: Cli) -> AgentResult<()> {
             println!("{{\"stored\":true}}");
         }
         Command::SetAccountCredentials { credential_ref } => {
+            if io::stdin().is_terminal() {
+                return Err(AgentError::SecretStore(
+                    "USE_LOCAL_MASKED_CREDENTIAL_INPUT_SCRIPT".into(),
+                ));
+            }
             let s = input()?;
             okx_trading_engine::okx_credentials::store_native_account_credentials(
                 &credential_ref,

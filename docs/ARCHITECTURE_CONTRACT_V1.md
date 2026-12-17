@@ -24,3 +24,13 @@ argument is a bounded Edge schema refusal, not proof of a native result; see
 **Risk and durability:** persistent account access does not grant per-order permission. Central USD10 aggregate Real loss including costs and held modeled risk is global across accounts, instances and restarts; profits never replenish it, and owner-only lowering cannot reset/increase it. Every risk-increasing POST requires fresh UID/account/market/venue evidence, source generation, fees, position mode, central CAS reservation, protection and STOP/UNKNOWN gates. Begin-post commits durably before the single exchange call; UNKNOWN is reconciled by exact intent identity, never reposted. Owner-proven safe exits remain available on pause. Restart preserves SQL, policy and uncertain outcomes without InitializeInstallation/InitializeAccount.
 
 Read [operator contract](chatgpt-operator-contract.md) for actions, [product acceptance](PRODUCT_ACCEPTANCE.md) for CONTROL/test gates, and [status ledger](ROADMAP.md) for dated verified progress. `CODE_PASSED`, `INSTALLED_MATCHED`, `CAPABILITY_PARITY` and Real physical evidence are independent.
+
+**Exchange credentials:** one native protected credential record per verified
+account reference, with an explicit venue and environment/region in the typed
+payload. Current support is OKX only. A single Read + Trade key (no Withdraw)
+feeds the locally observation-restricted client and the original execution
+client. Observation rejects every signed mutating POST at the REST client
+boundary, while execution retains existing native financial admission. The
+private signer does not follow redirects. Both independently authenticated
+config observations must still verify exact permissions and account identity.
+No credential bytes enter the account catalog, finance SQLite, Edge or Research.

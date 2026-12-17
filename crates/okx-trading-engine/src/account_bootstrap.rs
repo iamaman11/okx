@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 
 #[derive(Debug, Error)]
 pub enum AccountBootstrapError {
-    #[error("OKX observer API key is not strictly read-only")]
+    #[error("OKX API key must have exactly Read and Trade permissions")]
     PermissionRejected,
 
     #[error("OKX private API error: {0}")]
@@ -42,7 +42,7 @@ pub enum AccountBootstrapError {
 
 #[derive(Debug, Error)]
 pub enum AccountLedgerBootstrapError {
-    #[error("OKX observer API key is not strictly read-only")]
+    #[error("OKX API key must have exactly Read and Trade permissions")]
     PermissionRejected,
 
     #[error("ACCOUNT_LEDGER_SOURCE_DEADLINE_EXCEEDED")]
@@ -57,7 +57,7 @@ pub enum AccountLedgerBootstrapError {
 
 #[derive(Debug, Error)]
 pub enum ConfiguredLeverageBootstrapError {
-    #[error("OKX observer API key is not strictly read-only")]
+    #[error("OKX API key must have exactly Read and Trade permissions")]
     PermissionRejected,
 
     #[error("OKX private API error: {0}")]
@@ -79,7 +79,7 @@ pub enum ConfiguredLeverageBootstrapError {
 
 #[derive(Debug, Error)]
 pub enum TradingCapabilitiesBootstrapError {
-    #[error("OKX observer API key is not strictly read-only")]
+    #[error("OKX API key must have exactly Read and Trade permissions")]
     PermissionRejected,
 
     #[error("OKX private API error: {0}")]
@@ -94,7 +94,7 @@ pub enum TradingCapabilitiesBootstrapError {
 
 #[derive(Debug, Error)]
 pub enum FeeScheduleBootstrapError {
-    #[error("OKX observer API key is not strictly read-only")]
+    #[error("OKX API key must have exactly Read and Trade permissions")]
     PermissionRejected,
 
     #[error("OKX private API error: {0}")]
@@ -110,7 +110,7 @@ pub enum FeeScheduleBootstrapError {
     Normalize(#[from] FeeScheduleError),
 }
 
-// The observer credential belongs to one account; never share its configuration across UIDs.
+// The observation client belongs to one account; never share its configuration across UIDs.
 // The 2s bound matches the narrow account/config rate-limit window, not risk-source freshness.
 const OBSERVER_CONFIG_MAX_REUSE_AGE: Duration = Duration::from_secs(2);
 
@@ -195,6 +195,7 @@ pub struct AccountBootstrapper {
 
 impl AccountBootstrapper {
     pub fn new(client: OkxRestClient) -> Self {
+        let client = client.observation_only();
         Self {
             api: AccountApi::new(client.clone()),
             config_cache: Arc::new(ObserverConfigCache::default()),
@@ -281,7 +282,7 @@ impl AccountBootstrapper {
         rules: &InstrumentRulesSnapshot,
     ) -> Result<FeeScheduleSnapshot, FeeScheduleBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| FeeScheduleBootstrapError::PermissionRejected)?;
         self.fee_schedule_authorized(rules, None).await
     }
@@ -295,7 +296,7 @@ impl AccountBootstrapper {
         until: Instant,
     ) -> Result<FeeScheduleSnapshot, FeeScheduleBootstrapError> {
         let (config, _) = self.observer_config_until(until).await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| FeeScheduleBootstrapError::PermissionRejected)?;
         self.fee_schedule_authorized(rules, Some(until)).await
     }
@@ -365,7 +366,7 @@ impl AccountBootstrapper {
         margin_mode: MarginMode,
     ) -> Result<TradingCapabilitiesSnapshot, TradingCapabilitiesBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        let permissions = strict_read_only_permissions(&config.perm)
+        let permissions = verified_trading_permissions(&config.perm)
             .map_err(|_| TradingCapabilitiesBootstrapError::PermissionRejected)?;
 
         let account_instruments = self
@@ -430,7 +431,7 @@ impl AccountBootstrapper {
         position_side: &str,
     ) -> Result<String, ConfiguredLeverageBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| ConfiguredLeverageBootstrapError::PermissionRejected)?;
 
         let rows = self.api.leverage(instrument_id, margin_mode).await?;
@@ -453,7 +454,7 @@ impl AccountBootstrapper {
         until: Instant,
     ) -> Result<String, ConfiguredLeverageBootstrapError> {
         let (config, _) = self.observer_config_until(until).await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| ConfiguredLeverageBootstrapError::PermissionRejected)?;
 
         let rows = self
@@ -477,7 +478,7 @@ impl AccountBootstrapper {
         request: &PositionBuilderRequest,
     ) -> Result<PositionBuilderSnapshot, AccountBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)?;
+        verified_trading_permissions(&config.perm)?;
         Ok(self.api.position_builder(request).await?)
     }
 
@@ -485,7 +486,7 @@ impl AccountBootstrapper {
         &self,
     ) -> Result<AccountPositionRiskSnapshot, AccountBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)?;
+        verified_trading_permissions(&config.perm)?;
         Ok(self.api.account_position_risk().await?)
     }
 
@@ -497,7 +498,7 @@ impl AccountBootstrapper {
         client_order_id: &str,
     ) -> Result<ExecutionFillEvidence, AccountLedgerBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
         let history = self
             .history
@@ -516,7 +517,7 @@ impl AccountBootstrapper {
         &self,
     ) -> Result<PendingProtectiveAlgoInventory, AccountLedgerBootstrapError> {
         let (config, _) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
         Ok(self.trade.pending_protective_algos().await?)
     }
@@ -529,8 +530,8 @@ impl AccountBootstrapper {
             .await
     }
 
-    /// Account-wide pending algo inventory using the same strict read-only
-    /// observer key and the caller's original finite deadline.
+    /// Account-wide pending algo inventory using the same locally read-only
+    /// observation client and the caller's original finite deadline.
     pub async fn pending_account_algo_risk_until(
         &self,
         until: Instant,
@@ -539,7 +540,7 @@ impl AccountBootstrapper {
             return Err(AccountLedgerBootstrapError::SourceDeadline);
         }
         let (config, _) = self.observer_config_until(until).await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
         tokio::time::timeout_at(
             until.into(),
@@ -555,7 +556,7 @@ impl AccountBootstrapper {
         snapshot: &AccountSnapshot,
     ) -> Result<AccountLedgerFacts, AccountLedgerBootstrapError> {
         let (config, config_received_at) = self.observer_config().await?;
-        strict_read_only_permissions(&config.perm)
+        verified_trading_permissions(&config.perm)
             .map_err(|_| AccountLedgerBootstrapError::PermissionRejected)?;
 
         let (
@@ -653,7 +654,7 @@ impl AccountBootstrapper {
         // Use the authenticated config observation time, not a cache-hit time.
         // Balance/positions/orders are read afterward; no falsely fresh source receipt.
         let source_received_at = format!("{config_received_at:.3}");
-        let permissions = strict_read_only_permissions(&config.perm)?;
+        let permissions = verified_trading_permissions(&config.perm)?;
 
         let (balance, positions, pending_orders) = if let Some(until) = until {
             tokio::try_join!(
@@ -696,7 +697,7 @@ fn normalize_spot_cash_funds(
 ) -> Result<SpotCashFunds, AccountBootstrapError> {
     use AccountBootstrapError::SpotCashSource;
     let account = config.account;
-    strict_read_only_permissions(&account.perm)?;
+    verified_trading_permissions(&account.perm)?;
     if account.uid.is_empty() || okx_api::account_uid_fingerprint(&account.uid) != expected_uid {
         return Err(SpotCashSource("SPOT_CASH_ACCOUNT_IDENTITY_MISMATCH"));
     }
@@ -850,23 +851,12 @@ fn select_configured_leverage(
     Ok(leverage.to_owned())
 }
 
-fn strict_read_only_permissions(value: &str) -> Result<Vec<String>, AccountBootstrapError> {
-    let permissions = value
-        .split(',')
-        .map(str::trim)
-        .filter(|permission| !permission.is_empty())
-        .collect::<Vec<_>>();
-
-    if permissions.is_empty()
-        || permissions
-            .iter()
-            .any(|permission| *permission != "read_only")
-        || permissions.len() != 1
-    {
+fn verified_trading_permissions(value: &str) -> Result<Vec<String>, AccountBootstrapError> {
+    let permissions = crate::execution_preflight::permissions(value);
+    if !crate::execution_preflight::exact_trading_permissions(&permissions) {
         return Err(AccountBootstrapError::PermissionRejected);
     }
-
-    Ok(vec!["read_only".to_owned()])
+    Ok(vec!["read_only".to_owned(), "trade".to_owned()])
 }
 
 #[cfg(test)]
@@ -877,7 +867,7 @@ mod tests {
     #[test]
     fn cash_spot_balance_rejects_borrowing_debt_and_wrong_account() {
         let config: SpotCashAccountConfig = serde_json::from_str(
-            r#"{"acctLv":"1","uid":"cash-user","perm":"read_only","autoLoan":false,
+            r#"{"acctLv":"1","uid":"cash-user","perm":"read_only,trade","autoLoan":false,
                 "enableSpotBorrow":false,"feeType":"0"}"#,
         )
         .unwrap();
@@ -1125,27 +1115,28 @@ mod tests {
     }
 
     #[test]
-    fn observer_permission_must_be_exactly_read_only() {
-        assert_eq!(
-            strict_read_only_permissions("read_only").expect("read only"),
-            vec!["read_only".to_owned()]
-        );
-        assert!(matches!(
-            strict_read_only_permissions("read_only,trade"),
-            Err(AccountBootstrapError::PermissionRejected)
-        ));
-        assert!(matches!(
-            strict_read_only_permissions("withdraw"),
-            Err(AccountBootstrapError::PermissionRejected)
-        ));
-        assert!(matches!(
-            strict_read_only_permissions("read_only,unknown_future_permission"),
-            Err(AccountBootstrapError::PermissionRejected)
-        ));
-        assert!(matches!(
-            strict_read_only_permissions(""),
-            Err(AccountBootstrapError::PermissionRejected)
-        ));
+    fn account_permissions_must_be_exactly_read_and_trade() {
+        for valid in ["read_only,trade", "trade,read_only"] {
+            assert_eq!(
+                verified_trading_permissions(valid).expect("exact trading key"),
+                vec!["read_only".to_owned(), "trade".to_owned()]
+            );
+        }
+        for invalid in [
+            "read_only",
+            "trade",
+            "withdraw",
+            "read_only,trade,withdraw",
+            "read_only,unknown_future_permission",
+            "read_only,trade,trade",
+            "read_only,trade,",
+            "",
+        ] {
+            assert!(matches!(
+                verified_trading_permissions(invalid),
+                Err(AccountBootstrapError::PermissionRejected)
+            ));
+        }
     }
     #[tokio::test]
     async fn observer_config_is_single_flight_per_account() {
@@ -1163,7 +1154,7 @@ mod tests {
                         tokio::task::yield_now().await;
                         Ok::<_, OkxError>(
                             serde_json::from_value::<AccountConfig>(
-                                serde_json::json!({"uid":"observer-1","perm":"read_only"}),
+                                serde_json::json!({"uid":"observer-1","perm":"read_only,trade"}),
                             )
                             .unwrap(),
                         )
@@ -1193,7 +1184,7 @@ mod tests {
                 *witnessed.lock().expect("fixture lock") = Some(Timestamp::now());
                 Ok::<_, OkxError>(
                     serde_json::from_value::<AccountConfig>(
-                        serde_json::json!({"uid":"observer-1","perm":"read_only"}),
+                        serde_json::json!({"uid":"observer-1","perm":"read_only,trade"}),
                     )
                     .expect("fixture config"),
                 )
@@ -1219,13 +1210,13 @@ mod tests {
             .read(|| async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 serde_json::from_value::<AccountConfig>(
-                    serde_json::json!({"uid":"uid-1","perm":"read_only"}),
+                    serde_json::json!({"uid":"uid-1","perm":"read_only,trade"}),
                 )
                 .map_err(|e| OkxError::Config(e.to_string()))
             })
             .await
             .unwrap();
-        assert_eq!(first.perm, "read_only");
+        assert_eq!(first.perm, "read_only,trade");
         let (cached, _) = cache
             .read(|| async { panic!("ordinary config must reuse cache") })
             .await
@@ -1242,7 +1233,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(strict_read_only_permissions(&after_held.perm).is_err());
+        assert!(verified_trading_permissions(&after_held.perm).is_err());
         assert!(
             cache
                 .read_fresh(|| async {
@@ -1261,7 +1252,7 @@ mod tests {
     async fn terminal_census_fresh_config_follows_settlement_frontier_without_relabeling_cache() {
         let cache = ObserverConfigCache::default();
         let config: AccountConfig = serde_json::from_value(
-            serde_json::json!({"uid":"terminal-observer","perm":"read_only"}),
+            serde_json::json!({"uid":"terminal-observer","perm":"read_only,trade"}),
         )
         .unwrap();
         let settlement_frontier = Timestamp::now();
@@ -1299,7 +1290,7 @@ mod tests {
             .read(|| async {
                 Ok::<_, OkxError>(
                     serde_json::from_value::<AccountConfig>(
-                        serde_json::json!({"uid":"observer-1","perm":"read_only"}),
+                        serde_json::json!({"uid":"observer-1","perm":"read_only,trade"}),
                     )
                     .unwrap(),
                 )
@@ -1331,6 +1322,6 @@ mod tests {
             })
             .await
             .expect("changed config");
-        assert!(strict_read_only_permissions(&changed.perm).is_err());
+        assert!(verified_trading_permissions(&changed.perm).is_err());
     }
 }

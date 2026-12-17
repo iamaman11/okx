@@ -251,7 +251,7 @@ fn post_held_witness_rejects_identity_generation_mode_and_stale_sources() {
         "position_mode": "net_mode",
         "account_type": "1",
         "account_uid_fingerprint": fingerprint,
-        "api_key_permissions": ["read_only"],
+        "api_key_permissions": ["read_only", "trade"],
         "balance": {
             "total_equity_usd": "100",
             "adjusted_equity_usd": null,

@@ -508,7 +508,7 @@ pub(super) fn record_cash_config_and_empty_inventory(feed: &RecordedAccountHttp)
     .collect();
     feed.expect_cash_account_algo_inventory(inventory);
     for (actor, permission) in [
-        ("fixture-observer-a", "read_only"),
+        ("fixture-observer-a", "read_only,trade"),
         ("fixture-executor-a", "read_only,trade"),
     ] {
         feed.expect_immutable_signed_phase(

@@ -1233,27 +1233,21 @@ impl TradeService {
                     };
                     let policy_applied = sql_receipt.matches_governance();
                     drop(governance);
-                    // Query the actual Executor key, not the Observer-only account snapshot.
-                    // Never return key material, passphrase, or exchange UID.
+                    // Re-observe the actual execution client independently of the snapshot.
+                    // Both use one credential; never return its material or exchange UID.
                     let executor = match r.execution.account.config().await {
                         Ok(config) => {
-                            let permissions = config
-                                .perm
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|p| !p.is_empty())
-                                .collect::<Vec<_>>();
-                            let read = permissions.contains(&"read_only");
-                            let trade = permissions.contains(&"trade");
-                            let withdraw = permissions.contains(&"withdraw");
+                            let permissions =
+                                crate::execution_preflight::permissions(&config.perm);
+                            let read = permissions.iter().any(|p| p == "read_only");
+                            let trade = permissions.iter().any(|p| p == "trade");
+                            let withdraw = permissions.iter().any(|p| p == "withdraw");
                             let uid_match = okx_api::account_uid_fingerprint(&config.uid)
                                 == r.configuration.account_key.verified_uid;
                             ExecutorConfigReadback::Observed {
-                                state: if permissions.len() == 2
-                                    && read
-                                    && trade
-                                    && !withdraw
-                                    && uid_match
+                                state: if crate::execution_preflight::exact_trading_permissions(
+                                    &permissions,
+                                ) && uid_match
                                 {
                                     "verified"
                                 } else {
