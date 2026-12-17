@@ -773,8 +773,7 @@ mod tests {
         ] {
             let changed_observation = config("sub-uid", "main-uid", invalid, "");
             assert!(
-                !evaluate_executor_preflight(environment(), &changed_observation, &no_ip)
-                    .accepted
+                !evaluate_executor_preflight(environment(), &changed_observation, &no_ip).accepted
             );
         }
     }

@@ -850,10 +850,10 @@ mod tests {
         assert!(wire.requests.lock().unwrap().is_empty());
 
         for path in ["/api/v5/account/config", "/api/v5/account/position-builder"] {
-            wire.responses.lock().unwrap().push_back((
-                path,
-                reply(StatusCode::OK, br#"{"code":"0","data":[{}]}"#),
-            ));
+            wire.responses
+                .lock()
+                .unwrap()
+                .push_back((path, reply(StatusCode::OK, br#"{"code":"0","data":[{}]}"#)));
         }
         let rows: Vec<serde_json::Value> = observer
             .private_get("/api/v5/account/config", &[])
@@ -871,7 +871,9 @@ mod tests {
             "/api/v5/trade/order",
             reply(StatusCode::OK, br#"{"code":"0","data":[{}]}"#),
         ));
-        let plan = client.rate_budget().private_rest_plan("/api/v5/trade/order", &[]);
+        let plan = client
+            .rate_budget()
+            .private_rest_plan("/api/v5/trade/order", &[]);
         let response = client
             .private_post::<serde_json::Value, _>(
                 "/api/v5/trade/order",

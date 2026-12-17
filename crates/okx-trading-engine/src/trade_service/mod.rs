@@ -1237,8 +1237,7 @@ impl TradeService {
                     // Both use one credential; never return its material or exchange UID.
                     let executor = match r.execution.account.config().await {
                         Ok(config) => {
-                            let permissions =
-                                crate::execution_preflight::permissions(&config.perm);
+                            let permissions = crate::execution_preflight::permissions(&config.perm);
                             let read = permissions.iter().any(|p| p == "read_only");
                             let trade = permissions.iter().any(|p| p == "trade");
                             let withdraw = permissions.iter().any(|p| p == "withdraw");
