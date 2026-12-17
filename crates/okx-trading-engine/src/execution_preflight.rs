@@ -7,7 +7,7 @@ use okx_api::{
 use okx_observation::{ACCOUNT_SNAPSHOT_SCHEMA_V2, AccountSnapshot};
 use serde::Serialize;
 
-pub const EXECUTOR_CREDENTIAL_PREFLIGHT_SCHEMA_V1: &str = "okx.executor-credential-preflight/v1";
+pub const EXECUTOR_CREDENTIAL_PREFLIGHT_SCHEMA_V2: &str = "okx.executor-credential-preflight/v2";
 pub const EXECUTOR_PREFLIGHT_SCHEMA_V2: &str = "okx.executor-preflight/v2";
 pub const EXECUTOR_PREFLIGHT_SCHEMA_V3: &str = "okx.executor-preflight/v3";
 pub const EXECUTOR_PREFLIGHT_SCHEMA_V4: &str = "okx.executor-preflight/v4";
@@ -16,7 +16,7 @@ pub const EXECUTOR_PREFLIGHT_SCHEMA_V4: &str = "okx.executor-preflight/v4";
 pub struct ExecutorCredentialPreflight {
     pub schema: &'static str,
     pub accepted: bool,
-    pub observer_read_only: bool,
+    pub observer_permissions_accepted: bool,
     pub observer_private_ws_converged: bool,
     pub executor_read_permission: bool,
     pub executor_trade_permission: bool,
@@ -174,13 +174,13 @@ pub fn evaluate_executor_preflight_against_snapshot(
     observer: &AccountSnapshot,
     executor: &AccountConfig,
 ) -> ExecutorCredentialPreflight {
-    let observer_read_only = observer.api_key_permissions == ["read_only"];
+    let observer_permissions_accepted = exact_trading_permissions(&observer.api_key_permissions);
     let observer_private_ws_converged =
         observer.schema == ACCOUNT_SNAPSHOT_SCHEMA_V2 && observer.private_ws_connected;
     let executor_permissions = permissions(&executor.perm);
     evaluate_common(
         environment,
-        observer_read_only,
+        observer_permissions_accepted,
         observer_private_ws_converged,
         &observer.account_uid_fingerprint,
         &observer.account_level,
@@ -197,13 +197,13 @@ pub fn evaluate_demo_executor_preflight_against_snapshot(
     observer: &AccountSnapshot,
     executor: &AccountConfig,
 ) -> ExecutorCredentialPreflight {
-    let observer_read_only = observer.api_key_permissions == ["read_only"];
+    let observer_permissions_accepted = exact_trading_permissions(&observer.api_key_permissions);
     let observer_private_ws_converged =
         observer.schema == ACCOUNT_SNAPSHOT_SCHEMA_V2 && observer.private_ws_connected;
     let executor_permissions = permissions(&executor.perm);
     evaluate_common(
         environment,
-        observer_read_only,
+        observer_permissions_accepted,
         observer_private_ws_converged,
         &observer.account_uid_fingerprint,
         &observer.account_level,
@@ -221,13 +221,13 @@ pub fn evaluate_executor_preflight(
     executor: &AccountConfig,
 ) -> ExecutorCredentialPreflight {
     let observer_permissions = permissions(&observer.perm);
-    let observer_read_only = observer_permissions == ["read_only"];
+    let observer_permissions_accepted = exact_trading_permissions(&observer_permissions);
     let observer_fingerprint = account_uid_fingerprint(&observer.uid);
     let executor_permissions = permissions(&executor.perm);
 
     evaluate_common(
         environment,
-        observer_read_only,
+        observer_permissions_accepted,
         true,
         &observer_fingerprint,
         &observer.account_level,
@@ -245,13 +245,13 @@ pub fn evaluate_demo_executor_preflight(
     executor: &AccountConfig,
 ) -> ExecutorCredentialPreflight {
     let observer_permissions = permissions(&observer.perm);
-    let observer_read_only = observer_permissions == ["read_only"];
+    let observer_permissions_accepted = exact_trading_permissions(&observer_permissions);
     let observer_fingerprint = account_uid_fingerprint(&observer.uid);
     let executor_permissions = permissions(&executor.perm);
 
     evaluate_common(
         environment,
-        observer_read_only,
+        observer_permissions_accepted,
         true,
         &observer_fingerprint,
         &observer.account_level,
@@ -273,7 +273,7 @@ pub(crate) fn verify_account_connection(
 ) -> Result<String, &'static str> {
     let (derivative, identity_accepted) = evaluate_common(
         environment,
-        permissions(&observer.account.perm) == ["read_only"],
+        exact_trading_permissions(&permissions(&observer.account.perm)),
         true,
         &account_uid_fingerprint(&observer.account.uid),
         &observer.account.account_level,
@@ -303,7 +303,7 @@ pub(crate) fn verify_account_connection(
 #[allow(clippy::too_many_arguments)]
 fn evaluate_common(
     environment: OkxEnvironment,
-    observer_read_only: bool,
+    observer_permissions_accepted: bool,
     observer_private_ws_converged: bool,
     observer_fingerprint: &str,
     observer_account_level: &str,
@@ -317,8 +317,7 @@ fn evaluate_common(
         .any(|value| value == "read_only");
     let executor_trade_permission = executor_permissions.iter().any(|value| value == "trade");
     let executor_withdraw_permission = executor_permissions.iter().any(|value| value == "withdraw");
-    let executor_permissions_exact =
-        executor_permissions.len() == 2 && executor_read_permission && executor_trade_permission;
+    let executor_permissions_exact = exact_trading_permissions(executor_permissions);
     let executor_ip_bound = !executor.ip.trim().is_empty();
 
     let executor_fingerprint = account_uid_fingerprint(&executor.uid);
@@ -335,7 +334,7 @@ fn evaluate_common(
     let production_environment = !environment.demo;
     let environment_matches_authority = environment.demo == require_demo_environment;
 
-    let identity_accepted = observer_read_only
+    let identity_accepted = observer_permissions_accepted
         && observer_private_ws_converged
         && executor_permissions_exact
         && !executor_withdraw_permission
@@ -344,9 +343,9 @@ fn evaluate_common(
         && environment_matches_authority;
 
     let preflight = ExecutorCredentialPreflight {
-        schema: EXECUTOR_CREDENTIAL_PREFLIGHT_SCHEMA_V1,
+        schema: EXECUTOR_CREDENTIAL_PREFLIGHT_SCHEMA_V2,
         accepted: identity_accepted && futures_mode && long_short_mode,
-        observer_read_only,
+        observer_permissions_accepted,
         observer_private_ws_converged,
         executor_read_permission,
         executor_trade_permission,
@@ -362,13 +361,20 @@ fn evaluate_common(
     (preflight, identity_accepted)
 }
 
-fn permissions(value: &str) -> Vec<String> {
+pub(crate) fn permissions(value: &str) -> Vec<String> {
     value
         .split(',')
         .map(str::trim)
-        .filter(|value| !value.is_empty())
         .map(|value| value.to_ascii_lowercase())
         .collect()
+}
+
+/// Only Read + Trade. Missing, duplicate, unknown and Withdraw permissions
+/// all fail closed. Both independently observed sources use this same rule.
+pub(crate) fn exact_trading_permissions(values: &[String]) -> bool {
+    values.len() == 2
+        && values.iter().any(|value| value == "read_only")
+        && values.iter().any(|value| value == "trade")
 }
 
 #[cfg(test)]
@@ -400,7 +406,7 @@ mod tests {
 
     #[test]
     fn effective_execution_right_never_promotes_read_only_credentials_to_trading() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "");
         let mut credential = evaluate_executor_preflight(environment(), &observer, &executor);
         let snapshot = ExecutorPreflightSnapshot {
@@ -488,7 +494,7 @@ mod tests {
 
     #[test]
     fn combined_preflight_requires_both_credential_and_clock_acceptance() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "");
         let credential = evaluate_executor_preflight(environment(), &observer, &executor);
         let clock = ClockEvidenceSnapshot {
@@ -539,7 +545,7 @@ mod tests {
 
     #[test]
     fn demo_base_rate_limit_fallback_is_accepted_only_for_demo_preflight() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "");
         let demo_credential = evaluate_demo_executor_preflight(
             OkxEnvironment::new(Region::Global, true),
@@ -587,7 +593,7 @@ mod tests {
 
     #[test]
     fn mutation_preflight_rejects_rate_and_clock_mismatch_before_send() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "");
         let demo = OkxEnvironment::new(Region::Global, true);
         let credential = evaluate_demo_executor_preflight(demo, &observer, &executor);
@@ -662,13 +668,13 @@ mod tests {
 
     #[test]
     fn accepted_does_not_require_ip_binding() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "");
 
         let evidence = evaluate_executor_preflight(environment(), &observer, &executor);
 
         assert!(evidence.accepted);
-        assert!(evidence.observer_read_only);
+        assert!(evidence.observer_permissions_accepted);
         assert!(evidence.observer_private_ws_converged);
         assert!(evidence.executor_read_permission);
         assert!(evidence.executor_trade_permission);
@@ -702,7 +708,7 @@ mod tests {
             position_mode: "long_short_mode".to_owned(),
             account_type: "1".to_owned(),
             account_uid_fingerprint: account_uid_fingerprint("sub-uid"),
-            api_key_permissions: vec!["read_only".to_owned()],
+            api_key_permissions: vec!["read_only".to_owned(), "trade".to_owned()],
             balance: AccountBalanceState {
                 total_equity_usd: "1".to_owned(),
                 adjusted_equity_usd: None,
@@ -733,7 +739,7 @@ mod tests {
 
     #[test]
     fn withdraw_permission_fails_closed() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config(
             "sub-uid",
             "main-uid",
@@ -748,7 +754,7 @@ mod tests {
 
     #[test]
     fn missing_trade_permission_fails_closed_but_missing_ip_does_not() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let no_ip = config("sub-uid", "main-uid", "read_only,trade", "");
         let no_trade = config("sub-uid", "main-uid", "read_only", "");
 
@@ -757,11 +763,24 @@ mod tests {
         assert!(!no_ip_evidence.executor_ip_bound);
 
         assert!(!evaluate_executor_preflight(environment(), &observer, &no_trade).accepted);
+        for invalid in [
+            "read_only",
+            "trade",
+            "read_only,trade,withdraw",
+            "read_only,trade,unknown",
+            "read_only,trade,trade",
+            "read_only,trade,",
+        ] {
+            let changed_observation = config("sub-uid", "main-uid", invalid, "");
+            assert!(
+                !evaluate_executor_preflight(environment(), &changed_observation, &no_ip).accepted
+            );
+        }
     }
 
     #[test]
     fn account_or_mode_mismatch_fails_closed() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let mut executor = config(
             "other-sub-uid",
             "main-uid",
@@ -790,7 +809,7 @@ mod tests {
                 enable_spot_borrow: Some(false),
             }
         };
-        let observer = cash("read_only");
+        let observer = cash("read_only,trade");
         let executor = cash("read_only,trade");
         assert_eq!(
             verify_account_connection(environment(), &observer, &executor).unwrap(),
@@ -833,7 +852,7 @@ mod tests {
 
     #[test]
     fn demo_acceptance_preflight_requires_demo_and_preserves_production_rejection() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "203.0.113.10");
         let demo = OkxEnvironment::new(Region::Global, true);
         let production = OkxEnvironment::new(Region::Global, false);
@@ -857,7 +876,7 @@ mod tests {
 
     #[test]
     fn demo_environment_is_not_accepted_for_production_preflight() {
-        let observer = config("sub-uid", "main-uid", "read_only", "");
+        let observer = config("sub-uid", "main-uid", "read_only,trade", "");
         let executor = config("sub-uid", "main-uid", "read_only,trade", "203.0.113.10");
         let demo = OkxEnvironment::new(Region::Global, true);
 

@@ -3521,9 +3521,9 @@ impl HttpTransport for RecordedAccountHttp {
                 .and_then(|h| h.to_str().ok())
                 .ok_or_else(|| OkxError::Response("TRANSCRIPT_ACCOUNT_UNBOUND".into()))?;
             let (uid, permission) = match key {
-                "fixture-observer-a" => ("account-001", "read_only"),
+                "fixture-observer-a" => ("account-001", "read_only,trade"),
                 "fixture-executor-a" => ("account-001", "read_only,trade"),
-                "fixture-observer-b" => ("account-002", "read_only"),
+                "fixture-observer-b" => ("account-002", "read_only,trade"),
                 "fixture-executor-b" => ("account-002", "read_only,trade"),
                 _ => return Err(OkxError::Response("TRANSCRIPT_ACCOUNT_UNKNOWN".into())),
             };
@@ -4629,7 +4629,8 @@ pub(crate) fn prepared_with_socket(
         budget.clone(),
         feed.clone(),
     )
-    .unwrap();
+    .unwrap()
+    .observation_only();
     let executor =
         OkxRestClient::with_http_transport(environment, executing, budget, feed).unwrap();
     let config = VerifiedAccountConfig {

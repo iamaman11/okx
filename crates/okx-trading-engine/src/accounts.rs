@@ -119,18 +119,17 @@ pub(crate) struct PreparedAccountClients {
 
 impl PreparedAccountClients {
     fn live(credentials: NamedAccountCredentials, budget: RateBudget) -> AgentResult<Self> {
-        let observer = OkxRestClient::with_rate_budget(
+        let executor = OkxRestClient::with_rate_budget(
             credentials.environment,
-            credentials.observer.clone(),
-            budget.clone(),
+            credentials.credentials.clone(),
+            budget,
         )?;
-        let executor =
-            OkxRestClient::with_rate_budget(credentials.environment, credentials.executor, budget)?;
+        let observer = executor.clone().observation_only();
         Ok(Self {
             environment: credentials.environment,
             observer,
             executor,
-            observer_login: credentials.observer,
+            observer_login: credentials.credentials,
             ws_connector: Arc::new(LiveWsConnector),
         })
     }
@@ -673,16 +672,12 @@ pub(crate) async fn verify_credentials(
     credentials: &NamedAccountCredentials,
     budget: RateBudget,
 ) -> AgentResult<String> {
-    let observer = OkxRestClient::with_rate_budget(
-        credentials.environment,
-        credentials.observer.clone(),
-        budget.clone(),
-    )?;
     let executor = OkxRestClient::with_rate_budget(
         credentials.environment,
-        credentials.executor.clone(),
+        credentials.credentials.clone(),
         budget,
     )?;
+    let observer = executor.clone().observation_only();
     verify_client_pair(credentials.environment, &observer, &executor).await
 }
 
@@ -1618,7 +1613,10 @@ pub(crate) mod tests {
             Some("20")
         );
         assert_eq!(capabilities.account.position_mode, "long_short_mode");
-        assert_eq!(capabilities.account.api_key_permissions, vec!["read_only"]);
+        assert_eq!(
+            capabilities.account.api_key_permissions,
+            vec!["read_only", "trade"]
+        );
         assert_eq!(
             capabilities.account.account_uid_fingerprint,
             okx_api::account_uid_fingerprint("account-001")

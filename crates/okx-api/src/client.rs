@@ -37,13 +37,18 @@ struct ServerTime {
     ts: String,
 }
 
-fn build_http_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
+fn build_http_client(private: bool) -> Result<Client, reqwest::Error> {
+    let builder = Client::builder()
         .no_proxy()
         .user_agent("iamaman11-okx/0.1")
         .connect_timeout(OKX_CONNECT_TIMEOUT)
-        .timeout(OKX_REQUEST_TIMEOUT)
-        .build()
+        .timeout(OKX_REQUEST_TIMEOUT);
+    // Signed requests must never be redirected to a different method/path.
+    if private {
+        builder.redirect(reqwest::redirect::Policy::none()).build()
+    } else {
+        builder.build()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +84,7 @@ impl OkxPublicClient {
         environment: OkxEnvironment,
         rate_budget: RateBudget,
     ) -> Result<Self, OkxError> {
-        let http = build_http_client()?;
+        let http = build_http_client(false)?;
         let transport: Arc<dyn HttpTransport> = Arc::new(ReqwestHttpTransport::new(http.clone()));
         Ok(Self {
             http,
@@ -96,7 +101,7 @@ impl OkxPublicClient {
         transport: Arc<dyn HttpTransport>,
     ) -> Result<Self, OkxError> {
         Ok(Self {
-            http: build_http_client()?,
+            http: build_http_client(false)?,
             transport,
             environment,
             rate_budget,
@@ -230,6 +235,7 @@ pub struct OkxRestClient {
     environment: OkxEnvironment,
     credentials: Credentials,
     rate_budget: RateBudget,
+    observation_only: bool,
 }
 
 impl OkxRestClient {
@@ -242,7 +248,7 @@ impl OkxRestClient {
         credentials: Credentials,
         rate_budget: RateBudget,
     ) -> Result<Self, OkxError> {
-        let http = build_http_client()?;
+        let http = build_http_client(true)?;
         let transport: Arc<dyn HttpTransport> = Arc::new(ReqwestHttpTransport::new(http.clone()));
 
         Ok(Self {
@@ -251,6 +257,7 @@ impl OkxRestClient {
             environment,
             credentials,
             rate_budget,
+            observation_only: false,
         })
     }
 
@@ -262,16 +269,31 @@ impl OkxRestClient {
         transport: Arc<dyn HttpTransport>,
     ) -> Result<Self, OkxError> {
         Ok(Self {
-            http: build_http_client()?,
+            http: build_http_client(true)?,
             transport,
             environment,
             credentials,
             rate_budget,
+            observation_only: false,
         })
     }
 
     pub fn environment(&self) -> OkxEnvironment {
         self.environment
+    }
+
+    /// Irreversibly restrict this client (and any of its clones) to
+    /// authenticated reads, even when its exchange key also permits trading.
+    pub fn observation_only(mut self) -> Self {
+        self.observation_only = true;
+        self
+    }
+
+    fn require_post_scope(&self, path: &str) -> Result<(), OkxError> {
+        if self.observation_only && path != "/api/v5/account/position-builder" {
+            return Err(OkxError::Config("OBSERVATION_MUTATION_FORBIDDEN".into()));
+        }
+        Ok(())
     }
 
     /// Reuse the native HTTP transport and shared rate budget for public
@@ -442,6 +464,7 @@ impl OkxRestClient {
         T: DeserializeOwned,
         B: Serialize + ?Sized,
     {
+        self.require_post_scope(path)?;
         admit(&self.rate_budget, rate_plan)?;
         self.private_post_after_admission(path, body, request_timestamp, exp_time_ms, rate_plan)
             .await
@@ -459,6 +482,7 @@ impl OkxRestClient {
         T: DeserializeOwned,
         B: Serialize + ?Sized,
     {
+        self.require_post_scope(path)?;
         let encoded = serde_json::to_string(body)?;
 
         let signature = sign(
@@ -773,6 +797,101 @@ mod tests {
             body: body.to_vec(),
         }
     }
+    #[tokio::test]
+    async fn shared_key_observation_scope_denies_mutations_before_transport() {
+        let wire = Arc::new(ScriptedDelivery::default());
+        let client = OkxRestClient::with_http_transport(
+            OkxEnvironment::new(crate::config::Region::Global, false),
+            Credentials::new("one-key".into(), "secret".into(), "pass".into()).unwrap(),
+            RateBudget::new(),
+            wire.clone(),
+        )
+        .unwrap();
+        let observer = client.clone().observation_only();
+        let body = serde_json::json!({});
+        for path in [
+            "/api/v5/trade/order",
+            "/api/v5/trade/cancel-order",
+            "/api/v5/trade/order-algo",
+            "/api/v5/account/set-leverage",
+            "/api/v5/asset/transfer",
+            "/api/v5/asset/withdrawal",
+        ] {
+            let plan = observer.rate_budget().private_rest_plan(path, &[]);
+            for failure in [
+                observer
+                    .private_post::<serde_json::Value, _>(
+                        path,
+                        &body,
+                        &timestamp_now(),
+                        None,
+                        &plan,
+                    )
+                    .await
+                    .err(),
+                observer
+                    .clone()
+                    .private_post_after_admission::<serde_json::Value, _>(
+                        path,
+                        &body,
+                        &timestamp_now(),
+                        None,
+                        &plan,
+                    )
+                    .await
+                    .err(),
+            ] {
+                assert!(matches!(
+                    failure,
+                    Some(OkxError::Config(reason)) if reason == "OBSERVATION_MUTATION_FORBIDDEN"
+                ));
+            }
+        }
+        assert!(wire.requests.lock().unwrap().is_empty());
+
+        for path in ["/api/v5/account/config", "/api/v5/account/position-builder"] {
+            wire.responses
+                .lock()
+                .unwrap()
+                .push_back((path, reply(StatusCode::OK, br#"{"code":"0","data":[{}]}"#)));
+        }
+        let rows: Vec<serde_json::Value> = observer
+            .private_get("/api/v5/account/config", &[])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let rows: Vec<serde_json::Value> = observer
+            .private_read_post("/api/v5/account/position-builder", &body)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        // The original execution client retains the existing POST path. The
+        // response is recorded test data, not a real exchange order.
+        wire.responses.lock().unwrap().push_back((
+            "/api/v5/trade/order",
+            reply(StatusCode::OK, br#"{"code":"0","data":[{}]}"#),
+        ));
+        let plan = client
+            .rate_budget()
+            .private_rest_plan("/api/v5/trade/order", &[]);
+        let response = client
+            .private_post::<serde_json::Value, _>(
+                "/api/v5/trade/order",
+                &body,
+                &timestamp_now(),
+                None,
+                &plan,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.data.len(), 1);
+        let requests = wire.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (_, headers) in requests.iter() {
+            assert_eq!(headers["OK-ACCESS-KEY"], "one-key");
+        }
+    }
+
     #[tokio::test]
     async fn captured_public_rows_receipt_matches_one_real_transport_invocation() {
         let wire = Arc::new(ScriptedDelivery::default());

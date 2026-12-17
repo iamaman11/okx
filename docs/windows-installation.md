@@ -281,3 +281,52 @@ repair or rollback of a corrupt/current financial database. Restored accounts
 remain fenced until the original exchange/storage audit proves the missing
 history; ordinary NAV capture alone cannot clear that audit. An archive older
 than the supported exchange order-history window can remain unproven.
+
+## Local exchange credential enrollment
+
+An OKX account uses **one** API Key, Secret Key and Passphrase with exactly
+Read and Trade permissions (no Withdraw). The configured account must be a
+supported OKX subaccount. Link the key to the actual Engine egress IP where
+possible. Select the region used by the account registration, not the current
+computer location: `global`, `eea`, or `us-au`.
+
+After installing the accepted Engine release containing the v2 credential
+contract, run the checked-in
+[`scripts/windows-set-account-credentials.ps1`](../scripts/windows-set-account-credentials.ps1)
+locally in PowerShell 7 under the same Windows user as the Engine, for example:
+
+```powershell
+.\scripts\windows-set-account-credentials.ps1 -CredentialRef okx_real_01 -Region eea
+```
+
+The example region is only appropriate for EEA-registered accounts. The script
+prompts for the three masked values, supplies the v2 JSON over the existing
+Engine stdin command, and returns a reference-only receipt. It writes no
+credential file and does not send keys to GitHub, Cloudflare or MCP. Plaintext
+necessarily exists briefly in local process memory when encoding/signing;
+the Engine uses zeroizing credential types. Use the script directly, never
+paste raw secrets into command arguments, a chat or a remote shell request.
+
+Windows Credential Manager holds the protected record
+`credentials.iamaman11.okx-agent.account.<credential_ref>`. The existing
+Engine account catalog holds only the reference, alias and verified account
+identity. Finance SQLite holds financial state, not exchange credentials.
+Use distinct references for distinct accounts. The catalog presently accepts
+OKX only; adding another venue requires a typed venue adapter and identity
+validation, not another secret store.
+
+The v2 payload has `schema: okx.account-credentials/v2`, `venue: okx`,
+`environment`, `region`, and one `credentials` object. The former two-key
+payload is rejected; re-enter credentials locally under the desired reference
+before connecting. Do not copy the unified real trading key into the separate
+GitHub ReadOnly attestation environments.
+
+After a successful local storage receipt use the existing MCP `accounts.connect`
+with the reference, account alias and explicit account limits. Initial enrollment
+does not authorize an order: connect with access disabled; verify signed account
+identity, balances, positions, ordinary and protective orders, and governance
+readback. Only independently authorized trading uses the existing admission,
+reservation, risk, protection and reconciliation protocol. The observation
+client rejects all mutating signed POST paths before signing or HTTP delivery;
+the documented position-builder analysis POST remains read-only. Independent
+observation and execution config receipts remain mandatory even with one key.

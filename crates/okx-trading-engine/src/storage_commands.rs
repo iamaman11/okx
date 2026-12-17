@@ -361,7 +361,7 @@ async fn initialize_account_on_owner(
     }
     let observer = AccountBootstrapper::new(OkxRestClient::with_rate_budget(
         credentials.environment,
-        credentials.observer,
+        credentials.credentials,
         budget,
     )?);
     crate::native_account_connection::ensure_account(owner, config, &observer, &uid, true).await?;

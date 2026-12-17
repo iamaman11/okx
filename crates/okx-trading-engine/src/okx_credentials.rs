@@ -17,8 +17,8 @@ struct NamedAccountSecrets {
     schema: String,
     environment: String,
     region: String,
-    observer: SecretMaterial,
-    executor: SecretMaterial,
+    venue: String,
+    credentials: SecretMaterial,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -41,15 +41,15 @@ impl SecretMaterial {
 
 pub struct NamedAccountCredentials {
     pub environment: OkxEnvironment,
-    pub observer: Credentials,
-    pub executor: Credentials,
+    pub credentials: Credentials,
 }
 
 fn decode_named_credentials(payload: &[u8]) -> AgentResult<NamedAccountCredentials> {
     use std::str::FromStr;
     let stored: NamedAccountSecrets =
         serde_json::from_slice(payload).map_err(|_| AgentError::InvalidOkxCredentials)?;
-    if stored.schema != "okx.account-credentials/v1"
+    if stored.schema != "okx.account-credentials/v2"
+        || stored.venue != "okx"
         || !matches!(stored.environment.as_str(), "real" | "demo")
     {
         return Err(AgentError::InvalidOkxCredentials);
@@ -58,8 +58,7 @@ fn decode_named_credentials(payload: &[u8]) -> AgentResult<NamedAccountCredentia
         okx_api::Region::from_str(&stored.region).map_err(|_| AgentError::InvalidOkxCredentials)?;
     Ok(NamedAccountCredentials {
         environment: OkxEnvironment::new(region, stored.environment == "demo"),
-        observer: stored.observer.credentials()?,
-        executor: stored.executor.credentials()?,
+        credentials: stored.credentials.credentials()?,
     })
 }
 
@@ -115,7 +114,7 @@ mod tests {
     use super::*;
     #[test]
     fn secret_values_never_appear_in_errors() {
-        let payload=br#"{"schema":"wrong","environment":"real","region":"global","observer":{"api_key":"test-key","secret_key":"sensitive-secret","passphrase":"sensitive-pass"},"executor":{"api_key":"test-key","secret_key":"sensitive-secret","passphrase":"sensitive-pass"}}"#;
+        let payload=br#"{"schema":"wrong","venue":"okx","environment":"real","region":"global","credentials":{"api_key":"test-key","secret_key":"sensitive-secret","passphrase":"sensitive-pass"}}"#;
         let error = decode_named_credentials(payload)
             .err()
             .expect("invalid schema");
@@ -124,7 +123,7 @@ mod tests {
     #[test]
     fn named_bundle_is_strict_and_environment_specific() {
         for environment in ["real", "demo"] {
-            let value = serde_json::json!({"schema":"okx.account-credentials/v1","environment":environment,"region":"global","observer":{"api_key":"key","secret_key":"secret","passphrase":"pass"},"executor":{"api_key":"key","secret_key":"secret","passphrase":"pass"}});
+            let value = serde_json::json!({"schema":"okx.account-credentials/v2","venue":"okx","environment":environment,"region":"global","credentials":{"api_key":"key","secret_key":"secret","passphrase":"pass"}});
             assert_eq!(
                 decode_named_credentials(&serde_json::to_vec(&value).unwrap())
                     .unwrap()
@@ -132,6 +131,12 @@ mod tests {
                     .demo,
                 environment == "demo"
             );
+            let mut wrong_venue = value.clone();
+            wrong_venue["venue"] = serde_json::json!("unsupported");
+            assert!(decode_named_credentials(&serde_json::to_vec(&wrong_venue).unwrap()).is_err());
+            let mut old_schema = value.clone();
+            old_schema["schema"] = serde_json::json!("okx.account-credentials/v1");
+            assert!(decode_named_credentials(&serde_json::to_vec(&old_schema).unwrap()).is_err());
             let mut invalid = value;
             invalid["legacy_profile"] = serde_json::json!("selected");
             assert!(decode_named_credentials(&serde_json::to_vec(&invalid).unwrap()).is_err());
